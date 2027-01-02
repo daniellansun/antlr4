@@ -241,6 +241,22 @@ public class TestLegacyAndUnbufferedCharStreams {
 		target.load(new StringReader("z"), 0, 0);
 		assertEquals('z', target.LA(1));
 
+		// UnbufferedCharStream L310 & L447: real U+FFFF data before EOF vs EOF sentinel & n == 0 empty-interval getText
+		UnbufferedCharStream freshUcs = new UnbufferedCharStream(new StringReader("a"));
+		assertEquals("", freshUcs.getText(Interval.of(0, -1))); // L447 n == 0!
+		UnbufferedCharStream uffff = new UnbufferedCharStream(new StringReader("\uFFFFa"));
+		int umark = uffff.mark();
+		assertEquals('\uFFFF', uffff.LA(1));
+		// Before hitEOF, data[n-1] == U+FFFF -> getText must succeed (L447 hitEOF==false)
+		assertEquals("\uFFFF", uffff.getText(Interval.of(0, 0)));
+		uffff.consume();
+		assertEquals('a', uffff.LA(1));
+		uffff.consume();
+		assertEquals(IntStream.EOF, uffff.LA(1)); // now hitEOF == true, n == 3, data[0] == U+FFFF
+		uffff.seek(0);
+		assertEquals('\uFFFF', uffff.LA(1)); // L310: hitEOF && index != n - 1 && c == 0xFFFF -> returns real U+FFFF!
+		uffff.release(umark);
+
 		// ANTLRFileStream
 		File f = tmp.newFile("antlr-file.txt");
 		Files.write(f.toPath(), "file-data".getBytes(StandardCharsets.UTF_8));

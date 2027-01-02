@@ -795,4 +795,68 @@ public class TestCharStreamsAndCodePointBuffer {
 		assertThrows(wrongTypeEx, () -> ints.byteArray());
 		assertThrows(wrongTypeEx, () -> ints.charArray());
 	}
+
+	@Test
+	public void testCodePointCharStreamEofSeekErrorsAndCharStreamsReportDecoderErrors() throws IOException {
+		// 1. CodePointCharStream: consume() at EOF (L203), seek(-1) (L258, L262-263),
+		//    and out-of-bounds getText(-1, 0) / getText(0, -2) on String (L444), 8Bit (L604), 16Bit (L752)!
+		CodePointCharStream sStream = CharStreams.fromString("ab");
+		sStream.consume();
+		sStream.consume();
+		assertThrows(IllegalStateException.class, () -> sStream.consume()); // L203!
+		assertThrows(IllegalArgumentException.class, () -> sStream.seek(-1)); // L262-263!
+		assertThrows(StringIndexOutOfBoundsException.class, () -> ((CodePointCharStream.CodePointStringCharStream) sStream).getText(-1, 0));
+
+		CodePointCharStream bStream = CodePointCharStream.fromBuffer(
+			CodePointBuffer.withBytes(ByteBuffer.wrap(new byte[] { 'a', 'b' })));
+		assertThrows(StringIndexOutOfBoundsException.class, () -> ((CodePointCharStream.CodePoint8BitCharStream) bStream).getText(-1, 0));
+
+		CodePointCharStream cStream = CodePointCharStream.fromBuffer(
+			CodePointBuffer.withChars(CharBuffer.wrap(new char[] { '\u0100', 'b' })));
+		assertThrows(StringIndexOutOfBoundsException.class, () -> ((CodePointCharStream.CodePoint16BitCharStream) cStream).getText(-1, 0));
+
+		// 2. CharStreams.fromStream > 131,072 bytes pure ASCII (L335 chunkLimit >= 131072)
+		byte[] bigAscii = new byte[150_000];
+		java.util.Arrays.fill(bigAscii, (byte) 'a');
+		CharStream bigCs = CharStreams.fromStream(new ByteArrayInputStream(bigAscii), StandardCharsets.UTF_8);
+		assertEquals(150_000, bigCs.size());
+
+		// 3. CharStreams.fromChannel with CodingErrorAction.REPORT:
+		//    (a) malformed UTF-8 triggers drainDecoderStep result.throwException() (L400)!
+		try (ReadableByteChannel badUtf8 = Channels.newChannel(new ByteArrayInputStream(new byte[] { (byte) 0xFF, (byte) 0xFE }))) {
+			CharStreams.fromChannel(badUtf8, StandardCharsets.UTF_8, 16, CodingErrorAction.REPORT, "bad-utf8", -1L);
+			fail("expected MalformedInputException");
+		}
+		catch (java.nio.charset.CharacterCodingException expected) {
+			assertTrue(expected instanceof java.nio.charset.MalformedInputException);
+			assertEquals(1, ((java.nio.charset.MalformedInputException) expected).getInputLength());
+		}
+
+		//    (b) custom Charset whose CharsetDecoder.implFlush returns malformedForLength(1) -> flushResult.throwException() (L418)!
+		java.nio.charset.Charset flushErrorCharset = new java.nio.charset.Charset("X-FlushErr", null) {
+			@Override public boolean contains(java.nio.charset.Charset cs) { return false; }
+			@Override public java.nio.charset.CharsetEncoder newEncoder() { throw new UnsupportedOperationException(); }
+			@Override public java.nio.charset.CharsetDecoder newDecoder() {
+				return new java.nio.charset.CharsetDecoder(this, 1.0f, 1.0f) {
+					@Override protected java.nio.charset.CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+						while (in.hasRemaining() && out.hasRemaining()) {
+							out.put((char) (in.get() & 0xFF));
+						}
+						return in.hasRemaining() ? java.nio.charset.CoderResult.OVERFLOW : java.nio.charset.CoderResult.UNDERFLOW;
+					}
+					@Override protected java.nio.charset.CoderResult implFlush(CharBuffer out) {
+						return java.nio.charset.CoderResult.malformedForLength(1);
+					}
+				};
+			}
+		};
+		try (ReadableByteChannel ch = Channels.newChannel(new ByteArrayInputStream(new byte[] { 'a', 'b' }))) {
+			CharStreams.fromChannel(ch, flushErrorCharset, 16, CodingErrorAction.REPORT, "flush-err", -1L);
+			fail("expected CharacterCodingException from flush");
+		}
+		catch (java.nio.charset.CharacterCodingException expected) {
+			assertTrue(expected instanceof java.nio.charset.MalformedInputException);
+			assertEquals(1, ((java.nio.charset.MalformedInputException) expected).getInputLength());
+		}
+	}
 }

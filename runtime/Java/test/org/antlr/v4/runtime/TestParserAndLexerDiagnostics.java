@@ -765,4 +765,117 @@ public class TestParserAndLexerDiagnostics {
 		});
 		assertTrue(out.contains("Decision 0:"));
 	}
+
+	@Test
+	public void testParserDiagnosticsContinuationEmptyLocalSeparatorAndDispatchCache() {
+		// 1. ParserDiagnostics.getExpectedContinuationTokens -> reachesEmptyLocal (L598, L623-624, L627):
+		//    Non-outermost ATNConfigSet with:
+		//    (a) ArrayPredictionContext containing EMPTY_LOCAL_STATE_KEY -> hits L623-624 return true!
+		//    (b) ArrayPredictionContext with diamond shared parent -> hits L627 seen.put != null!
+		//    (c) EMPTY_FULL context -> hits L598 reachesEmptyLocal == false!
+		ATN atn = ParserTestSupport.buildTwoRuleChoiceAtn();
+		MiniParser p = new MiniParser(ParserTestSupport.streamOfTypes(1, 2), atn, true);
+		ParserRuleContext outerCtx = new ParserRuleContext(null, -1);
+		org.antlr.v4.runtime.atn.ATNConfigSet deadEnds = new org.antlr.v4.runtime.atn.ATNConfigSet();
+		org.antlr.v4.runtime.atn.PredictionContext sharedParent =
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL.getChild(atn.ruleToStartState[0].stateNumber);
+		org.antlr.v4.runtime.atn.PredictionContext diamondCtx = org.antlr.v4.runtime.atn.PredictionContext.join(
+			sharedParent.getChild(1), sharedParent.getChild(2));
+		org.antlr.v4.runtime.atn.PredictionContext arrWithEmptyLocal = org.antlr.v4.runtime.atn.PredictionContext.join(
+			sharedParent.getChild(1), org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL);
+		org.antlr.v4.runtime.atn.ATNState stopState = atn.ruleToStopState[1];
+		deadEnds.add(org.antlr.v4.runtime.atn.ATNConfig.create(stopState, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL));
+		deadEnds.add(org.antlr.v4.runtime.atn.ATNConfig.create(stopState, 1, diamondCtx));
+		deadEnds.add(org.antlr.v4.runtime.atn.ATNConfig.create(stopState, 1, arrWithEmptyLocal));
+		NoViableAltException nvae = new NoViableAltException(
+			p, p.getTokenStream(), p.getTokenStream().LT(1), p.getTokenStream().LT(1), deadEnds, outerCtx);
+		assertNotNull(ParserDiagnostics.getExpectedContinuationTokens(nvae));
+
+		// 2. ParserDiagnostics.detectMissingSeparator & findLeadingAtomSeparator edge guards (L778, L810):
+		//    - sep.label == Token.EOF (L778)
+		//    - sep.target == null (L778)
+		//    - cur == null (epsilon with null target), cur == blkEnd, cur.stateNumber < 0, cur.getNumberOfTransitions() != 1 (L810)
+		ATN sepAtn = new ATN(org.antlr.v4.runtime.atn.ATNType.PARSER, 4);
+		org.antlr.v4.runtime.atn.RuleStartState rs = new org.antlr.v4.runtime.atn.RuleStartState();
+		org.antlr.v4.runtime.atn.RuleStopState stop = new org.antlr.v4.runtime.atn.RuleStopState();
+		rs.stopState = stop;
+		sepAtn.addState(rs); sepAtn.addState(stop);
+		sepAtn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[] { rs };
+		sepAtn.ruleToStopState = new org.antlr.v4.runtime.atn.RuleStopState[] { stop };
+		MiniParser pSep = new MiniParser(ParserTestSupport.streamOfTypes(2), sepAtn, false);
+
+		// Case A: AtomTransition with EOF label (L778)
+		org.antlr.v4.runtime.atn.StarLoopEntryState sleEof = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		org.antlr.v4.runtime.atn.StarBlockStartState blkEof = new org.antlr.v4.runtime.atn.StarBlockStartState();
+		org.antlr.v4.runtime.atn.BlockEndState endEof = new org.antlr.v4.runtime.atn.BlockEndState();
+		blkEof.endState = endEof; endEof.startState = blkEof;
+		sepAtn.addState(sleEof); sepAtn.addState(blkEof); sepAtn.addState(endEof);
+		sleEof.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(blkEof));
+		blkEof.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(endEof, Token.EOF));
+		assertEquals(Token.INVALID_TYPE, ParserDiagnostics.detectMissingSeparator(pSep, sleEof));
+
+		// Case B: AtomTransition with target == null (L778)
+		org.antlr.v4.runtime.atn.StarLoopEntryState sleNullT = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		org.antlr.v4.runtime.atn.StarBlockStartState blkNullT = new org.antlr.v4.runtime.atn.StarBlockStartState();
+		org.antlr.v4.runtime.atn.BlockEndState endNullT = new org.antlr.v4.runtime.atn.BlockEndState();
+		blkNullT.endState = endNullT; endNullT.startState = blkNullT;
+		sepAtn.addState(sleNullT); sepAtn.addState(blkNullT); sepAtn.addState(endNullT);
+		sleNullT.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(blkNullT));
+		org.antlr.v4.runtime.atn.AtomTransition nullTargetAtom = new org.antlr.v4.runtime.atn.AtomTransition(endNullT, 1);
+		nullTargetAtom.target = null;
+		blkNullT.addTransition(nullTargetAtom);
+		assertEquals(Token.INVALID_TYPE, ParserDiagnostics.detectMissingSeparator(pSep, sleNullT));
+
+		// Case C: Epsilon straight to blkEnd, epsilon to null target, epsilon to state with stateNumber < 0, epsilon to 0-transition state (L810)
+		org.antlr.v4.runtime.atn.ATNState[] badTargets = new org.antlr.v4.runtime.atn.ATNState[] {
+			null,
+			new org.antlr.v4.runtime.atn.BasicState(), // stateNumber == -1 (< 0)!
+			new org.antlr.v4.runtime.atn.BasicState()  // added to ATN with 0 transitions!
+		};
+		sepAtn.addState(badTargets[2]);
+		for (int i = 0; i < badTargets.length + 1; i++) {
+			org.antlr.v4.runtime.atn.StarLoopEntryState sle = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+			org.antlr.v4.runtime.atn.StarBlockStartState blk = new org.antlr.v4.runtime.atn.StarBlockStartState();
+			org.antlr.v4.runtime.atn.BlockEndState end = new org.antlr.v4.runtime.atn.BlockEndState();
+			blk.endState = end; end.startState = blk;
+			sepAtn.addState(sle); sepAtn.addState(blk); sepAtn.addState(end);
+			sle.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(blk));
+			org.antlr.v4.runtime.atn.EpsilonTransition tr = new org.antlr.v4.runtime.atn.EpsilonTransition(end);
+			if (i < badTargets.length) {
+				tr.target = badTargets[i];
+			}
+			blk.addTransition(tr);
+			assertEquals(Token.INVALID_TYPE, ParserDiagnostics.detectMissingSeparator(pSep, sle));
+		}
+
+		// 3. ParserErrorDispatchSupport: syncChoiceMiss (L247 all 4 guard arms) & resolveErrorDispatchCache snapshot miss (L300):
+		DefaultErrorStrategy des = new DefaultErrorStrategy();
+		p.setErrorHandler(des);
+		p.errorSyncEnabled = false;
+		assertFalse(ParserErrorDispatchSupport.syncChoiceMiss(p));
+		p.errorSyncEnabled = true;
+		p.errorRecoveryMode = true;
+		assertFalse(ParserErrorDispatchSupport.syncChoiceMiss(p));
+		p.errorRecoveryMode = false;
+		des.nextTokensContext = outerCtx;
+		assertFalse(ParserErrorDispatchSupport.syncChoiceMiss(p));
+		des.nextTokensContext = null;
+		p._errHandler = new BailErrorStrategy();
+		assertFalse(ParserErrorDispatchSupport.syncChoiceMiss(p));
+		p.setErrorHandler(des);
+		// All-false arm of syncChoiceMiss (L247): enabled && !errorRecoveryMode && des==_errHandler && nextTokensContext==null
+		p.setState(atn.states.get(0).stateNumber);
+		p._ctx = outerCtx;
+		assertFalse(ParserErrorDispatchSupport.syncChoiceMiss(p));
+		// Cache build then snapshot change while retaining cachedErrorDispatch -> cached != null && cached.snapshot != snap (L300)!
+		p.removeErrorListeners();
+		p.addErrorListener(new BaseErrorListener());
+		ParserErrorListener disp1 = ParserErrorDispatchSupport.getErrorListenerDispatch(p);
+		Object savedCache = p.cachedErrorDispatch;
+		p.addErrorListener(new BaseErrorListener());
+		p.cachedErrorDispatch = (ParserErrorDispatchSupport.ErrorDispatchCache) savedCache;
+		ParserErrorListener disp2 = ParserErrorDispatchSupport.getErrorListenerDispatch(p);
+		assertNotNull(disp1);
+		assertNotNull(disp2);
+	}
 }

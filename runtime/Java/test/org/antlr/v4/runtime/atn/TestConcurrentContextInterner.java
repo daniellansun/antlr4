@@ -18,6 +18,9 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static org.antlr.v4.runtime.atn.ReflectTestSupport.getField;
@@ -31,6 +34,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Single-threaded, edge-path, migration, and multi-threaded concurrency tests
@@ -82,7 +86,7 @@ public class TestConcurrentContextInterner {
 		assertSame(cB, colInterner.intern(cB));
 	}
 
-	@Test
+	@Test(timeout = 30000)
 	@SuppressWarnings("unchecked")
 	public void depth1MigrationFreezeSlotDeferralAndMovedSpin() throws Exception {
 		PredictionContext eLocal = PredictionContext.EMPTY_LOCAL;
@@ -154,36 +158,69 @@ public class TestConcurrentContextInterner {
 		Object shard1 = invoke(defer, "getOrCreateShard", new Class<?>[] { int.class }, 1);
 		assertSame(arrEntry, invoke(shard1, "internSlow", slowSig, arrEntry, arrEntry.cachedHashCode, null));
 
-		// Deterministic 2-thread MOVED spin on getEmptyChildFast and tryInternEmptyChild
+		// Deterministic MOVED spin on getEmptyChildFast and tryInternEmptyChild (zero Thread.sleep)
 		final ConcurrentContextInterner movedTest = new ConcurrentContextInterner(2, 16);
 		movedTest.hintMaxState(16);
 		final AtomicReferenceArray<SingletonPredictionContext> mArr =
 			(AtomicReferenceArray<SingletonPredictionContext>) getField(movedTest, "emptyChildren");
-		final SingletonPredictionContext target0 = new SingletonPredictionContext(eLocal, 0);
-		mArr.set(0, movedSentinel);
-		Thread rel0 = new Thread(() -> {
-			sleepQuietly(5);
-			mArr.set(0, target0);
+		final CyclicBarrier mBar = new CyclicBarrier(2);
+		final AtomicReference<Throwable> mErr = new AtomicReference<Throwable>();
+		final SingletonPredictionContext[] targets = new SingletonPredictionContext[16];
+		for (int i = 0; i < 16; i++) {
+			targets[i] = new SingletonPredictionContext(eLocal, i);
+		}
+		Thread releaser = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < 16; i++) {
+						mBar.await(15, TimeUnit.SECONDS);
+						long until = System.nanoTime() + 50_000L;
+						while (System.nanoTime() - until < 0L && !Thread.currentThread().isInterrupted()) {
+							Thread.yield();
+						}
+						mArr.set(i, (i & 1) == 0 ? targets[i] : null);
+						mBar.await(15, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) {
+					mErr.compareAndSet(null, t);
+				}
+			}
 		});
-		rel0.start();
-		assertSame(target0, movedTest.getEmptyChildFast(target0));
-		rel0.join(10_000L);
-		assertFalse(rel0.isAlive());
-
-		mArr.set(1, movedSentinel);
-		final SingletonPredictionContext target1 = new SingletonPredictionContext(eLocal, 1);
-		Thread rel1 = new Thread(() -> {
-			sleepQuietly(5);
-			mArr.set(1, null);
-		});
-		rel1.start();
-		assertSame(target1, movedTest.tryInternEmptyChild(target1));
-		rel1.join(10_000L);
-		assertFalse(rel1.isAlive());
-		assertNotEquals(movedSentinel, target1);
+		releaser.start();
+		boolean relHung = false;
+		try {
+			for (int i = 0; i < 16; i++) {
+				mArr.set(i, movedSentinel);
+				mBar.await(15, TimeUnit.SECONDS);
+				if ((i & 1) == 0) {
+					assertSame(targets[i], movedTest.getEmptyChildFast(targets[i]));
+				}
+				else {
+					assertSame(targets[i], movedTest.tryInternEmptyChild(targets[i]));
+				}
+				mBar.await(15, TimeUnit.SECONDS);
+			}
+			releaser.join(15_000L);
+		}
+		finally {
+			if (releaser.isAlive()) {
+				relHung = true;
+				releaser.interrupt();
+				try {
+					releaser.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("MOVED releaser hung", relHung);
+		if (mErr.get() != null) throw new AssertionError(mErr.get());
+		assertNotEquals(movedSentinel, targets[1]);
 	}
 
-	@Test
+	@Test(timeout = 30000)
 	public void multiThreadedCanonicalUniquenessAnd300RoundBarrierTorture() throws Exception {
 		// 1. 4-thread x 1000-key canonical uniqueness stress
 		final ConcurrentContextInterner shared = new ConcurrentContextInterner(4, 16);
@@ -315,11 +352,242 @@ public class TestConcurrentContextInterner {
 		}
 	}
 
-	private static void sleepQuietly(long ms) {
+	@Test(timeout = 30000)
+	public void lockStepDepth1CasContentionAndResizeDeferral() throws Exception {
+		// Tight spin-synced 4-thread lock-step CAS contention on every depth-1 slot (L394 false -> L397-399)
+		// plus concurrent hintMaxState resize/clear (L226/L233, L391-392, L398/L401, L478/L481).
+		final int rounds = 256;
+		final ConcurrentContextInterner interner = new ConcurrentContextInterner(2, 16);
+		interner.hintMaxState(rounds);
+		final SingletonPredictionContext[][] cands = new SingletonPredictionContext[3][rounds];
+		for (int t = 0; t < 3; t++) {
+			for (int r = 0; r < rounds; r++) {
+				cands[t][r] = new SingletonPredictionContext(
+					(r & 1) == 0 ? PredictionContext.EMPTY_LOCAL : PredictionContext.EMPTY_FULL, r);
+			}
+		}
+		final PredictionContext[][] out = new PredictionContext[3][rounds];
+		final java.util.concurrent.atomic.AtomicInteger step = new java.util.concurrent.atomic.AtomicInteger(-1);
+		final java.util.concurrent.atomic.AtomicInteger ready = new java.util.concurrent.atomic.AtomicInteger(0);
+		final AtomicBoolean stop = new AtomicBoolean(false);
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final Thread[] workers = new Thread[4];
+		for (int ti = 0; ti < 3; ti++) {
+			final int idx = ti;
+			workers[ti] = new Thread(new Runnable() {
+				@Override public void run() {
+					try {
+						for (int r = 0; r < rounds; r++) {
+							ready.incrementAndGet();
+							while (step.get() < r && !stop.get() && err.get() == null
+									&& !Thread.currentThread().isInterrupted()) {
+								Thread.yield();
+							}
+							if (stop.get() || err.get() != null || Thread.currentThread().isInterrupted()) {
+								return;
+							}
+							out[idx][r] = interner.tryInternEmptyChild(cands[idx][r]);
+						}
+					}
+					catch (Throwable t) {
+						err.compareAndSet(null, t);
+					}
+				}
+			});
+		}
+		workers[3] = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int r = 0; r < rounds; r++) {
+						ready.incrementAndGet();
+						while (step.get() < r && !stop.get() && err.get() == null
+								&& !Thread.currentThread().isInterrupted()) {
+							Thread.yield();
+						}
+						if (stop.get() || err.get() != null || Thread.currentThread().isInterrupted()) {
+							return;
+						}
+						interner.hintMaxState(rounds + ((r & 1) == 0 ? 16 : 0));
+					}
+				}
+				catch (Throwable t) {
+					err.compareAndSet(null, t);
+				}
+			}
+		});
+		for (Thread w : workers) w.start();
+		boolean hung = false;
 		try {
-			Thread.sleep(ms);
-		} catch (InterruptedException ignored) {
-			Thread.currentThread().interrupt();
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			for (int r = 0; r < rounds; r++) {
+				int targetReady = (r + 1) * 4;
+				while (ready.get() < targetReady && System.nanoTime() - dl < 0L && err.get() == null) {
+					Thread.yield();
+				}
+				if (ready.get() < targetReady) {
+					fail("timed out waiting for lock-step workers at round " + r + " (err=" + err.get() + ")");
+				}
+				step.set(r);
+			}
+			for (Thread w : workers) w.join(15_000L);
+		}
+		finally {
+			stop.set(true);
+			for (Thread w : workers) {
+				if (w.isAlive()) {
+					hung = true;
+				}
+			}
+			if (hung) {
+				for (Thread w : workers) {
+					if (w.isAlive()) {
+						w.interrupt();
+					}
+				}
+				boolean interrupted = false;
+				for (Thread w : workers) {
+					if (w.isAlive()) {
+						try {
+							w.join(5_000L);
+						}
+						catch (InterruptedException ie) {
+							interrupted = true;
+						}
+					}
+				}
+				if (interrupted) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("lock-step depth-1 worker hung", hung);
+		if (err.get() != null) throw new AssertionError(err.get());
+		for (int r = 0; r < rounds; r++) {
+			assertNotNull(out[0][r]);
+			assertSame(out[0][r], out[1][r]);
+			assertSame(out[0][r], out[2][r]);
+		}
+	}
+
+	@Test(timeout = 30000)
+	public void depth1CasContentionNegativeReturnStatesAndUnpublishedZeroInit() throws Exception {
+		// 1. initEmptyChildrenUnpublished(0) guard + negative returnState in shard during hintMaxState/size + identity hit in intern()
+		ConcurrentContextInterner interner = new ConcurrentContextInterner(2, 16);
+		invoke(interner, "initEmptyChildrenUnpublished", new Class<?>[] { int.class }, 0);
+		assertNull(getField(interner, "emptyChildren"));
+
+		SingletonPredictionContext negLocal = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, -2);
+		SingletonPredictionContext negFull = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, -3);
+		assertSame(negLocal, interner.intern(negLocal));
+		assertSame(negLocal, interner.intern(negLocal)); // exact identity hit e == ctx in intern()
+		assertSame(negFull, interner.intern(negFull));
+		interner.hintMaxState(16); // exercises rs < 0 in migrateShardDepth1Entries
+		interner.intern(new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 1));
+		assertEquals(3, interner.size()); // exercises rs < 0 in countUniqueShardEntries
+
+		// clear() when emptyChildrenDirty == true and emptyHalfLen == 0 sets emptyChildren = null
+		ConcurrentContextInterner dirtyZero = new ConcurrentContextInterner(2, 16);
+		ReflectTestSupport.setField(dirtyZero, "emptyChildrenDirty", Boolean.TRUE);
+		ReflectTestSupport.setField(dirtyZero, "emptyHalfLen", Integer.valueOf(0));
+		dirtyZero.clear();
+		assertNull(getField(dirtyZero, "emptyChildren"));
+
+		// 2. High-contention 4-thread lock-step sweep over 2048 depth-1 slots + concurrent hintMaxState resize:
+		//    hits tryInternEmptyChild CAS loser & winner return (L394, L397-401), snap != emptyChildren (L391-392),
+		//    and freezeSlot CAS retry (L226-233)!
+		final ConcurrentContextInterner d1Race = new ConcurrentContextInterner(2, 16);
+		final int slots = 2048;
+		d1Race.hintMaxState(slots);
+		final CyclicBarrier barrier = new CyclicBarrier(5);
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final PredictionContext[][] results = new PredictionContext[4][slots];
+		final Thread[] threads = new Thread[5];
+		for (int ti = 0; ti < 4; ti++) {
+			final int idx = ti;
+			threads[ti] = new Thread(() -> {
+				try {
+					SingletonPredictionContext[] cands = new SingletonPredictionContext[slots];
+					for (int r = 0; r < slots; r++) {
+						cands[r] = new SingletonPredictionContext(
+							(r & 1) == 0 ? PredictionContext.EMPTY_LOCAL : PredictionContext.EMPTY_FULL, r);
+					}
+					barrier.await(15, TimeUnit.SECONDS);
+					for (int r = 0; r < slots; r++) {
+						results[idx][r] = d1Race.tryInternEmptyChild(cands[r]);
+					}
+				}
+				catch (Throwable t) {
+					err.compareAndSet(null, t);
+					for (Thread peer : threads) {
+						if (peer != null && peer != Thread.currentThread()) {
+							peer.interrupt();
+						}
+					}
+				}
+			});
+		}
+		threads[4] = new Thread(() -> {
+			try {
+				barrier.await(15, TimeUnit.SECONDS);
+				for (int k = 0; k < 24; k++) {
+					d1Race.hintMaxState(slots + ((k & 1) == 0 ? 16 : 0));
+				}
+			}
+			catch (Throwable t) {
+				err.compareAndSet(null, t);
+				for (Thread peer : threads) {
+					if (peer != null && peer != Thread.currentThread()) {
+						peer.interrupt();
+					}
+				}
+			}
+		});
+		for (Thread t : threads) {
+			t.start();
+		}
+		boolean anyHung = false;
+		try {
+			for (Thread t : threads) {
+				t.join(15_000L);
+			}
+		}
+		finally {
+			for (Thread t : threads) {
+				if (t.isAlive()) {
+					anyHung = true;
+				}
+			}
+			if (anyHung) {
+				for (Thread t : threads) {
+					if (t.isAlive()) {
+						t.interrupt();
+					}
+				}
+				boolean interrupted = false;
+				for (Thread t : threads) {
+					if (t.isAlive()) {
+						try {
+							t.join(5_000L);
+						}
+						catch (InterruptedException ie) {
+							interrupted = true;
+						}
+					}
+				}
+				if (interrupted) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("depth-1 CAS race thread hung", anyHung);
+		if (err.get() != null) {
+			throw new AssertionError("depth-1 CAS race failed", err.get());
+		}
+		for (int r = 0; r < slots; r++) {
+			assertNotNull(results[0][r]);
+			for (int ti = 1; ti < 4; ti++) {
+				assertSame("Depth-1 canonical mismatch at slot " + r, results[0][r], results[ti][r]);
+			}
 		}
 	}
 }

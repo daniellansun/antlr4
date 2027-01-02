@@ -773,4 +773,139 @@ public class TestParserATNSimulatorCore {
 		swapTs.consume();
 		assertEquals(1, swapTs.LA(1));
 	}
+
+	@Test
+	public void parserSimLogReportWarmSlowCompleteAcceptAndStartEdgeBranches() throws Exception {
+		// 1. logReport L3132-3134 with captured System.out (zero stdout leakage)
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		CommonTokenStream ts = primedStream(1, 2);
+		StubRecognizers.StubParser parser = new StubRecognizers.StubParser(atn, ts, vocabOf("A", "B"), new String[] { "r0" });
+		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
+		java.io.PrintStream prevOut = System.out;
+		java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+		try {
+			System.setOut(new java.io.PrintStream(baos, true, "UTF-8"));
+			ReflectTestSupport.invoke(sim, "logReport",
+				new Class<?>[] { String.class, int.class, int.class, Object.class }, "p:", 0, 0, "det");
+		}
+		finally {
+			System.setOut(prevOut);
+		}
+		assertTrue(baos.toString("UTF-8").contains("p:det"));
+
+		// 2. canUseFlatParserDfa (L814), walkFastSllMultiToken on prec DFA (L827),
+		//    adaptivePredictInternal !optimize_ll1 (L1041) & prec DFA with parser==null (L1052, L1184, L2232)
+		ATN precAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState pr0 = new RuleStartState(); pr0.ruleIndex = 0; pr0.isPrecedenceRule = true;
+		RuleStopState pstop = new RuleStopState(); pstop.ruleIndex = 0; pr0.stopState = pstop;
+		StarLoopEntryState loop = new StarLoopEntryState(); loop.ruleIndex = 0; loop.precedenceRuleDecision = true;
+		BasicState body = new BasicState(); body.ruleIndex = 0;
+		LoopEndState lend = new LoopEndState(); lend.ruleIndex = 0;
+		precAtn.addState(pr0); precAtn.addState(pstop); precAtn.addState(loop); precAtn.addState(body); precAtn.addState(lend);
+		precAtn.ruleToStartState = new RuleStartState[] { pr0 };
+		precAtn.ruleToStopState = new RuleStopState[] { pstop };
+		precAtn.defineDecisionState(loop);
+		eps(pr0, loop); eps(loop, body); atom(body, loop, 1); eps(loop, lend); eps(lend, pstop);
+		precAtn.clearDFA();
+		DFA precDfa = precAtn.decisionToDFA[0];
+		assertFalse((Boolean) ReflectTestSupport.invoke(sim, "canUseFlatParserDfa", new Class<?>[] { DFA.class }, precDfa));
+		sim.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		assertFalse((Boolean) ReflectTestSupport.invoke(sim, "canUseFlatParserDfa", new Class<?>[] { DFA.class }, atn.decisionToDFA[0]));
+		sim.reportAmbiguities = true;
+		assertFalse((Boolean) ReflectTestSupport.invoke(sim, "canUseFlatParserDfa", new Class<?>[] { DFA.class }, atn.decisionToDFA[0]));
+		sim.reportAmbiguities = false;
+		sim.setPredictionMode(PredictionMode.LL);
+
+		ParserATNSimulator nullPrecSim = new ParserATNSimulator(null, precAtn);
+		CommonTokenStream pts = primedStream(1, 2);
+		DFAState ps0 = new DFAState(precDfa, new ATNConfigSet().clone(true));
+		assertEquals(0, ((Integer) ReflectTestSupport.invoke(nullPrecSim, "walkFastSllMultiToken",
+			new Class<?>[] { DFA.class, CommonTokenStream.class, DFAState.class, int.class, boolean.class },
+			precDfa, pts, ps0, 1, false)).intValue());
+		nullPrecSim.optimize_ll1 = false;
+		assertThrows(NullPointerException.class,
+			() -> nullPrecSim.adaptivePredict(pts, 0, ParserRuleContext.emptyContext(), false)); // L1041
+		nullPrecSim.optimize_ll1 = true;
+		pts.seek(0);
+		assertThrows(NullPointerException.class,
+			() -> nullPrecSim.adaptivePredict(pts, 0, ParserRuleContext.emptyContext(), false)); // L1052 parser==null
+		pts.seek(0);
+		assertEquals(1, nullPrecSim.adaptivePredict(pts, 0, ParserRuleContext.emptyContext(), true)); // L1184 parser==null
+
+		// 3. execDFASllWarmSlow kind==0 with s.predicates != null (L1268, L1271),
+		//    execDFASllWarm with target accept fastAlt==0 (L1004), completeAccept non-DecisionState & restoreStart (L1346, L1440)
+		DFA dfa0 = atn.decisionToDFA[0];
+		ATNConfigSet accCfgs = new ATNConfigSet();
+		accCfgs.add(ATNConfig.create(atn.states.get(0), 1, PredictionContext.EMPTY_LOCAL));
+		DFAState predAcc = new DFAState(dfa0, accCfgs.clone(true));
+		predAcc.setAcceptState(new AcceptStateInfo(1));
+		predAcc.predicates = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(SemanticContext.NONE, 1)
+		};
+		Class<?>[] wsSig = new Class<?>[] {
+			DFA.class, TokenStream.class, ParserRuleContext.class, DFAState.class, DFAState.class,
+			int.class, int.class, boolean.class, int.class
+		};
+		CommonTokenStream ts2 = primedStream(1, 2);
+		assertEquals(1, ((Integer) ReflectTestSupport.invoke(sim, "execDFASllWarmSlow", wsSig,
+			dfa0, ts2, null, predAcc, predAcc, 0, 0, false, 0)).intValue());
+		DFAState s0Wrap = new DFAState(dfa0, new ATNConfigSet().clone(true));
+		s0Wrap.setTarget(1, predAcc);
+		assertEquals(1, ((Integer) ReflectTestSupport.invoke(sim, "execDFASllWarm",
+			new Class<?>[] { DFA.class, TokenStream.class, ParserRuleContext.class, DFAState.class, int.class },
+			dfa0, ts2, null, s0Wrap, 1)).intValue());
+		// completeAccept with restoreStartOnReturn == true & input.index() != startIndex (L1440) + dfa.s0full != null (L1351)
+		ts2.consume(); // index == 1 != startIndex 0
+		Class<?>[] caSig = new Class<?>[] {
+			DFA.class, TokenStream.class, ParserRuleContext.class, ParserRuleContext.class,
+			DFAState.class, int.class, int.class, boolean.class, boolean.class, boolean.class
+		};
+		assertEquals(1, ((Integer) ReflectTestSupport.invoke(sim, "completeAccept", caSig,
+			dfa0, ts2, ParserRuleContext.emptyContext(), ParserRuleContext.emptyContext(),
+			predAcc, 0, 0, false, false, true)).intValue());
+		assertEquals(0, ts2.index());
+
+		// 4. computeStartState (L2147 startSynth==null, L2157 globalContext==null),
+		//    buildFullContextInitial (L2338 tailCall && !optimizedTailCall),
+		//    ruleTransition (L2875), addDFAEdge (L3027 optRegistry==null), addDFAState (L3082 setConflictInfo hook)
+		DFA precNoSynth = new DFA(loop, 0);
+		precNoSynth.s0.set(null);
+		ParserATNSimulator precSim = new ParserATNSimulator(
+			new StubRecognizers.StubParser(precAtn, pts, vocabOf("A", "B"), new String[] { "r0" }), precAtn);
+		assertNotNull(precSim.computeStartState(precNoSynth, null, false)); // L2147 + L2157
+
+		RuleTransition rtTail = new RuleTransition(pr0, 0, 0, pstop);
+		rtTail.tailCall = true;
+		rtTail.optimizedTailCall = false;
+		BasicState invSt = new BasicState(); invSt.ruleIndex = 0; invSt.addTransition(rtTail);
+		precAtn.addState(invSt);
+		precAtn.statesSnapshot = null;
+		ParserRuleContext tailCtx = new ParserRuleContext(ParserRuleContext.emptyContext(), invSt.stateNumber);
+		assertNotNull(precSim.buildFullContextInitial(tailCtx, new PredictionContextCache())); // L2338
+		rtTail.optimizedTailCall = true;
+		ATNConfig localCfg = ATNConfig.create(pr0, 1, PredictionContext.EMPTY_LOCAL);
+		assertNotNull(precSim.ruleTransition(localCfg, rtTail, null)); // L2875 EMPTY_LOCAL with tail_call_preserves_sll=true
+		precSim.tail_call_preserves_sll = false;
+		assertNotNull(precSim.ruleTransition(localCfg, rtTail, null)); // L2875 tail_call_preserves_sll=false
+		precSim.tail_call_preserves_sll = true;
+
+		// addDFAEdge L3027 with optRegistry == null and addDFAState L3082 with setConflictInfo hook populating dfa.states
+		ATN freshAtn = ATNTestHelpers.buildParserAorB();
+		freshAtn.optRegistry = null;
+		DFA freshDfa = freshAtn.decisionToDFA[0];
+		ParserATNSimulator freshSim = new ParserATNSimulator(freshAtn);
+		DFAState fromSt = new DFAState(freshDfa, new ATNConfigSet().clone(true));
+		ATNConfigSet toCfgs = new ATNConfigSet() {
+			@Override
+			public void setConflictInfo(ConflictInfo info) {
+				if (freshDfa.states.isEmpty()) {
+					freshDfa.addState(new DFAState(freshDfa, new ATNConfigSet().clone(true)));
+				}
+				super.setConflictInfo(info);
+			}
+		};
+		toCfgs.add(ATNConfig.create(freshAtn.states.get(0), 1, PredictionContext.EMPTY_LOCAL));
+		toCfgs.add(ATNConfig.create(freshAtn.states.get(0), 2, PredictionContext.EMPTY_LOCAL));
+		assertNotNull(freshSim.addDFAEdge(freshDfa, fromSt, 1, null, toCfgs, new PredictionContextCache()));
+	}
 }

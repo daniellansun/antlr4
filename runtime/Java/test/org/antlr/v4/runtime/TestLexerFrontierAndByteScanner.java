@@ -717,4 +717,137 @@ public class TestLexerFrontierAndByteScanner {
 	private static CodePointCharStream.CodePointStringCharStream asStr(String s) {
 		return (CodePointCharStream.CodePointStringCharStream) CharStreams.fromString(s);
 	}
+
+	private static CodePointCharStream.CodePoint8BitCharStream asBytes(String s) {
+		byte[] b = s.getBytes(StandardCharsets.ISO_8859_1);
+		CodePointBuffer buf = CodePointBuffer.withBytes(ByteBuffer.wrap(b));
+		return (CodePointCharStream.CodePoint8BitCharStream) CodePointCharStream.fromBuffer(buf);
+	}
+
+	@Test
+	public void testByteAndStringFrontierScannerEdgeBranches() {
+		// 1. Byte scanner L58-59, L84, L89, L99-101, L123, L264, L281, L309
+		// ATN with skip set {' ', '#', '\n'} (crFree=true, includes '#' in 33..63!), hidden set {'\t'}, and ID [a-z0-9]+
+		IntervalSet skipSet = new IntervalSet();
+		skipSet.add(' ');
+		skipSet.add('#');
+		skipSet.add('\n');
+		ATN skipAndHid = new AtnBuilder()
+			.actions(LexerSkipAction.INSTANCE, new LexerChannelAction(Token.HIDDEN_CHANNEL),
+				new LexerChannelAction(2), new LexerCustomAction(4, 0))
+			.plus(1, IntervalSet.of('a', 'z'))
+			.plus(2, skipSet, 0)
+			.plus(3, IntervalSet.of('\t'), 1)
+			.atom(4, '!', 2, 3) // 2 actions -> isSimpleDiscardableAction length != 1 (L628)
+			.plus(5, IntervalSet.of('0', '9'))
+			.build();
+		warmDfa(skipAndHid, "a  #\n\t0!");
+		DFA dfa = skipAndHid.modeToDFA[0];
+		DFAState ds0 = dfa.s0.get();
+		assertNotNull(ds0);
+
+		// L58: !interp.isFastStringReady()
+		TestLexer optOutLex = new TestLexer(skipAndHid, asBytes("abc"));
+		optOutLex.setInterpreter(new ExplicitOptOutSim(optOutLex, skipAndHid));
+		assertNull(CodePointByteFrontierScanner.scanAsciiBytesToken(optOutLex, asBytes("abc"), ds0, 0, true));
+
+		// L59: ds0.isAcceptState() == true & !ds0.isStaticLexerStart()
+		DFAState syntheticAccept = new DFAState(dfa, new ATNConfigSet());
+		syntheticAccept.setAcceptState(new AcceptStateInfo(1));
+		TestLexer bLex = new TestLexer(skipAndHid, asBytes("abc"));
+		assertNull(CodePointByteFrontierScanner.scanAsciiBytesToken(bLex, asBytes("abc"), syntheticAccept, 0, true));
+		DFAState syntheticNonStatic = new DFAState(dfa, new ATNConfigSet());
+		assertNull(CodePointByteFrontierScanner.scanAsciiBytesToken(bLex, asBytes("abc"), syntheticNonStatic, 0, true));
+
+		// L84: ds0.hasFastSkipAny() && !recog.isDefaultSkipEligible()
+		TestLexer customSkipLex = new TestLexer(skipAndHid, asBytes(" abc")) {
+			@Override public void skip() { super.skip(); }
+		};
+		assertNull(CodePointByteFrontierScanner.scanAsciiBytesToken(customSkipLex, asBytes(" abc"), ds0, 0, true));
+
+		// L89: ' ' at EOF (p == limit), ' ' + '#' (in skipLo < 64), ' ' + '0' (not in skipLo < 64), ' ' + 0xE9 (c < 0), ' ' + ' '
+		String[] spaceCases = new String[] { " ", " #a", " 0", " \u00E9a", "  a", " a", "\ta", "\n\u00E9a", "\n\ra" };
+		for (String sc : spaceCases) {
+			CodePointCharStream.CodePoint8BitCharStream bs = asBytes(sc);
+			TestLexer tl = new TestLexer(skipAndHid, bs);
+			CodePointByteFrontierScanner.scanAsciiBytesToken(tl, bs, ds0, 0, true);
+			CodePointByteFrontierScanner.scanAsciiBytesToken(tl, bs, ds0, -1, true);
+		}
+		// L99-101: skipLo without ' ' (skip ONLY '\n'), t == '\t' (hidden) with keepChannel >= 0 and -1
+		ATN lfSkipOnly = buildFrontierEdgeAtn(false, true, false);
+		warmDfa(lfSkipOnly, "a\n\tb");
+		DFA dfaLf = lfSkipOnly.modeToDFA[0];
+		DFAState ds0Lf = dfaLf.s0.get();
+		for (String sc : new String[] { "\ta", " a", "\n\ta" }) {
+			CodePointCharStream.CodePoint8BitCharStream bs = asBytes(sc);
+			CodePointByteFrontierScanner.scanAsciiBytesToken(new TestLexer(lfSkipOnly, bs), bs, ds0Lf, 0, true);
+			CodePointByteFrontierScanner.scanAsciiBytesToken(new TestLexer(lfSkipOnly, bs), bs, ds0Lf, -1, true);
+		}
+
+		// L281 & L309: skipSpaceTabRunBytes / skipLeadingRunBytes overflow (lineDelta >= 1<<14, c < 0)
+		ATN spTabOnly = new AtnBuilder()
+			.actions(LexerSkipAction.INSTANCE)
+			.plus(1, IntervalSet.of('a', 'z'))
+			.plus(2, setOf(' ', '\t'), 0)
+			.build();
+		warmDfa(spTabOnly, " \ta");
+		DFA dfaSpTab = spTabOnly.modeToDFA[0];
+		DFAState ds0SpTab = dfaSpTab.s0.get();
+		// space-tab run followed by Latin-1 >= 0x80 (c < 0 at L281, c >= 128 at L516)
+		CodePointCharStream.CodePoint8BitCharStream spNonAsciiB = asBytes(" \t\u00E9a");
+		assertNull(CodePointByteFrontierScanner.scanAsciiBytesToken(new TestLexer(spTabOnly, spNonAsciiB), spNonAsciiB, ds0SpTab, 0, true));
+		CodePointCharStream.CodePointStringCharStream spNonAsciiS = asStr(" \t\u0100a");
+		assertNull(CodePointFrontierScanner.scanAsciiToken(new TestLexer(spTabOnly, spNonAsciiS), spNonAsciiS, ds0SpTab, 0, true));
+		// lineDelta >= 16384 in skipLeadingRunBytes (L309)
+		StringBuilder manyLf = new StringBuilder(16400);
+		for (int i = 0; i < 16385; i++) {
+			manyLf.append('\n');
+		}
+		manyLf.append('a');
+		CodePointCharStream.CodePoint8BitCharStream manyLfBytes = asBytes(manyLf.toString());
+		CommonToken afterManyLf = CodePointByteFrontierScanner.scanAsciiBytesToken(
+			new TestLexer(lfSkipOnly, manyLfBytes), manyLfBytes, ds0Lf, 0, true);
+		assertNotNull(afterManyLf);
+		assertEquals(16386, afterManyLf.getLine());
+
+		// L264 & L422: discardable skip/hidden token right at acceptIndex == limit (e.g., trailing '\t' hidden token)
+		CodePointCharStream.CodePoint8BitCharStream endHidB = asBytes("\t");
+		assertNull(CodePointByteFrontierScanner.scanAsciiBytesToken(new TestLexer(skipAndHid, endHidB), endHidB, ds0, 0, true));
+		CodePointCharStream.CodePointStringCharStream endHidS = asStr("\t");
+		assertNull(CodePointFrontierScanner.scanAsciiToken(new TestLexer(skipAndHid, endHidS), endHidS, ds0, 0, true));
+
+		// 2. String scanner L603 (keepChannel>=0 && !isFastHiddenChannelEligible) & L628 (multi-action / same-channel)
+		TestLexer customChLex = new TestLexer(skipAndHid, asStr("\ta")) {
+			@Override public void setChannel(int c) { super.setChannel(c); }
+		};
+		assertEquals(0L, CodePointFrontierScanner.resolveLeadingMask(customChLex, dfa, ds0, 0, '\t'));
+		// Trigger isSimpleDiscardableAction on multi-action '!' and same-channel hidden token (keepChannel == HIDDEN)
+		CodePointCharStream.CodePointStringCharStream actStr = asStr("!a");
+		assertNull(CodePointFrontierScanner.scanAsciiToken(new TestLexer(skipAndHid, actStr), actStr, ds0, 0, true));
+		CodePointCharStream.CodePointStringCharStream sameChStr = asStr("\ta");
+		assertNull(CodePointFrontierScanner.scanAsciiToken(new TestLexer(skipAndHid, sameChStr), sameChStr, ds0, Token.HIDDEN_CHANNEL, true));
+
+		// L281, L309, L516: p >= (1 << 20) boundary in skipSpaceTabRunBytes, skipLeadingRunBytes, and skipSpaceTabRun
+		int bigLen = (1 << 20) + 8;
+		byte[] bigSpBytes = new byte[bigLen];
+		java.util.Arrays.fill(bigSpBytes, 0, bigLen - 1, (byte) ' ');
+		bigSpBytes[bigLen - 1] = (byte) 'a';
+		CodePointCharStream.CodePoint8BitCharStream bigSpB =
+			(CodePointCharStream.CodePoint8BitCharStream) CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(bigSpBytes)));
+		CommonToken bigSpTokB = CodePointByteFrontierScanner.scanAsciiBytesToken(new TestLexer(spTabOnly, bigSpB), bigSpB, ds0SpTab, 0, true);
+		assertNotNull(bigSpTokB);
+		assertEquals(bigLen - 1, bigSpTokB.getStartIndex());
+		// Also on skipAndHid (skipLeadingRunBytes p >= 1<<20)
+		CodePointCharStream.CodePoint8BitCharStream bigSpB2 =
+			(CodePointCharStream.CodePoint8BitCharStream) CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(bigSpBytes)));
+		bigSpB2.position = 0;
+		CommonToken bigLeadTok = CodePointByteFrontierScanner.scanAsciiBytesToken(new TestLexer(skipAndHid, bigSpB2), bigSpB2, ds0, 0, true);
+		assertNotNull(bigLeadTok);
+		assertEquals(bigLen - 1, bigLeadTok.getStartIndex());
+		// String scanner skipSpaceTabRun p >= 1<<20 (L516)
+		CodePointCharStream.CodePointStringCharStream bigSpS = asStr(new String(bigSpBytes, StandardCharsets.ISO_8859_1));
+		CommonToken bigSpTokS = CodePointFrontierScanner.scanAsciiToken(new TestLexer(spTabOnly, bigSpS), bigSpS, ds0SpTab, 0, true);
+		assertNotNull(bigSpTokS);
+		assertEquals(bigLen - 1, bigSpTokS.getStartIndex());
+	}
 }

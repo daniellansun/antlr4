@@ -521,5 +521,230 @@ public class TestCovToolCoreDirectLeftRecursive {
 		assertTrue(bigAnalyzer.analyzeRule(bigRule));
 		assertEquals(1, bigAnalyzer.binaryAlts.size());
 		assertTrue(bigAnalyzer.binaryAlts.get(1).altText.contains("ID<tokenIndex="));
+
+		// Remaining DirectLeftRecursiveRuleAnalyzer branches:
+		// - rule modifier (protected e : ...) (L156)
+		// - addPrecedenceArgToRules where rightmost RULE_REF != ruleName (L405)
+		// - stripLeftRecursion where first is x=ID or x=other (L421-422)
+		// - setAltAssoc with getOptions() == null (L268)
+		// - renderSynthesizedAtom with GrammarASTWithOptions having empty options map (L677)
+		GrammarRootAST modRoot = tool.parse("ModLr.g4", new ANTLRStringStream(
+			"grammar ModLr;\ne : e '+' e | ID ;\nother : ID ;\nID : [a-z]+ ;\n"));
+		Grammar modG = tool.createGrammar(modRoot);
+		GrammarAST modRule = (GrammarAST) modRoot.getFirstChildWithType(ANTLRParser.RULES).getChild(0);
+		modRule.g = modG;
+		// Insert direct PROTECTED modifier leaf (matching LeftRecursiveRuleWalker's ruleModifier shape -> L156)
+		GrammarAST modRuleCopy = modRule.dupTree();
+		modRuleCopy.g = modG;
+		modRuleCopy.insertChild(1, node(ANTLRParser.PROTECTED, "protected"));
+		DirectLeftRecursiveRuleAnalyzer modAnalyzer = new DirectLeftRecursiveRuleAnalyzer(modRuleCopy, tool, "e");
+		assertTrue(modAnalyzer.analyzeRule(modRuleCopy));
+
+		AltAST otherRefAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		otherRefAlt.addChild(new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "other")));
+		assertEquals(otherRefAlt, modAnalyzer.addPrecedenceArgToRules(otherRefAlt, 2));
+		assertFalse(modAnalyzer.setAltAssoc(otherRefAlt, 9));
+
+		AltAST labeledTokAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		GrammarAST assignTok = node(ANTLRParser.ASSIGN, "=");
+		assignTok.addChild(node(ANTLRParser.ID, "x"));
+		assignTok.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		labeledTokAlt.addChild(assignTok);
+		assertNull(modAnalyzer.stripLeftRecursion(labeledTokAlt));
+
+		AltAST labeledOtherAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		GrammarAST assignOther = node(ANTLRParser.ASSIGN, "=");
+		assignOther.addChild(node(ANTLRParser.ID, "x"));
+		assignOther.addChild(new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "other")));
+		labeledOtherAlt.addChild(assignOther);
+		assertNull(modAnalyzer.stripLeftRecursion(labeledOtherAlt));
+
+		AltAST emptyOptsAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		emptyOptsAlt.setTokenStartIndex(-1);
+		emptyOptsAlt.setTokenStopIndex(-1);
+		TerminalAST emptyOptTerm = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")) {
+			@Override
+			public java.util.Map<String, GrammarAST> getOptions() {
+				return java.util.Collections.emptyMap();
+			}
+		};
+		emptyOptsAlt.addChild(emptyOptTerm);
+		assertEquals("ID", modAnalyzer.text(emptyOptsAlt));
+
+		// TerminalAST returning null from getOptions() (L677) + plain non-QuantifierAST OPTIONAL (L585)
+		// + empty AltAST (L226) + ASSIGN with 0 children & tok == null (L536, L555)
+		AltAST nullOptAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		nullOptAlt.setTokenStartIndex(-1);
+		nullOptAlt.setTokenStopIndex(-1);
+		TerminalAST nullOptTerm = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")) {
+			@Override
+			public java.util.Map<String, GrammarAST> getOptions() {
+				return null;
+			}
+		};
+		nullOptAlt.addChild(nullOptTerm);
+		GrammarAST plainOpt = node(ANTLRParser.OPTIONAL, "?");
+		plainOpt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		nullOptAlt.addChild(plainOpt);
+		assertEquals("ID ID?", modAnalyzer.text(nullOptAlt));
+
+		// Empty AltAST inside a RULE -> analyzeOuterAlternative returns -1 (L226)
+		GrammarAST emptyAltRule = modRule.dupTree();
+		emptyAltRule.g = modG;
+		GrammarAST blkNode = (GrammarAST) emptyAltRule.getFirstChildWithType(ANTLRParser.BLOCK);
+		blkNode.addChild(new AltAST(new CommonToken(ANTLRParser.ALT, "ALT")));
+		assertFalse(new DirectLeftRecursiveRuleAnalyzer(emptyAltRule, tool, "e").analyzeRule(emptyAltRule));
+
+		// indexAltSubtree with tok == null & 0-child ASSIGN (L536, L555)
+		AltAST tokNullAlt = (AltAST) ((GrammarAST) modRule.getFirstChildWithType(ANTLRParser.BLOCK).getChild(0)).dupTree();
+		tokNullAlt.addChild(new GrammarAST((CommonToken) null));
+		tokNullAlt.addChild(node(ANTLRParser.ASSIGN, "="));
+		assertNotNull(modAnalyzer.text(tokNullAlt));
+
+		// DirectLeftRecursiveAstMatcher edge branches (L63, L178, L180-181, L207, L216, L231, L236)
+		GrammarAST badAssignLhs = node(ANTLRParser.ASSIGN, "=");
+		badAssignLhs.addChild(node(ANTLRParser.TOKEN_REF, "NOT_ID"));
+		badAssignLhs.addChild(new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "e")));
+		assertFalse(DirectLeftRecursiveAstMatcher.isRecurse(badAssignLhs, "e"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(badAssignLhs));
+
+		GrammarAST assign1Child = node(ANTLRParser.ASSIGN, "=");
+		assign1Child.addChild(node(ANTLRParser.ID, "x"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(assign1Child));
+
+		GrammarAST assignBadRhs = node(ANTLRParser.ASSIGN, "=");
+		assignBadRhs.addChild(node(ANTLRParser.ID, "x"));
+		assignBadRhs.addChild(node(ANTLRParser.SEMI, ";"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(assignBadRhs));
+
+		GrammarAST actBadOpt = new ActionAST(new CommonToken(ANTLRParser.ACTION, "{}"));
+		actBadOpt.addChild(node(ANTLRParser.ID, "notElemOpts"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(actBadOpt));
+		actBadOpt.addChild(node(ANTLRParser.ID, "second"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(actBadOpt));
+
+		TerminalAST tok2Children = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		tok2Children.addChild(node(ANTLRParser.ID, "notOpts"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(tok2Children));
+		tok2Children.addChild(node(ANTLRParser.ID, "two"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(tok2Children));
+
+		BlockAST blkWithAction = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		blkWithAction.addChild(new ActionAST(new CommonToken(ANTLRParser.ACTION, "{}")));
+		AltAST simpleBlkAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		simpleBlkAlt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		blkWithAction.addChild(simpleBlkAlt);
+		assertTrue(DirectLeftRecursiveAstMatcher.isElement(blkWithAction));
+
+		SetAST setWithOpt = new SetAST(ANTLRParser.SET, new CommonToken(ANTLRParser.SET, "SET"), "SET");
+		TerminalAST setTokBadOpt = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		setTokBadOpt.addChild(node(ANTLRParser.ID, "notElemOpts"));
+		setWithOpt.addChild(setTokBadOpt);
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(setWithOpt));
+		setTokBadOpt.addChild(node(ANTLRParser.ID, "two"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(setWithOpt));
+
+		BlockAST blkNullAlt = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		blkNullAlt.addChild(null);
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(blkNullAlt));
+		BlockAST blkNonAlt = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		blkNonAlt.addChild(node(ANTLRParser.SEMI, ";"));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(blkNonAlt));
+		BlockAST blkEmptyAlt = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		blkEmptyAlt.addChild(new AltAST(new CommonToken(ANTLRParser.ALT, "ALT")));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(blkEmptyAlt));
+		BlockAST blkWithOpts = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		AltAST altWithOpts = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		altWithOpts.addChild(elemOptsValid());
+		altWithOpts.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		blkWithOpts.addChild(altWithOpts);
+		assertTrue(DirectLeftRecursiveAstMatcher.isElement(blkWithOpts));
+	}
+
+	@Test
+	public void testDirectLeftRecursiveRemainingBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq);
+
+		// 1. 1-child RULE AST (idx < n false -> L156), AltAST.getOptions() == null (L268),
+		//    and 1-child ASSIGN in stripLeftRecursion (rref == null -> L421)
+		Grammar baseG = tool.createGrammar(tool.parse("DlrEdge.g4", new ANTLRStringStream(
+			"grammar DlrEdge; e : e '+' e | ID ; ID : [a-z]+ ;")));
+		baseG.fileName = "DlrEdge.g4";
+		GrammarAST eRule = (GrammarAST) baseG.ast.getFirstChildWithType(ANTLRParser.RULES).getChild(0);
+		DirectLeftRecursiveRuleAnalyzer analyzer = new DirectLeftRecursiveRuleAnalyzer(eRule, tool, "e");
+
+		RuleAST oneChildRule = new RuleAST(ANTLRParser.RULE);
+		oneChildRule.addChild(node(ANTLRParser.RULE_REF, "e"));
+		oneChildRule.g = baseG;
+		assertFalse(analyzer.analyzeRule(oneChildRule));
+
+		AltAST nullOptsAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT")) {
+			@Override public java.util.Map<String, GrammarAST> getOptions() { return null; }
+		};
+		assertFalse(analyzer.setAltAssoc(nullOptsAlt, 1));
+
+		AltAST oneChildAssignAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		GrammarAST singleAssign = node(ANTLRParser.ASSIGN, "=");
+		singleAssign.addChild(node(ANTLRParser.ID, "x"));
+		oneChildAssignAlt.addChild(singleAssign);
+		assertNull(analyzer.stripLeftRecursion(oneChildAssignAlt));
+
+		// 2. Small-span alt (<= 4096) with duplicate token index & out-of-range token index (L481, L540)
+		AltAST realAlt = (AltAST) ((GrammarAST) eRule.getFirstChildWithType(ANTLRParser.BLOCK).getChild(0)).dupTree();
+		int startIdx = realAlt.getTokenStartIndex();
+		int stopIdx = realAlt.getTokenStopIndex();
+		// Duplicate token index inside alt (hits byTokenIdx[rel] != null -> L540)
+		GrammarAST dupChild = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		dupChild.setTokenStartIndex(startIdx);
+		dupChild.setTokenStopIndex(startIdx);
+		((CommonToken) dupChild.token).setTokenIndex(startIdx);
+		realAlt.addChild(dupChild);
+		// Out-of-range token indices (< startIdx and > stopIdx -> L540 rel < 0 / rel >= span)
+		GrammarAST lowChild = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		((CommonToken) lowChild.token).setTokenIndex(-5);
+		realAlt.addChild(lowChild);
+		GrammarAST highChild = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		((CommonToken) highChild.token).setTokenIndex(stopIdx + 50);
+		realAlt.addChild(highChild);
+		assertNotNull(analyzer.text(realAlt));
+
+		// Mutate one stream token's index out of [startIdx, stopIdx] and restore to hit L481 rel < 0 & rel >= span
+		CommonToken streamTok = (CommonToken) baseG.tokenStream.get(startIdx);
+		int origTokIdx = streamTok.getTokenIndex();
+		try {
+			streamTok.setTokenIndex(-1);
+			assertNotNull(analyzer.text(realAlt));
+			streamTok.setTokenIndex(stopIdx + 99);
+			assertNotNull(analyzer.text(realAlt));
+		}
+		finally {
+			streamTok.setTokenIndex(origTokIdx);
+		}
+
+		// Inverted token span + null token child (L536!)
+		AltAST invertedSpanAlt = (AltAST) realAlt.dupTree();
+		invertedSpanAlt.setTokenStartIndex(startIdx + 2);
+		invertedSpanAlt.setTokenStopIndex(startIdx);
+		invertedSpanAlt.addChild(new GrammarAST((CommonToken) null));
+		assertTrue(analyzer.text(invertedSpanAlt).contains("ID"));
+
+		// 3. Large-span alt (> 4096 tokens) -> uses byTokenMap instead of byTokenIdx array (L462, L546)!
+		StringBuilder bigGrammar = new StringBuilder("grammar DlrBig; e : e '+' e ");
+		for (int i = 0; i < 2100; i++) {
+			bigGrammar.append("ID ");
+		}
+		bigGrammar.append("| ID ; ID : [a-z]+ ;");
+		Grammar bigG = tool.createGrammar(tool.parse("DlrBig.g4", new ANTLRStringStream(bigGrammar.toString())));
+		bigG.fileName = "DlrBig.g4";
+		GrammarAST bigRule = (GrammarAST) bigG.ast.getFirstChildWithType(ANTLRParser.RULES).getChild(0);
+		DirectLeftRecursiveRuleAnalyzer bigAnalyzer = new DirectLeftRecursiveRuleAnalyzer(bigRule, tool, "e");
+		AltAST bigAlt = (AltAST) ((GrammarAST) bigRule.getFirstChildWithType(ANTLRParser.BLOCK).getChild(0)).dupTree();
+		// Add a duplicate token-index child to exercise byTokenMap.containsKey == true (L546)
+		GrammarAST bigDup = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		((CommonToken) bigDup.token).setTokenIndex(bigAlt.getTokenStartIndex());
+		bigAlt.addChild(bigDup);
+		String bigText = bigAnalyzer.text(bigAlt);
+		assertTrue(bigText.contains("ID"));
 	}
 }

@@ -8,27 +8,27 @@ This runbook documents the release process for **`daniellansun/antlr4`** (branch
 
 ## 1. Pre-Release Verification
 
-Before bumping the version on `opt`, verify every quality gate on **OpenJDK 8** (bytecode classfile major **`52` / `0x34`**) with **Apache Maven `>= 3.9.2`**:
+Before bumping the version on `opt`, verify every quality gate on **OpenJDK 8** (bytecode classfile major **`52` / `0x34`**, `-Werror` enabled via `<maven.compiler.failOnWarning>true</maven.compiler.failOnWarning>`) with **Apache Maven `>= 3.9.2`** (or the bundled Maven Wrapper `./mvnw` / `mvnw.cmd` pinned to Maven **`3.9.16`**, with [`.mvn/jvm.config`](../.mvn/jvm.config) automatically setting `-Xmx1g -Djava.awt.headless=true`):
 
 ```bash
 # Run full unit + Failsafe OSGi/packaging integration test suite with JaCoCo coverage (matching CI)
-mvn verify -DENABLE_JACOCO=true
+./mvnw verify -DENABLE_JACOCO=true   # or: mvn verify -DENABLE_JACOCO=true
 
 # Verify release-profile packaging (-sources.jar, strict javadoc:jar failOnError=true/failOnWarnings=true, Enforcer)
-mvn clean verify -Prelease -Dgpg.skip=true -DskipTests
+./mvnw clean verify -Prelease -Dgpg.skip=true -DskipTests
 
 # Verify reproducible builds across timezones (on -SNAPSHOT before bumping version,
 # or pass -Dmaven.repo.local=/tmp/antlr4-repro-m2 to avoid mutating ~/.m2/repository)
-mvn artifact:check-buildplan
-TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -Dmaven.test.skip=true
-TZ=America/Los_Angeles mvn clean verify artifact:compare -Prelease -Dgpg.skip=true \
+./mvnw artifact:check-buildplan
+TZ=UTC ./mvnw clean install -Prelease -Dgpg.skip=true -Dmaven.test.skip=true
+TZ=America/Los_Angeles ./mvnw clean verify artifact:compare -Prelease -Dgpg.skip=true \
   -Dmaven.test.skip=true -Dbuildinfo.ignoreJavadoc=false
-TZ=America/Los_Angeles mvn -pl runtime/Java test-compile failsafe:integration-test failsafe:verify
+TZ=America/Los_Angeles ./mvnw -pl runtime/Java test-compile failsafe:integration-test failsafe:verify
 ```
 
 Confirm:
-* Zero test failures/errors across all reactor modules on OpenJDK 8, green CI across both Linux (`ubuntu-24.04`) and Windows (`windows-2025`) on the 5-JDK matrix (`8, 11, 17, 21, 25`), green GraalVM Community 25 JVM + Native Image CLI legs (Linux & Windows), green Gate G4 consumer AP/JPMS `--module-path`, Gradle relocation, and JDK 25 build-JDK `--release 8` verification, plus 100% portable `runtime/Java` unit & Failsafe packaging/OSGi test passes (`0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (`jdk9plus-release` activates `--release 8` automatically when building directly on JDK 9+).
-* Maven Enforcer (`maven-enforcer-plugin:3.6.2` + `extra-enforcer-rules:1.11.0`) passes `requireMavenVersion [3.9.2,)`, `requireJavaVersion`, `requirePluginVersions` (`banSnapshots=true`), `reactorModuleConvergence`, `banDuplicatePomDependencyVersions`, `banDynamicVersions`, `requireUpperBoundDeps`, `bannedDependencies`, `compile`/`runtime`-scoped `banDuplicateClasses`, `compile`/`runtime`/`provided`-scoped `enforceBytecodeVersion 1.8`, and `-Prelease` `requireReleaseDeps` (`onlyWhenRelease=true`) + `requireReleaseVersion` (skipped when `release.allowSnapshot=true`; enforced on non-dry-run deploys via `-Drelease.allowSnapshot=false`).
+* Zero test failures/errors across all reactor modules on OpenJDK 8 (`2,392` unit & Failsafe tests across `405` suites), green CI across both Linux (`ubuntu-24.04`) and Windows (`windows-2025`) on the 5-JDK matrix (`8, 11, 17, 21, 25`), green GraalVM Community 25 JVM + Native Image CLI legs (Linux & Windows), green Gate G4 consumer AP/JPMS `--module-path` (`verify-gate-g4.sh`), Gate G5 cross-timezone reproducible builds (`maven-artifact-plugin:3.7.0`), Gradle relocation, and JDK 25 build-JDK `--release 8` verification, plus 100% portable `runtime/Java` unit & Failsafe packaging/OSGi test passes (`920 / 920` across `200` suites, `0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (`jdk9plus-release` activates `--release 8` automatically when building directly on JDK 9+).
+* Maven Enforcer (`maven-enforcer-plugin:3.6.2` + `extra-enforcer-rules:1.11.0`) passes `requireMavenVersion [3.9.2,)`, `requireJavaVersion`, `requirePluginVersions` (`banSnapshots=true`, `banMavenDefaults=true`), `reactorModuleConvergence`, `banDuplicatePomDependencyVersions`, `banDynamicVersions`, `requireUpperBoundDeps`, `bannedDependencies`, `compile`/`runtime`-scoped `banDuplicateClasses`, `compile`/`runtime`/`provided`-scoped `enforceBytecodeVersion 1.8`, and `-Prelease` `requireReleaseDeps` (`onlyWhenRelease=true`) + `requireReleaseVersion` (skipped when `release.allowSnapshot=true`; enforced on non-dry-run deploys via `-Drelease.allowSnapshot=false`).
 * `TestHppcApiBoundary`, `verify-runtime-jar`, `RuntimePackagingManifestIT` (Gate G1), `RuntimeOsgiResolutionIT` (Gate G2, embedded Apache Felix `7.0.5`), and `ToolPackagingIT` (`tool` Failsafe JAR/shade/license verification) all pass:
   * `antlr4-runtime` declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, `Bundle-SymbolicName: me.sunlan.antlr4-runtime`, `Provide-Capability: me.sunlan.antlr4.runtime`, `-noimport:=true` across all 11 exported runtime packages, optional-only `Import-Package` (`org.antlr.v4.gui`, `javax.*`), `META-INF/LICENSE.txt`, and `META-INF/gradle/incremental.annotation.processors`.
   * `NotNull`, `Nullable`, and `NullUsageProcessor` live solely in `antlr4-runtime` with 100% parity across `.jar`, `-sources.jar`, and `-javadoc.jar`; `antlr4-annotations` is a POM-only Maven `<relocation>` (zero duplicate classes, zero JPMS/OSGi split packages).

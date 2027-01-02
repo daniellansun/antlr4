@@ -467,4 +467,58 @@ public class TestFlatLexerCharChunkScanner {
 		assertEquals(FlatLexerLineBreakWalker.walkWithLineBreaks(
 			tblLf, crlfSplitInComment, crlfSplitInComment.length(), 0, tblLf.startTrans['/']), missWalk);
 	}
+
+	@Test
+	public void charChunkScannerOverflowRefillAndLeadingRunEdgeBranches() throws Exception {
+		// Build a compact flat table with plain, skip, and channel rules
+		ATN atn = buildCompressedLexerAtn();
+		FlatLexerTable tbl = buildCompressedTable(atn, "ab if ; ");
+		Lexer lex = newLexer(atn, CharStreams.fromString("ab"));
+		assertNotNull(tbl);
+		LexerATNSimulator sim = lex.getInterpreter();
+		long[] out = new long[16];
+		char[] buf = "ab".toCharArray();
+
+		// 1. scanChunkLineFree L654-656: !safeCoords && (globalPos >>> 27) != 0 -> STOP_OVERFLOW (0 MB allocation!)
+		Method lfM = FlatLexerCharChunkScanner.class.getDeclaredMethod("scanChunkLineFree",
+			FlatLexerTable.class, char[].class, long[].class, LexerATNSimulator.class, long.class, int.class);
+		lfM.setAccessible(true);
+		long overflowCoords = Long.MIN_VALUE | (((long) (1 << 27)) << 32) | (2L << 16) | 0L;
+		int unsafeParams = (0 << 23) | (16 << 14) | ((FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE) << 12) | 1;
+		long lfRes = (Long) lfM.invoke(null, tbl, buf, out, sim, overflowCoords, unsafeParams);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, (int) ((lfRes >>> 8) & 0xFL));
+
+		// 2. scanChunkEager L345: p >= chunkLen with isFinalChunk == false -> STOP_REFILL!
+		Method egM = FlatLexerCharChunkScanner.class.getDeclaredMethod("scanChunkEager",
+			FlatLexerTable.class, char[].class, long[].class, LexerATNSimulator.class, long.class, int.class);
+		egM.setAccessible(true);
+		long nonFinalAtEnd = (0L << 32) | (2L << 16) | 2L; // bit 63 = 0 (non-final), p == chunkLen == 2
+		long egRefill = (Long) egM.invoke(null, tbl, buf, out, sim, nonFinalAtEnd, unsafeParams);
+		int stopRefill = (Integer) org.antlr.v4.runtime.atn.ReflectTestSupport.getStaticField(
+			FlatLexerCharChunkScanner.class, "STOP_REFILL");
+		assertEquals(stopRefill, (int) ((egRefill >>> 8) & 0xFL));
+
+		// 3. scanLeadingRunChars L837: c == '\r' with crFree=true vs false, c >= 128, and lineDelta >= (1 << 14)
+		Method leadEager = FlatLexerCharChunkScanner.class.getDeclaredMethod("scanLeadingRunChars",
+			char[].class, int.class, int.class, long.class, boolean.class);
+		leadEager.setAccessible(true);
+		long spaceLfMask = (1L << ' ') | (1L << '\n');
+		char[] crStop = new char[] { ' ', '\r' };
+		assertTrue(((Long) leadEager.invoke(null, crStop, 2, 0, spaceLfMask, true)) >= 0L);
+		assertEquals(-1L, ((Long) leadEager.invoke(null, crStop, 2, 0, spaceLfMask, false)).longValue());
+		char[] nonAsciiStop = new char[] { ' ', '\u00E9' };
+		assertEquals(-1L, ((Long) leadEager.invoke(null, nonAsciiStop, 2, 0, spaceLfMask, true)).longValue());
+		char[] manyLf = new char[(1 << 14) + 2];
+		java.util.Arrays.fill(manyLf, 0, (1 << 14) + 1, '\n');
+		manyLf[(1 << 14) + 1] = 'a';
+		assertEquals(-1L, ((Long) leadEager.invoke(null, manyLf, manyLf.length, 0, spaceLfMask, true)).longValue());
+
+		// 4. scanLeadingRunLineFreeChars L875: c == '\r' with crFree=true vs false and c >= 128
+		Method leadLf = FlatLexerCharChunkScanner.class.getDeclaredMethod("scanLeadingRunLineFreeChars",
+			char[].class, int.class, int.class, long.class, boolean.class, boolean.class);
+		leadLf.setAccessible(true);
+		assertTrue(((Long) leadLf.invoke(null, crStop, 2, 0, spaceLfMask, true, true)) >= 0L);
+		assertEquals(Long.MIN_VALUE, ((Long) leadLf.invoke(null, crStop, 2, 0, spaceLfMask, false, true)).longValue());
+		assertEquals(Long.MIN_VALUE, ((Long) leadLf.invoke(null, nonAsciiStop, 2, 0, spaceLfMask, true, true)).longValue());
+	}
 }

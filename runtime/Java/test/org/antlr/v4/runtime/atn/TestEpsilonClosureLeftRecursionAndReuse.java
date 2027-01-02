@@ -608,4 +608,68 @@ public class TestEpsilonClosureLeftRecursionAndReuse {
 		atom(prev, start.stopState, 2);
 		return b.buildRaw();
 	}
+
+	@Test
+	public void testRuleStopTailCallDepthPositiveNullSummaryAndSubclassAddConfig() {
+		PredictionContextCache cache = new PredictionContextCache();
+
+		// 1. L828 (#46): walkRuleStopTransitions with fastRuleStopBusy == true && collectPredicates == true && depth > 0
+		//    via an optimized tail-call rule r0 -> r1 (keeps predictionContext == EMPTY_LOCAL while depth == 1 > 0!).
+		AtnBuilder tcB = AtnBuilder.parser(4);
+		RuleStartState r0 = tcB.rule(0);
+		RuleStartState r1 = tcB.rule(1);
+		BasicState r0Call = tcB.basic(0);
+		BasicState r0Follow = tcB.basic(0);
+		BasicState r1After = tcB.basic(1);
+		eps(r0, r0Call);
+		RuleTransition rt = call(r0Call, r1, 0, r0Follow);
+		rt.tailCall = true;
+		rt.optimizedTailCall = true;
+		eps(r1.stopState, r0Follow);
+		eps(r0Follow, r0.stopState);
+		eps(r1, r1.stopState);
+		atom(r0.stopState, r1After, 1);
+		ATN tcAtn = tcB.buildRaw();
+		freezeAll(tcAtn);
+		ParserATNSimulator tcSim = plainParser(tcAtn, 1).getInterpreter();
+		tcSim.optimize_tail_calls = true;
+		EpsilonClosure tcEc = new EpsilonClosure(tcSim);
+		ATNConfigSet tcOut = closeSet(tcEc, cfgSet(cfg(r0, 1)), true, true, cache, false);
+		assertNotNull(tcOut);
+
+		// 2. L841 (#111): walkRuleStopTransitions with fastRuleStopBusy && !collectPredicates && !treatEof
+		//    && curIntermediate != null && curSummary == null (ATN with maxTokenType == -1 so getStaticSummary() == null!).
+		AtnBuilder bigTokB = AtnBuilder.parser(-1);
+		RuleStartState bt0 = bigTokB.rule(0);
+		BasicState btAfter = bigTokB.basic(0);
+		eps(bt0, bt0.stopState);
+		eps(bt0.stopState, btAfter);
+		atom(btAfter, bt0.stopState, 1);
+		ATN bigTokAtn = bigTokB.buildRaw();
+		freezeAll(bigTokAtn);
+		assertNull(bigTokAtn.getStaticSummary());
+		ParserATNSimulator btSim = plainParser(bigTokAtn, 1).getInterpreter();
+		ATNConfigSet btOut = closeSet(new EpsilonClosure(btSim), cfgSet(cfg(bt0, 1)), false, true, cache, false);
+		assertTrue(btOut.getStates().contains(btAfter));
+
+		// 3. L974 (#23): !curDirect (ParserATNSimulator subclass) calling addConfig where template.getState() != state
+		ParserATNSimulator subSim = new ParserATNSimulator(plainParser(tcAtn, 1), tcAtn) { };
+		EpsilonClosure subEc = new EpsilonClosure(subSim);
+		ATNConfigSet subOut = new ATNConfigSet();
+		subEc.curConfigs = subOut;
+		subEc.curContextCache = cache;
+		subEc.curDirect = false;
+		subEc.curHasMoreContexts = false;
+		try {
+			// Pass configState == r0Follow != template.getState() (r0) to closeRuleStop -> addConfig(!curDirect, state != template.state)!
+			ReflectTestSupport.invoke(subEc, "addConfig",
+				new Class<?>[] { ATNState.class, PredictionContext.class, ATNConfig.class },
+				r0Follow, PredictionContext.EMPTY_LOCAL, cfg(r0, 1));
+		}
+		finally {
+			subEc.unbind();
+		}
+		assertEquals(1, subOut.size());
+		assertSame(r0Follow, subOut.get(0).getState());
+	}
 }

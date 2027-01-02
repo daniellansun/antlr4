@@ -202,4 +202,38 @@ public class UtilsTest {
 			// expected
 		}
 	}
+
+	@Test
+	public void testEscapeSequenceParsingAndCharSupportEdgeCases() {
+		// Instantiate abstract utility class anonymously (EscapeSequenceParsing L23)
+		EscapeSequenceParsing subclass = new EscapeSequenceParsing() { };
+		Assert.assertNotNull(subclass);
+		// Truncated backslash literal hits i + 1 >= n in CharSupport.getCharValueFromGrammarCharLiteral (L136)
+		Assert.assertEquals(-1, CharSupport.getCharValueFromGrammarCharLiteral("'\\"));
+		// Truncated backslash in getStringFromGrammarStringLiteral hits L136 (i+1 >= n) and L161 (end > n)
+		Assert.assertNull(CharSupport.getStringFromGrammarStringLiteral("'\\'"));
+		// Extended Unicode escape above Character.MAX_CODE_POINT & non-hex hits EscapeSequenceParsing L180
+		EscapeSequenceParsing.Result tooHigh = EscapeSequenceParsing.parseEscape("\\u{110000}", 0);
+		Assert.assertEquals(EscapeSequenceParsing.Result.Type.INVALID, tooHigh.type);
+		Assert.assertEquals(EscapeSequenceParsing.Result.Type.INVALID, EscapeSequenceParsing.parseEscape("\\u{ZZZZ}", 0).type);
+		Assert.assertEquals(EscapeSequenceParsing.Result.Type.INVALID, EscapeSequenceParsing.parseEscape("\\uZZZZ", 0).type);
+		// MutableInt.equals across equal Number, unequal Number, and non-Number (MutableInt L34)
+		MutableInt mi = new MutableInt(7);
+		Assert.assertTrue(mi.equals(Integer.valueOf(7)));
+		Assert.assertFalse(mi.equals(Integer.valueOf(8)));
+		Assert.assertFalse(mi.equals("7"));
+		// Isolated Graph node with explicitly null edges list exercises Graph.DFS (L129)
+		Graph<String> graph = new Graph<String>();
+		Graph.Node<String> solo = graph.getNode("solo");
+		solo.edges = null;
+		Assert.assertEquals(java.util.Collections.singletonList("solo"), graph.sort());
+		// Utils.extractFileName & hasAsciiDrivePrefix boundary characters (L87, L102)
+		Assert.assertEquals("plain.g4", Utils.extractFileName("plain.g4"));
+		Assert.assertEquals("trail", Utils.extractFileName("trail/"));
+		Assert.assertEquals("upper.g4", Utils.extractFileName("C:upper.g4"));
+		Assert.assertEquals("lower.g4", Utils.extractFileName("z:lower.g4"));
+		Assert.assertEquals("@:nonalpha.g4", Utils.extractFileName("@:nonalpha.g4"));
+		Assert.assertEquals("[:between.g4", Utils.extractFileName("[:between.g4"));
+		Assert.assertEquals("{:above.g4", Utils.extractFileName("{:above.g4"));
+	}
 }

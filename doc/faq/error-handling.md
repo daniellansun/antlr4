@@ -78,7 +78,7 @@ parser.setErrorHandler(resilient);
 parser.setErrorHandler(new BoundedRepairErrorStrategy(true, myDelimiterTable, myCatalog));
 ```
 
-Backed on `4.13.2.25-SNAPSHOT` by customizable or auto-cached **`DelimiterRecoveryTable`** (`@since 4.13.2.25`, with `DelimiterRecoveryTable.getCached(Vocabulary, int)` owning a 16-slot lock-free weak cache deriving defaults via package-private `StructuralTokens.fromVocabulary(...)`), `ResilientErrorStrategy` adds seven targeted overrides over `DefaultErrorStrategy`:
+Backed on `4.13.2.25-SNAPSHOT` by customizable or auto-cached **`DelimiterRecoveryTable`** (`@since 4.13.2.25`, with public `fromVocabulary(Vocabulary, int)` / `builder()` and package-private `DelimiterRecoveryTable.getCached(Vocabulary, int)` owning a 16-slot lock-free weak cache deriving defaults via package-private `StructuralTokens.fromVocabulary(...)`), `ResilientErrorStrategy` adds seven targeted overrides over `DefaultErrorStrategy`:
 
 1. Protects fixed/registered anchors (`;`, `then`, `else`, `elif`, `elsif`, `elseif`, `end`, `catch`, `finally`, `do`, `fi`, `done`, or custom `DelimiterRecoveryTable` anchors) and closing delimiters (`)`, `}`, `]`, or custom pairs) with an unclosed matching opener on an active rule frame from `singleTokenDeletion`.
 2. Computes a single-pass O(n) opener-stack delimiter-scoped `getErrorRecoverySet`.

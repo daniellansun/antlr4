@@ -563,6 +563,75 @@ public class TestConcurrentIntIntMapAndCollections {
 		expectThrows(IllegalArgumentException.class, () -> ATNDeserializationOptimizer.identifyTailCalls(badTail));
 	}
 
+	@Test
+	public void testConcurrentIntIntMapViewTruncatedDenseAndVisitedCacheEdges() {
+		// 1. ConcurrentIntIntMapView: truncated dense array (safeRows * stride > dense.length) hits all 4 break lines
+		//    (L249, L291, L352, L497) + stride <= 0 and dense.length == 0 branches (L281, L342, L487)!
+		ATN atn = buildValidTwoAltAtn();
+		ConcurrentIntIntMapView view = new ConcurrentIntIntMapView(atn);
+
+		// Truncated dense: safeRows=4, stride=4, dense length=4 (only 1 row populated; d=1 breaks with baseL >= dense.length!)
+		atn.ll1Table = new ATN.Ll1Table(new byte[] { 0, 1, 0, 0 }, 4, 4);
+		assertEquals(1, view.size());
+		assertFalse(view.isEmpty());
+		assertTrue(view.containsValue(1));
+		assertFalse(view.containsValue(2));
+		assertEquals(1, view.entrySet().size());
+
+		// Empty dense contents with safeRows=4, stride=4, dense length=4 so isEmpty() scans all rows and hits L291!
+		atn.ll1Table = new ATN.Ll1Table(new byte[4], 4, 4);
+		assertEquals(0, view.size());
+		assertTrue(view.isEmpty());
+		assertFalse(view.containsValue(1));
+		assertEquals(0, view.entrySet().size());
+
+		// Zero-length dense and non-positive stride hit guard branches on L281, L342, L487!
+		atn.ll1Table = new ATN.Ll1Table(new byte[0], 4, 4);
+		assertEquals(0, view.size());
+		assertTrue(view.isEmpty());
+		assertFalse(view.containsValue(1));
+		assertEquals(0, view.entrySet().size());
+		atn.ll1Table = new ATN.Ll1Table(new byte[4], 0, 4);
+		assertEquals(0, view.size());
+		assertTrue(view.isEmpty());
+		assertFalse(view.containsValue(1));
+		assertEquals(0, view.entrySet().size());
+
+		// 2. ClosureVisitedSet.CtxVisitedTable.matchesEntry hash-collision unequal PredictionContexts (L253)!
+		ClosureVisitedSet visited = new ClosureVisitedSet(16);
+		SingletonPredictionContext c1 = new SingletonPredictionContext(EMPTY_FULL, 10, 7777);
+		SingletonPredictionContext c2 = new SingletonPredictionContext(EMPTY_FULL, 11, 7777);
+		long tag = ClosureVisitedSet.packKey(5, 1, 0, ClosureVisitedSet.KIND_INTRA_RULE);
+		assertTrue(visited.addWithContext(tag, c1, SemanticContext.NONE));
+		assertFalse(visited.addWithContext(tag, new SingletonPredictionContext(EMPTY_FULL, 10, 7777), SemanticContext.NONE));
+		assertTrue(visited.addWithContext(tag, c2, SemanticContext.NONE));
+
+		// 3. PredictionContextCache: isOversized (joinContexts > maxCap & disabled), EMPTY_FULL join with non-empty,
+		//    and IdentityCommutativePredictionContextOperands commutative equals (x == other.y && y == other.x)!
+		assertFalse(PredictionContextCache.UNCACHED.isOversized(0));
+		PredictionContextCache tinyCache = new PredictionContextCache();
+		PredictionContext pA = EMPTY_FULL.getChild(1);
+		PredictionContext pB = EMPTY_FULL.getChild(2);
+		PredictionContext pNoEmpty = EMPTY_LOCAL.getChild(3);
+		PredictionContext j1 = tinyCache.join(EMPTY_FULL, pNoEmpty);
+		PredictionContext j2 = tinyCache.join(pNoEmpty, EMPTY_FULL);
+		assertEquals(j1, j2);
+		// Grow joinContexts past 32 while contexts stays small -> triggers joinContexts.capacity() > maxCapacity!
+		for (int i = 1; i <= 40; i++) {
+			tinyCache.join(EMPTY_FULL.getChild(i), EMPTY_FULL.getChild(100 + i));
+		}
+		assertTrue(tinyCache.isOversized(32));
+		// IdentityCommutativePredictionContextOperands commutative equality: (pA, pB) == (pB, pA) != (pA, pNoEmpty)
+		PredictionContextCache.IdentityCommutativePredictionContextOperands pairAB =
+			new PredictionContextCache.IdentityCommutativePredictionContextOperands(pA, pB);
+		PredictionContextCache.IdentityCommutativePredictionContextOperands pairBA =
+			new PredictionContextCache.IdentityCommutativePredictionContextOperands(pB, pA);
+		PredictionContextCache.IdentityCommutativePredictionContextOperands pairAC =
+			new PredictionContextCache.IdentityCommutativePredictionContextOperands(pA, pNoEmpty);
+		assertEquals(pairAB, pairBA);
+		assertFalse(pairAB.equals(pairAC));
+	}
+
 	private static boolean oneAlt(ATNConfigSet s) { return PredictionMode.hasStateAssociatedWithOneAlt(s); }
 	private static IntervalSet mat(long[] w, int off, int stride, int eof) { return ATNLl1TableSupport.materializeTokenIntervalSet(w, off, stride, eof); }
 	private static Map.Entry<Integer, Integer> entry(int k, int v) { return new AbstractMap.SimpleEntry<Integer, Integer>(k, v); }

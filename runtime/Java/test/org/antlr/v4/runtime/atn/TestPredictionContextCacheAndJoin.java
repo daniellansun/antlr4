@@ -30,6 +30,7 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Consolidated tests for {@link PredictionContextCache} open-addressed tables,
@@ -503,5 +504,74 @@ public class TestPredictionContextCacheAndJoin {
 		PredictionContext child2 = full.getChild(1).getChild(2);
 		assertSame(atn.getCachedContext(child2, sharedVis), atn.getCachedContext(child2, sharedVis));
 		assertSame(atn.getCachedContext(child2), atn.getCachedContext(child2));
+	}
+
+	@Test
+	public void predictionContextCacheOversizedIdentityPairAndArrayEqualsVisitedBranches() throws Exception {
+		// 1. PredictionContextCache L221 (isOversized: disabled, joinContexts oversized), L284/287 (joinEmptyCached),
+		//    L780 (JoinContextMap shrink with usedSlots.length > INITIAL_SPARSE_TRACK vs <=), L894 (IdentityCommutative equals)
+		PredictionContextCache disabled = PredictionContextCache.UNCACHED;
+		assertFalse(disabled.isOversized(0));
+		PredictionContextCache pcc = new PredictionContextCache();
+		PredictionContext a = sc(PredictionContext.EMPTY_FULL, 1);
+		PredictionContext b = sc(PredictionContext.EMPTY_FULL, 2);
+		PredictionContext c = sc(PredictionContext.EMPTY_FULL, 3);
+		// Grow joinContexts past INITIAL_CAPACITY & INITIAL_SPARSE_TRACK while keeping contexts small
+		for (int i = 0; i < 40; i++) {
+			for (int j = i + 1; j < 40; j++) {
+				PredictionContext pi = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 100 + i);
+				PredictionContext pj = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 200 + j);
+				pcc.join(pi, pj);
+			}
+		}
+		assertTrue(pcc.isOversized(16));
+		pcc.clear(); // shrinks joinContexts and resets usedSlots when > INITIAL_SPARSE_TRACK (L780)!
+		// Second shrink when usedSlots.length <= INITIAL_SPARSE_TRACK
+		pcc.clear();
+
+		// joinEmptyCached L284 & L287 with y == null / x == null / non-empty
+		Class<?>[] jeSig = new Class<?>[] { PredictionContext.class, PredictionContext.class };
+		PredictionContext joinedEmptyA = pcc.join(PredictionContext.EMPTY_FULL, a);
+		assertNotNull(joinedEmptyA); // y != null && !y.hasEmpty()
+		assertNotNull(pcc.join(a, PredictionContext.EMPTY_FULL)); // x != null && !x.hasEmpty()
+		try {
+			ReflectTestSupport.invoke(pcc, "joinEmptyCached", jeSig, PredictionContext.EMPTY_FULL, null);
+			fail("expected NullPointerException when right context is null");
+		}
+		catch (NullPointerException expected) {
+			assertSame(joinedEmptyA, pcc.join(PredictionContext.EMPTY_FULL, a));
+		}
+		try {
+			ReflectTestSupport.invoke(pcc, "joinEmptyCached", jeSig, null, PredictionContext.EMPTY_FULL);
+			fail("expected NullPointerException when left context is null");
+		}
+		catch (NullPointerException expected) {
+			assertSame(joinedEmptyA, pcc.join(PredictionContext.EMPTY_FULL, a));
+		}
+
+		// L894: IdentityCommutativePredictionContextOperands.equals all combinations
+		PredictionContextCache.IdentityCommutativePredictionContextOperands opAB =
+			new PredictionContextCache.IdentityCommutativePredictionContextOperands(a, b);
+		assertTrue(opAB.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(a, b)));
+		assertTrue(opAB.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(b, a)));
+		assertFalse(opAB.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(a, c)));
+		assertFalse(opAB.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(b, c)));
+		assertFalse(opAB.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(c, b)));
+		assertFalse(opAB.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(c, a)));
+
+		// 2. ArrayPredictionContext.equals L805 (all 4 branches of (vx==x && vy==y) || (vx==y && vy==x) in visited table!)
+		//    Construct a deep shared DAG where the SAME pair (sub1, sub2) is visited in BOTH orders (sub1, sub2) and (sub2, sub1),
+		//    plus colliding pairs sharing hash slots!
+		PredictionContext sub1 = arr(ps(a, b), rs(10, 20));
+		PredictionContext sub2 = arr(ps(a, b), rs(10, 20)); // equal, distinct identity!
+		PredictionContext sub3 = arr(ps(a, c), rs(10, 30)); // distinct
+		// Equal DAG visiting (sub1, sub2), then (sub1, sub2) again (vx==x && vy==y), then (sub2, sub1) (vx==y && vy==x)!
+		ArrayPredictionContext leftDag = arr(ps(sub1, sub1, sub2, sub1), rs(1, 2, 3, 4));
+		ArrayPredictionContext rightDag = arr(ps(sub2, sub2, sub1, sub2), rs(1, 2, 3, 4));
+		assertTrue(leftDag.equals(rightDag));
+		// Also probe mismatch pairs sharing one operand (vx==x && vy!=y, vx==y && vy!=x)
+		ArrayPredictionContext mismatch1 = arr(ps(sub1, sub1, sub2), rs(1, 2, 3));
+		ArrayPredictionContext mismatch2 = arr(ps(sub2, sub3, sub3), rs(1, 2, 3));
+		assertFalse(mismatch1.equals(mismatch2));
 	}
 }

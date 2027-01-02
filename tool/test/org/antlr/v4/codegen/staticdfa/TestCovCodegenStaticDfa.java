@@ -248,5 +248,174 @@ public class TestCovCodegenStaticDfa {
 		assertEquals("Equivalent states 2 and 3 must share remapped ID", rMerged.stateRemap[2], rMerged.stateRemap[3]);
 		assertNotEquals("Distinct state 4 must not merge with 2", rMerged.stateRemap[2], rMerged.stateRemap[4]);
 		assertEquals("Identical terminals 5 and 6 must merge", rMerged.stateRemap[5], rMerged.stateRemap[6]);
+
+		// 3. colHash collision in StaticLexerDfaMinimizer.colsEqual (L120, L378-379)
+		//    3 non-terminal states + 30 distinct terminals: col 'a' = [0, -1, 1] -> h = 31^3 - 30;
+		//    col 'b' = [0, 0, -30] (terminal 29 -> -(29+1) = -30) -> same colHash, colsEqual returns false!
+		int numNT3 = 3;
+		int total3 = numNT3 + 30;
+		short[] raw3 = new short[(numNT3 + 1) << 7];
+		raw3[(2 << 7) | 'a'] = -1;
+		raw3[(3 << 7) | 'a'] = 1;
+		raw3[(3 << 7) | 'b'] = (short) -((numNT3 + 29) + 1); // termRemap[32] = 29 -> norm = -30
+		int[] meta3 = new int[total3 + 1];
+		for (int t = numNT3 + 1; t <= total3; t++) {
+			meta3[t] = (1 << 16) | (t - numNT3);
+		}
+		int[] sigs3 = new int[total3 + 1];
+		boolean[] nonAscii3 = new boolean[numNT3 + 1];
+		Arrays.fill(nonAscii3, true);
+		StaticLexerDfaMinimizer.Result rCol = StaticLexerDfaMinimizer.minimize(
+			raw3, meta3, sigs3, nonAscii3, numNT3, total3);
+		assertEquals(numNT3, rCol.numNonTerminal);
+
+		// 4. All non-terminals already distinct (numBlocks == numNonTerminal) BUT 2 identical terminals (uniqTermCount < numTerm)
+		int numNT4 = 3;
+		int total4 = 5;
+		short[] raw4 = new short[(numNT4 + 1) << 7];
+		raw4[(1 << 7) | 'a'] = (short) -(4 + 1);
+		raw4[(2 << 7) | 'b'] = (short) -(5 + 1);
+		raw4[(3 << 7) | 'c'] = 1;
+		int[] meta4 = new int[]{0, 0, (1 << 16) | 1, (1 << 16) | 2, (1 << 16) | 9, (1 << 16) | 9};
+		int[] sigs4 = new int[total4 + 1];
+		boolean[] nonAscii4 = new boolean[]{true, true, true, true};
+		StaticLexerDfaMinimizer.Result rTermOnly = StaticLexerDfaMinimizer.minimize(
+			raw4, meta4, sigs4, nonAscii4, numNT4, total4);
+		assertEquals(3, rTermOnly.numNonTerminal);
+		assertEquals(4, rTermOnly.numStates);
+		assertEquals(rTermOnly.stateRemap[4], rTermOnly.stateRemap[5]);
+
+		// 5. Worklist refinement hitting cnt == bSize (no split) & both branches of smaller = newB : b
+		int numNT5 = 5;
+		int total5 = 5;
+		short[] raw5 = new short[(numNT5 + 1) << 7];
+		// Block A = {1,2,3,4} (meta=0), Block B = {5} (accept meta=1)
+		// On 'a': {1} -> 5 (splits {1} from {2,3,4}); on 'b': {2,3} -> 1 (splits {2,3} from {4});
+		// on 'c': {2,3} both transition to 5, hitting cnt == bSize (no split).
+		raw5[(1 << 7) | 'a'] = 5;
+		raw5[(2 << 7) | 'b'] = 1;
+		raw5[(3 << 7) | 'b'] = 1;
+		raw5[(2 << 7) | 'c'] = 5;
+		raw5[(3 << 7) | 'c'] = 5;
+		raw5[(4 << 7) | 'd'] = 5;
+		int[] meta5 = new int[]{0, 0, 0, 0, 0, (1 << 16) | 1};
+		int[] sigs5 = new int[total5 + 1];
+		boolean[] nonAscii5 = new boolean[]{true, true, true, true, true, true};
+		StaticLexerDfaMinimizer.Result rSplit = StaticLexerDfaMinimizer.minimize(
+			raw5, meta5, sigs5, nonAscii5, numNT5, total5);
+		assertEquals(4, rSplit.numNonTerminal);
+		assertEquals(rSplit.stateRemap[2], rSplit.stateRemap[3]);
+	}
+
+	@Test
+	public void testStaticLexerDfaBuilderFastSkipHiddenCrSealedAndV2EncoderEdges() throws Exception {
+		// 1. maxTokenType > META_TYPE_MASK (65535) rejected cleanly
+		ATN hugeTokLex = new ATN(ATNType.LEXER, 70000);
+		hugeTokLex.modeToStartState.add(new org.antlr.v4.runtime.atn.TokensStartState());
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(hugeTokLex));
+
+		// 2. Skip/hidden fast-path edge matrix:
+		//    - skip with \r self-loop & skip with leading \r? (skipCrFree == false both sides)
+		//    - hidden with \r self-loop, hidden with leading \r?, two distinct hidden rules (hiddenState = -1),
+		//      hidden with channel(0) (DEFAULT_TOKEN_CHANNEL -> ch == 0),
+		//      impure self-loop over mask: (' ' | '\t') ' '* -> isPureSelfLoopOverMask returns false on inMask!
+		//    - SEALED_EXIT edge matrix: lfLoop, crLoop, self-loop with trailing \r? / \n? / other edge
+		//    - Shared LexerActionExecutor across two distinct states (recordActionSig id != null)
+		//    - Recursive/optional fragment producing merged EMPTY_FULL context in closure()
+		String[] lexGrammars = {
+			"lexer grammar LexSkipCr1;\nWS : [ \\t\\r]+ -> skip ;\nHID : '\\r'? [ !]+ -> channel(HIDDEN) ;\n" +
+				"A : 'a'+ '\\r'? ;\nB : 'b'+ '\\n'? ;\nC : '\\n'+ ;\nD : '\\r'+ ;\n" +
+				"M1 : 'x' -> more ;\nM2 : 'y' -> more ;\n",
+			"lexer grammar LexSkipCr2;\nWS : '\\r'? [ \\t]+ -> skip ;\nHID : [ !\\r]+ -> channel(HIDDEN) ;\n" +
+				"DEFCH : '$'+ -> channel(0) ;\nA : 'a'+ 'b'? ;\n",
+			"lexer grammar LexMultiHid;\nWS : (' ' | '\\t') ' '* -> skip ;\n" +
+				"H1 : '!' '!'* -> channel(HIDDEN) ;\nH2 : '#' '#'* -> channel(HIDDEN) ;\nA : 'a' ;\n",
+			"lexer grammar LexImpureHid;\nHID : ('!' | '#') '!'* -> channel(HIDDEN) ;\n" +
+				"F1 : 'p' FR? ;\nF2 : FR ;\nfragment FR : 'q' FR? ;\n",
+			"lexer grammar LexSuppOnly;\nSUPP : '\\u{10000}'..'\\u{1000F}'+ ;\nID : [a-z]+ ;\n" +
+				"BAD_STOP : (~[\\u0000-\\u0005\\u0040-\\u0046])+ ;\n" +
+				"ONE_CTRL : (~[\\u0000'a''b''c''d''e'])+ ;\n" +
+				"NO_CTRL_FIVE : (~['a''b''c''d''e'])+ ;\n" +
+				"LF_EXCL : (~['\"'\\r])+ ;\n" +
+				"CR_EXCL : (~['\"'\\n])+ ;\n"
+		};
+		for (String lg : lexGrammars) {
+			ATN atn = compileToRuntimeAtn(lg);
+			List<String> segs = StaticLexerDfaBuilder.buildEncodedSegments(atn);
+			assertNotNull("Expected static lexer segments for " + lg.substring(0, 30), segs);
+			assertFalse(segs.isEmpty());
+		}
+
+		// 3. Synthetic LexerChannelAction with channel > META_CHANNEL_MASK (300) -> KIND_SLOW
+		ATN chOverAtn = compileToRuntimeAtn("lexer grammar ChOver; A : 'a'+ -> channel(HIDDEN) ;");
+		chOverAtn.lexerActions[0] = new org.antlr.v4.runtime.atn.LexerChannelAction(300);
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(chOverAtn));
+
+		// 4. StaticLexerDfaV2Encoder direct edges: rawColsEqual hash collision, null preNonAscii,
+		//    populated[newS] skip on merged non-terminal states, & startTrans EF2 demotion
+		int nNT = 3;
+		short[] raw = new short[(nNT + 1) << 7];
+		raw[(2 << 7) | 'a'] = -1;
+		raw[(3 << 7) | 'a'] = 1;
+		raw[(3 << 7) | 'b'] = -30;
+		byte[] cClass = new byte[128];
+		int[] repChar = new int[128];
+		int classes = ((Integer) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticLexerDfaV2Encoder.class, "compressColumns",
+			new Class<?>[]{short[].class, int.class, byte[].class, int[].class},
+			raw, Integer.valueOf(nNT), cClass, repChar)).intValue();
+		assertTrue("Hash-colliding columns must remain distinct classes", cClass['a'] != cClass['b'] && classes >= 3);
+
+		// encodeModePayload with EF2 state that had START_SELF_LOOP_BASE + non-EF2 state + null preNonAscii
+		int[] meta = new int[]{0, 0, (1 << 16) | 1 | (1 << 28), (1 << 16) | 2};
+		long[] selfMasks = new long[(nNT + 1) << 1];
+		selfMasks[2 << 1] = ~((1L << '\n') | (1L << '\r') | (1L << '"'));
+		selfMasks[(2 << 1) | 1] = ~0L;
+		short[] startTrans = new short[128];
+		startTrans['a'] = (short) (2 + 4096); // EF2-tagged state -> demoted to 2
+		startTrans['b'] = (short) (3 + 4096); // non-EF2 state -> kept
+		byte[] payload = StaticLexerDfaV2Encoder.encodeModePayload(
+			raw, meta, selfMasks, startTrans, nNT, nNT,
+			true, false, false, -1, 0, 0L, 0L,
+			true, null, new int[]{0, 1, 2, 3}, nNT);
+		assertNotNull(payload);
+		assertEquals(2, startTrans['a']);
+		assertEquals(3 + 4096, startTrans['b']);
+
+		// buildOptionalEf8Section with merged states (populated[newS] == true) & invalid numMinterms
+		StaticLexerDfaV2Encoder.PreMinNonAscii emptyPre =
+			new StaticLexerDfaV2Encoder.PreMinNonAscii(new int[0], null, new short[0], 0, false);
+		assertNull(org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticLexerDfaV2Encoder.class, "buildOptionalEf8Section",
+			new Class<?>[]{StaticLexerDfaV2Encoder.PreMinNonAscii.class, int[].class, int.class, int.class},
+			emptyPre, new int[]{0, 1, 1}, Integer.valueOf(2), Integer.valueOf(1)));
+		StaticLexerDfaV2Encoder.PreMinNonAscii mergedPre =
+			new StaticLexerDfaV2Encoder.PreMinNonAscii(new int[]{0x80}, new boolean[]{false, true, true},
+				new short[]{0, 1, 1}, 1, true);
+		byte[] mergedEf8 = (byte[]) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticLexerDfaV2Encoder.class, "buildOptionalEf8Section",
+			new Class<?>[]{StaticLexerDfaV2Encoder.PreMinNonAscii.class, int[].class, int.class, int.class},
+			mergedPre, new int[]{0, 1, 1}, Integer.valueOf(2), Integer.valueOf(1));
+		assertNotNull(mergedEf8);
+
+		// extractExclusionStops edge: remCount == 0 && runLen == 1 (only bit 0 excluded -> stopCount == 1 <= 4,
+		// so also test stopCount == 5 with runLen == 1 and 4 remaining bits vs 5 remaining bits)
+		long desc5Rem = ((Long) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticLexerDfaV2Encoder.class, "extractExclusionStops",
+			new Class<?>[]{long.class, long.class},
+			Long.valueOf(~(1L | (1L << 10) | (1L << 11) | (1L << 12) | (1L << 13) | (1L << 14))),
+			Long.valueOf(~0L))).longValue();
+		assertEquals(0L, desc5Rem);
+
+		// StaticDfaCodeGenSupport null-segment paths (pure LL(1) parser & all-pred lexer)
+		org.antlr.v4.Tool stTool = new org.antlr.v4.Tool();
+		org.antlr.v4.codegen.CodegenTestSupport.installQuietListener(stTool, new java.util.ArrayList<ANTLRMessage>(), null);
+		stTool.gen_static_parser_dfa = true;
+		stTool.gen_static_lexer_dfa = true;
+		Grammar ll1P = org.antlr.v4.codegen.CodegenTestSupport.parseAndProcess(stTool, "grammar SdfLl1; s : A | B ; A:'a'; B:'b';");
+		org.antlr.v4.codegen.model.ParserFile ll1Pf = (org.antlr.v4.codegen.model.ParserFile)
+			org.antlr.v4.codegen.CodegenTestSupport.createController(new org.antlr.v4.codegen.CodeGenerator(ll1P), false)
+				.buildParserOutputModel(false);
+		assertNull(ll1Pf.parser.staticDfaSegments);
 	}
 }

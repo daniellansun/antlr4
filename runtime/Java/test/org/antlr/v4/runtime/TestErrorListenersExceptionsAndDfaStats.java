@@ -730,4 +730,58 @@ public class TestErrorListenersExceptionsAndDfaStats {
 		});
 		assertNotNull(recP.parse(0));
 	}
+
+	@Test
+	public void testErrorMessageContextFallbacksAndParserDiagnosticsEmptyLocalDag() {
+		ATN seqAtn = ParserTestSupport.buildSequenceAtn(4, 1, 2);
+		Parser pNoVocab = new ParserTestSupport.MiniParser(streamOfTypes(1), seqAtn, true) {
+			@Override public Vocabulary getVocabulary() { return null; }
+			@Override public String[] getRuleNames() { return new String[] { "r0", null }; }
+		};
+		ErrorMessageContext emc1 = new ErrorMessageContext(
+			pNoVocab, 1, 0, -1, 0, ErrorMessageContext.SiteKind.MATCH, 2, 1, null, null, null);
+		assertEquals("2", emc1.formatExpected());
+		assertEquals("", emc1.formatRule());
+		assertEquals("", emc1.formatCaller());
+		Parser pWithVocab = new ParserTestSupport.MiniParser(streamOfTypes(1), seqAtn, true);
+		ErrorMessageContext emcVocab = new ErrorMessageContext(
+			pWithVocab, 0, 0, -1, 0, ErrorMessageContext.SiteKind.MATCH, 2, 1, null, null, null);
+		assertEquals(AB_VOCAB.getDisplayName(2), emcVocab.formatExpected());
+		ErrorMessageContext emcOob = new ErrorMessageContext(
+			pNoVocab, 9, 0, -1, 0, ErrorMessageContext.SiteKind.MATCH, 2, 1, null, null, null);
+		assertEquals("", emcOob.formatRule());
+		Parser pNullNames = new ParserTestSupport.MiniParser(streamOfTypes(1), seqAtn, true) {
+			@Override public String[] getRuleNames() { return null; }
+		};
+		ErrorMessageContext emcNullNames = new ErrorMessageContext(
+			pNullNames, 0, 0, -1, 0, ErrorMessageContext.SiteKind.MATCH, 2, 1, null, null, null);
+		assertEquals("", emcNullNames.formatRule());
+		assertEquals("a\\ud800", ErrorMessageContext.sanitize("a\uD800", 32));
+		assertEquals("a\\ud800x", ErrorMessageContext.sanitize("a\uD800x", 32));
+
+		// ParserDiagnostics.reachesEmptyLocal: distinct alts so ATNConfigSet does not merge EMPTY_LOCAL into EMPTY_FULL
+		Parser pDiag = new ParserTestSupport.MiniParser(streamOfTypes(3), seqAtn, true);
+		ParserRuleContext diagCtx = new ParserRuleContext();
+		pDiag._ctx = diagCtx;
+		org.antlr.v4.runtime.atn.PredictionContext emptyLocalPlus = org.antlr.v4.runtime.atn.PredictionContext.join(
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL.getChild(1),
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL);
+		org.antlr.v4.runtime.atn.PredictionContext sharedParent =
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL.getChild(2);
+		org.antlr.v4.runtime.atn.PredictionContext diamond = org.antlr.v4.runtime.atn.PredictionContext.join(
+			sharedParent.getChild(0), sharedParent.getChild(1));
+		org.antlr.v4.runtime.atn.PredictionContext withNullParent = org.antlr.v4.runtime.atn.PredictionContext.join(
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL.getChild(1),
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL);
+		org.antlr.v4.runtime.atn.ATNConfigSet deadEnds = new org.antlr.v4.runtime.atn.ATNConfigSet();
+		deadEnds.add(org.antlr.v4.runtime.atn.ATNConfig.create(seqAtn.ruleToStopState[0], 1, emptyLocalPlus));
+		deadEnds.add(org.antlr.v4.runtime.atn.ATNConfig.create(seqAtn.ruleToStopState[0], 2, diamond));
+		deadEnds.add(org.antlr.v4.runtime.atn.ATNConfig.create(seqAtn.ruleToStopState[0], 3, withNullParent));
+		NoViableAltException nvae = new NoViableAltException(
+			pDiag, pDiag.getInputStream(), pDiag.getCurrentToken(), pDiag.getCurrentToken(), deadEnds, diagCtx);
+		assertNotNull(ParserDiagnostics.getExpectedContinuationTokens(nvae));
+		// Also outermostConfigSet == true -> outerPredCtx == null branch at ParserDiagnostics:598
+		deadEnds.setOutermostConfigSet(true);
+		assertNotNull(ParserDiagnostics.getExpectedContinuationTokens(nvae));
+	}
 }

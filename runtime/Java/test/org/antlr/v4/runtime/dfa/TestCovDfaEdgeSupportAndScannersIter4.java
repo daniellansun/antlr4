@@ -20,7 +20,12 @@ import org.antlr.v4.runtime.atn.AtomTransition;
 import org.antlr.v4.runtime.atn.BasicState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.atn.LexerAction;
+import org.antlr.v4.runtime.atn.LexerActionExecutor;
+import org.antlr.v4.runtime.atn.LexerKeywordTable;
 import org.antlr.v4.runtime.atn.LexerMintermEdgeCache;
+import org.antlr.v4.runtime.atn.LexerPopModeAction;
+import org.antlr.v4.runtime.atn.LexerSkipAction;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
@@ -510,5 +515,157 @@ public class TestCovDfaEdgeSupportAndScannersIter4 {
 		assertNotNull(res);
 		assertNotNull(res.table);
 		assertTrue(res.table.buildStateCount >= 70);
+	}
+
+	@Test
+	public void testFlatLexerTableBuilderHopcroftOverflowSealedAndDfaGuards() {
+		// 1. Hopcroft minimization WITH rawHi != null (>16 non-terminal states + non-ASCII minterm edge -> L164 true)
+		//    AND duplicate non-ASCII target (L308 putIfAbsent false) + multi-action executor (L608 length != 1).
+		int nChain = 20;
+		ATN atn = new ATN(ATNType.LEXER, 4);
+		TokensStartState ts = new TokensStartState();
+		ts.atn = atn;
+		atn.addState(ts);
+		atn.modeToStartState.add(ts);
+		atn.ruleToStartState = new RuleStartState[2];
+		atn.ruleToStopState = new RuleStopState[2];
+		atn.ruleToTokenType = new int[] { 1, 2 };
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
+		RuleStopState s0Stop = new RuleStopState(); s0Stop.ruleIndex = 0; r0.stopState = s0Stop;
+		RuleStartState r1 = new RuleStartState(); r1.ruleIndex = 1;
+		RuleStopState s1Stop = new RuleStopState(); s1Stop.ruleIndex = 1; r1.stopState = s1Stop;
+		atn.addState(r0); atn.addState(s0Stop); atn.addState(r1); atn.addState(s1Stop);
+		atn.ruleToStartState[0] = r0; atn.ruleToStopState[0] = s0Stop;
+		atn.ruleToStartState[1] = r1; atn.ruleToStopState[1] = s1Stop;
+		ts.addTransition(new EpsilonTransition(r0));
+		ts.addTransition(new EpsilonTransition(r1));
+		r0.addTransition(new AtomTransition(s0Stop, 0x0100));
+		r1.addTransition(new AtomTransition(s1Stop, 0x0102));
+		atn.modeToDFA = new DFA[] { new DFA(ts, 0) };
+		DFA dfa = atn.modeToDFA[0];
+		LexerATNSimulator sim = new LexerATNSimulator(atn);
+		assertEquals(1, sim.match(CharStreams.fromString("\u0100"), 0));
+		assertEquals(2, sim.match(CharStreams.fromString("\u0102"), 0));
+		DFAState ds0 = dfa.s0.get();
+		assertNotNull(ds0);
+		// Attach 19 non-terminal ASCII chain states so numNonTerminal > MINIMIZE_MIN_NON_TERMINAL (16)
+		// while mintermCache has non-ASCII edges (rawHi != null)!
+		DFAState prev = ds0;
+		for (int i = 0; i < nChain; i++) {
+			BasicState bs = new BasicState(); atn.addState(bs);
+			ATNConfigSet cs = new ATNConfigSet();
+			cs.add(ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL));
+			DFAState cur = dfa.addState(new DFAState(dfa, cs.clone(true)));
+			cur.setAcceptState(new AcceptStateInfo(1));
+			prev.setTarget('a', cur);
+			prev = cur;
+		}
+		// Attach sealed state with lfSelfLoop, sealed state with crSelfLoop, and 2-action executor state (L436, L608)
+		BasicState bLf = new BasicState(); atn.addState(bLf);
+		ATNConfigSet cLf = new ATNConfigSet(); cLf.add(ATNConfig.create(bLf, 1, PredictionContext.EMPTY_LOCAL));
+		DFAState stLf = dfa.addState(new DFAState(dfa, cLf.clone(true)));
+		stLf.setAcceptState(new AcceptStateInfo(1));
+		stLf.asciiSelfSnapshot = new DFAState.AsciiSelfLoopSnapshot(1L << 'x', 0L, true, true, false, 1L << 'x', 0L);
+		ds0.setTarget('b', stLf);
+
+		BasicState bCr = new BasicState(); atn.addState(bCr);
+		ATNConfigSet cCr = new ATNConfigSet(); cCr.add(ATNConfig.create(bCr, 1, PredictionContext.EMPTY_LOCAL));
+		DFAState stCr = dfa.addState(new DFAState(dfa, cCr.clone(true)));
+		stCr.setAcceptState(new AcceptStateInfo(1));
+		stCr.asciiSelfSnapshot = new DFAState.AsciiSelfLoopSnapshot(1L << 'x', 0L, true, false, true, 1L << 'x', 0L);
+		ds0.setTarget('c', stCr);
+
+		BasicState bAct = new BasicState(); atn.addState(bAct);
+		ATNConfigSet cAct = new ATNConfigSet(); cAct.add(ATNConfig.create(bAct, 1, PredictionContext.EMPTY_LOCAL));
+		DFAState stAct = dfa.addState(new DFAState(dfa, cAct.clone(true)));
+		LexerActionExecutor twoActs = new LexerActionExecutor(new LexerAction[] {
+			LexerSkipAction.INSTANCE, LexerPopModeAction.INSTANCE
+		});
+		stAct.setAcceptState(new AcceptStateInfo(1, twoActs));
+		ds0.setTarget('d', stAct);
+
+		// Also put a duplicate non-ASCII target into mintermCache (pointing to stLf already reached via 'b') -> L308 putIfAbsent false!
+		LexerMintermEdgeCache cache = LexerMintermEdgeCache.getForRunner(sim, 0, ds0);
+		assertNotNull(cache);
+		org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(cache, "put",
+			new Class<?>[] { DFAState.class, int.class, DFAState.class }, ds0, 0x0100, dfa.addState(new DFAState(dfa, new ATNConfigSet().clone(true))));
+		org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(cache, "put",
+			new Class<?>[] { DFAState.class, int.class, DFAState.class }, ds0, 0x0104, stLf);
+
+		FlatLexerTableBuilder.BuildResult minRes = FlatLexerTableBuilder.buildWithSidecar(dfa, ds0, dfa.getClearEpoch(), 0);
+		assertNotNull(minRes);
+		assertNotNull(minRes.table);
+		assertNotNull(minRes.nonAsciiSidecar);
+
+		// 2. MAX_FLAT_STATES overflow during mintermCache BFS (L308 numStates < MAX_FLAT_STATES false & L343 bfsId == 0)!
+		ATN capAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState capTs = new TokensStartState();
+		capTs.atn = capAtn;
+		capAtn.addState(capTs);
+		capAtn.modeToStartState.add(capTs);
+		capAtn.ruleToStartState = new RuleStartState[1];
+		capAtn.ruleToStopState = new RuleStopState[1];
+		capAtn.ruleToTokenType = new int[] { 1 };
+		RuleStartState capR0 = new RuleStartState(); capR0.ruleIndex = 0;
+		RuleStopState capStop = new RuleStopState(); capStop.ruleIndex = 0; capR0.stopState = capStop;
+		capAtn.addState(capR0); capAtn.addState(capStop);
+		capAtn.ruleToStartState[0] = capR0; capAtn.ruleToStopState[0] = capStop;
+		capTs.addTransition(new EpsilonTransition(capR0));
+		capR0.addTransition(new AtomTransition(capStop, 0x0100));
+		capAtn.modeToDFA = new DFA[] { new DFA(capTs, 0) };
+		DFA capDfa = capAtn.modeToDFA[0];
+		LexerATNSimulator capSim = new LexerATNSimulator(capAtn);
+		assertEquals(1, capSim.match(CharStreams.fromString("\u0100"), 0));
+		DFAState capS0 = capDfa.s0.get();
+		DFAState chain = capS0;
+		// Create 4093 more ASCII chain states (total 4094 == MAX_FLAT_STATES), then cache an extra non-ASCII target!
+		for (int i = 0; i < FlatLexerTable.MAX_FLAT_STATES - 1; i++) {
+			BasicState bs = new BasicState(); capAtn.addState(bs);
+			ATNConfigSet cs = new ATNConfigSet();
+			cs.add(ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL));
+			DFAState nxt = new DFAState(capDfa, cs.clone(true));
+			nxt.setAcceptState(new AcceptStateInfo(1));
+			chain.setTarget('a', nxt);
+			chain = nxt;
+		}
+		BasicState extraBs = new BasicState(); capAtn.addState(extraBs);
+		ATNConfigSet extraCs = new ATNConfigSet();
+		extraCs.add(ATNConfig.create(extraBs, 1, PredictionContext.EMPTY_LOCAL));
+		DFAState extraTarget = new DFAState(capDfa, extraCs.clone(true));
+		extraTarget.setAcceptState(new AcceptStateInfo(1));
+		LexerMintermEdgeCache capCache = LexerMintermEdgeCache.getForRunner(capSim, 0, capS0);
+		assertNotNull(capCache);
+		org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(capCache, "put",
+			new Class<?>[] { DFAState.class, int.class, DFAState.class }, capS0, 0x0102, extraTarget);
+		FlatLexerTableBuilder.BuildResult capRes = FlatLexerTableBuilder.buildWithSidecar(capDfa, capS0, capDfa.getClearEpoch(), 0);
+		assertNotNull(capRes);
+		assertNotNull(capRes.table);
+
+		// 3. DFA.java L288/L321/L358/L396/L398/L919: detached atnStartState.atn == null & stale/mismatched flatLexer table
+		TokensStartState orphanTs = new TokensStartState();
+		orphanTs.atn = capAtn;
+		DFA orphanDfa = new DFA(orphanTs, 0);
+		orphanTs.atn = null;
+		DFAState orphanState = orphanDfa.addState(new DFAState(orphanDfa, new ATNConfigSet().clone(true)));
+		assertNotNull(orphanState);
+		// Stale non-AOT FlatLexerTable (ds0 == null, startState != ds0, buildEpoch != clearEpoch) on scanFlatStringPage/scanFlatBytePage/ensureFlatLexerReady
+		FlatLexerTable staleTbl = minRes.table;
+		int scanParams = (0 << 23) | (8 << 14) | 1;
+		assertTrue(dfa.casFlatLexer(dfa.rawFlatLexer(), staleTbl));
+		dfa.s0.set(null);
+		assertFalse(dfa.ensureFlatLexerReady(1));
+		assertEquals(-1L, dfa.scanFlatStringPage("a", new long[8], 0, sim, scanParams));
+		assertEquals(-1L, dfa.scanFlatBytePage(new byte[] { 'a' }, (1L << 32), new long[8], sim, scanParams));
+		DFAState otherS0 = new DFAState(dfa, new ATNConfigSet().clone(true));
+		dfa.s0.set(otherS0);
+		assertFalse(dfa.ensureFlatLexerReady(1));
+		assertEquals(-1L, dfa.scanFlatStringPage("a", new long[8], 0, sim, scanParams));
+		assertEquals(-1L, dfa.scanFlatBytePage(new byte[] { 'a' }, (1L << 32), new long[8], sim, scanParams));
+		dfa.clear();
+		dfa.s0.set(ds0);
+		dfa.casFlatLexer(dfa.rawFlatLexer(), staleTbl);
+		assertFalse(dfa.ensureFlatLexerReady(1));
+		assertEquals(-1L, dfa.scanFlatStringPage("a", new long[8], 0, sim, scanParams));
+		assertEquals(-1L, dfa.scanFlatBytePage(new byte[] { 'a' }, (1L << 32), new long[8], sim, scanParams));
 	}
 }

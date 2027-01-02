@@ -51,6 +51,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -68,6 +69,67 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 	private static final int T_CRWS = 1;
 	private static final int T_WORD = 2;
 	private static final int T_NL = 3;
+
+	private static void addStates(ATN atn, int ruleIndex, org.antlr.v4.runtime.atn.ATNState... states) {
+		for (org.antlr.v4.runtime.atn.ATNState st : states) {
+			st.ruleIndex = ruleIndex;
+			atn.addState(st);
+		}
+	}
+
+	private static RuleStartState addPlusSetRule(ATN lexAtn, TokensStartState m0, int ruleIndex, IntervalSet set) {
+		RuleStartState rs = new RuleStartState();
+		org.antlr.v4.runtime.atn.PlusBlockStartState blk = new org.antlr.v4.runtime.atn.PlusBlockStartState();
+		BasicState mid = new BasicState();
+		org.antlr.v4.runtime.atn.BlockEndState end = new org.antlr.v4.runtime.atn.BlockEndState();
+		org.antlr.v4.runtime.atn.PlusLoopbackState lb = new org.antlr.v4.runtime.atn.PlusLoopbackState();
+		RuleStopState stop = new RuleStopState();
+		rs.stopState = stop;
+		blk.loopBackState = lb;
+		blk.endState = end;
+		end.startState = blk;
+		addStates(lexAtn, ruleIndex, rs, blk, mid, end, lb, stop);
+		lexAtn.defineDecisionState(lb);
+		m0.addTransition(new EpsilonTransition(rs));
+		rs.addTransition(new EpsilonTransition(blk));
+		blk.addTransition(new EpsilonTransition(mid));
+		mid.addTransition(new SetTransition(end, set));
+		end.addTransition(new EpsilonTransition(lb));
+		lb.addTransition(new EpsilonTransition(blk));
+		lb.addTransition(new EpsilonTransition(stop));
+		return rs;
+	}
+
+	private static class StubLexer extends Lexer {
+		private final ATN atn;
+		private final Vocabulary vocab;
+		private final String[] ruleNames;
+		private final String grammarFile;
+
+		StubLexer(ATN atn, CharStream cs, Vocabulary vocab, String[] ruleNames, String grammarFile) {
+			super(cs);
+			this.atn = atn;
+			this.vocab = vocab;
+			this.ruleNames = ruleNames;
+			this.grammarFile = grammarFile;
+			setInterpreter(new LexerATNSimulator(this, atn));
+		}
+
+		@Override public ATN getATN() { return atn; }
+		@Override public String[] getRuleNames() { return ruleNames; }
+		@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+		@Override public Vocabulary getVocabulary() { return vocab; }
+		@Override public String getGrammarFileName() { return grammarFile; }
+	}
+
+	private static Lexer simpleLexer(ATN atn, CharStream cs, Vocabulary vocab,
+									 String[] ruleNames, String grammarFile, boolean removeListeners) {
+		Lexer lex = new StubLexer(atn, cs, vocab, ruleNames, grammarFile);
+		if (removeListeners) {
+			lex.removeErrorListeners();
+		}
+		return lex;
+	}
 
 	private static final Vocabulary VOCAB = new VocabularyImpl(
 		new String[] { null, "'\\r'", "'w'", "'\\n'" },
@@ -178,50 +240,14 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 		lexAtn.defineDecisionState(m0);
 		lexAtn.modeToStartState.add(m0);
 
-		// Rule 0: [\r ]+ -> T_CRWS (proper PlusBlockStartState / PlusLoopbackState -> 0 ATN warnings!)
-		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
-		org.antlr.v4.runtime.atn.PlusBlockStartState r0blk = new org.antlr.v4.runtime.atn.PlusBlockStartState(); r0blk.ruleIndex = 0;
-		BasicState r0mid = new BasicState(); r0mid.ruleIndex = 0;
-		org.antlr.v4.runtime.atn.BlockEndState r0end = new org.antlr.v4.runtime.atn.BlockEndState(); r0end.ruleIndex = 0;
-		org.antlr.v4.runtime.atn.PlusLoopbackState r0lb = new org.antlr.v4.runtime.atn.PlusLoopbackState(); r0lb.ruleIndex = 0;
-		RuleStopState r0stop = new RuleStopState(); r0stop.ruleIndex = 0;
-		r0.stopState = r0stop;
-		r0blk.loopBackState = r0lb;
-		r0blk.endState = r0end;
-		r0end.startState = r0blk;
-		lexAtn.addState(r0); lexAtn.addState(r0blk); lexAtn.addState(r0mid); lexAtn.addState(r0end); lexAtn.addState(r0lb); lexAtn.addState(r0stop);
-		lexAtn.defineDecisionState(r0lb);
-		m0.addTransition(new EpsilonTransition(r0));
+		// Rule 0: [\r ]+ -> T_CRWS; Rule 1: [a-z]+ -> T_WORD (proper PlusBlockStartState / PlusLoopbackState -> 0 ATN warnings!)
 		IntervalSet crSpace = new IntervalSet();
 		crSpace.add('\r');
 		crSpace.add(' ');
-		r0.addTransition(new EpsilonTransition(r0blk));
-		r0blk.addTransition(new EpsilonTransition(r0mid));
-		r0mid.addTransition(new SetTransition(r0end, crSpace));
-		r0end.addTransition(new EpsilonTransition(r0lb));
-		r0lb.addTransition(new EpsilonTransition(r0blk));
-		r0lb.addTransition(new EpsilonTransition(r0stop));
-
-		// Rule 1: [a-z]+ -> T_WORD (proper PlusBlockStartState / PlusLoopbackState -> 0 ATN warnings!)
-		RuleStartState r1 = new RuleStartState(); r1.ruleIndex = 1;
-		org.antlr.v4.runtime.atn.PlusBlockStartState r1blk = new org.antlr.v4.runtime.atn.PlusBlockStartState(); r1blk.ruleIndex = 1;
-		BasicState r1mid = new BasicState(); r1mid.ruleIndex = 1;
-		org.antlr.v4.runtime.atn.BlockEndState r1end = new org.antlr.v4.runtime.atn.BlockEndState(); r1end.ruleIndex = 1;
-		org.antlr.v4.runtime.atn.PlusLoopbackState r1lb = new org.antlr.v4.runtime.atn.PlusLoopbackState(); r1lb.ruleIndex = 1;
-		RuleStopState r1stop = new RuleStopState(); r1stop.ruleIndex = 1;
-		r1.stopState = r1stop;
-		r1blk.loopBackState = r1lb;
-		r1blk.endState = r1end;
-		r1end.startState = r1blk;
-		lexAtn.addState(r1); lexAtn.addState(r1blk); lexAtn.addState(r1mid); lexAtn.addState(r1end); lexAtn.addState(r1lb); lexAtn.addState(r1stop);
-		lexAtn.defineDecisionState(r1lb);
-		m0.addTransition(new EpsilonTransition(r1));
-		r1.addTransition(new EpsilonTransition(r1blk));
-		r1blk.addTransition(new EpsilonTransition(r1mid));
-		r1mid.addTransition(new SetTransition(r1end, IntervalSet.of('a', 'z')));
-		r1end.addTransition(new EpsilonTransition(r1lb));
-		r1lb.addTransition(new EpsilonTransition(r1blk));
-		r1lb.addTransition(new EpsilonTransition(r1stop));
+		RuleStartState r0 = addPlusSetRule(lexAtn, m0, 0, crSpace);
+		RuleStopState r0stop = r0.stopState;
+		RuleStartState r1 = addPlusSetRule(lexAtn, m0, 1, IntervalSet.of('a', 'z'));
+		RuleStopState r1stop = r1.stopState;
 
 		// Rule 2: '\n' -> T_NL
 		RuleStartState r2 = new RuleStartState(); r2.ruleIndex = 2;
@@ -456,14 +482,14 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 		// 1. ParserDiagnostics L624 (reachesEmptyLocal with cur.getReturnState(i) == EMPTY_LOCAL_STATE_KEY)
 		//    and L778/L810 (detectMissingSeparator with EOF separator & multi-transition state)!
 		final ATN atn = new ATN(ATNType.PARSER, 10);
-		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
-		StarLoopEntryState loop = new StarLoopEntryState(); loop.ruleIndex = 0;
-		BasicState body = new BasicState(); body.ruleIndex = 0;
-		StarLoopbackState lb = new StarLoopbackState(); lb.ruleIndex = 0;
-		RuleStopState stop0 = new RuleStopState(); stop0.ruleIndex = 0;
+		RuleStartState r0 = new RuleStartState();
+		StarLoopEntryState loop = new StarLoopEntryState();
+		BasicState body = new BasicState();
+		StarLoopbackState lb = new StarLoopbackState();
+		RuleStopState stop0 = new RuleStopState();
 		r0.stopState = stop0;
 		loop.loopBackState = lb;
-		atn.addState(r0); atn.addState(loop); atn.addState(body); atn.addState(lb); atn.addState(stop0);
+		addStates(atn, 0, r0, loop, body, lb, stop0);
 		atn.defineDecisionState(loop);
 		r0.addTransition(new EpsilonTransition(loop));
 		loop.addTransition(new EpsilonTransition(body));
@@ -563,5 +589,342 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 		sw2.currentIndex = 256;
 		sw2.reserveSlot();
 		assertEquals(256, sw2.getBaseIndex());
+	}
+
+	@Test
+	public void testLexerLinePosEligibilityBatcherLineFreeAndCrSelfLoop() {
+		// 1. Lexer.isDefaultLinePosEligible: override getLine / getCharPositionInLine / setCharPositionInLine (Lexer L81-84)
+		//    + CodePointTokenBatcher line-free deactivation & eager-line overflow & EOF branches (L174/175/181/198/208/234/414/434/499)
+		LexerAtnTestBuilder abB = new LexerAtnTestBuilder();
+		abB.literal(1, "a");
+		abB.literal(2, " ", org.antlr.v4.runtime.atn.LexerSkipAction.INSTANCE);
+		final ATN abAtn = abB.build();
+		Vocabulary abVocab = new VocabularyImpl(new String[] { null, "'a'", "' '" }, new String[] { null, "A", "WS" });
+		String[] abRules = new String[] { "A", "WS" };
+
+		// Subclass overriding getLine() -> !isDefaultLinePosEligible() (Lexer L81)
+		Lexer customGetLine = new StubLexer(abAtn, CharStreams.fromString("a a"), abVocab, abRules, "GL.g4") {
+			@Override public int getLine() { return super.getLine(); }
+		};
+		assertFalse(customGetLine.isDefaultLinePosEligible());
+		CommonTokenStream ctsGl = new CommonTokenStream(customGetLine);
+		ctsGl.fill();
+		assertEquals(3, ctsGl.size());
+
+		// Subclass overriding getCharPositionInLine() (Lexer L83) & setCharPositionInLine() (Lexer L84)
+		Lexer customGetCol = new StubLexer(abAtn, CharStreams.fromString("a"), abVocab, abRules, "GC.g4") {
+			@Override public int getCharPositionInLine() { return super.getCharPositionInLine(); }
+		};
+		assertFalse(customGetCol.isDefaultLinePosEligible());
+		Lexer customSetCol = new StubLexer(abAtn, CharStreams.fromString("a"), abVocab, abRules, "SC.g4") {
+			@Override public void setCharPositionInLine(int col) { super.setCharPositionInLine(col); }
+		};
+		assertFalse(customSetCol.isDefaultLinePosEligible());
+
+		// CodePointTokenBatcher: input.position > 0 on first batch (L198), eager-line col >= 1024 (L208, L414)
+		StringBuilder longLine = new StringBuilder(1100);
+		for (int i = 0; i < 1050; i++) {
+			longLine.append('a');
+		}
+		CodePointCharStream longCs = CharStreams.fromString(longLine.toString());
+		longCs.seek(1);
+		CommonTokenStream longCts = new CommonTokenStream(simpleLexer(abAtn, longCs, abVocab, abRules, "LL.g4", false));
+		longCts.fill();
+		assertEquals(1050, longCts.size());
+
+		// Pure skipped whitespace in line-free mode -> finishFlatScanLineFree totalWritten==0 && stopReason==1 (L434)!
+		CommonTokenStream wsOnlyCts = new CommonTokenStream(
+			simpleLexer(abAtn, CharStreams.fromString("     "), abVocab, abRules, "WS.g4", false));
+		wsOnlyCts.fill();
+		assertEquals(1, wsOnlyCts.size()); // EOF only!
+
+		// Line manually mutated before EOF with lineFreeState > 0 -> resolveFlatModeBits & handleBatchNonEmit HIT_EOF (L234, L499)!
+		Lexer mutLineLex = simpleLexer(abAtn, CharStreams.fromString("aa"), abVocab, abRules, "ML.g4", false);
+		CommonTokenStream mutCts = new CommonTokenStream(mutLineLex);
+		mutCts.fastTokens.lineFreeState = 1;
+		mutLineLex.setLine(5);
+		mutCts.fill();
+		assertEquals(3, mutCts.size());
+		// Also test lineFreeState > 0 + isLineManuallyMutated == false + !isDefaultLinePosEligible() on HIT_EOF (L499)
+		customGetLine.setInputStream(CharStreams.fromString(""));
+		CommonTokenStream glEmptyCts = new CommonTokenStream(customGetLine);
+		glEmptyCts.fastTokens.lineFreeState = 1;
+		glEmptyCts.fill();
+		assertEquals(1, glEmptyCts.size());
+
+		// 2. CodePointLexerRunner L340-341: self-loop matching ' ' and '\r' (crLoop=true, lfLoop=false) on " \n" & " \r\n"!
+		ATN crNoLfAtn = new ATN(ATNType.LEXER, Character.MAX_CODE_POINT);
+		TokensStartState m0 = new TokensStartState();
+		crNoLfAtn.addState(m0);
+		crNoLfAtn.defineDecisionState(m0);
+		crNoLfAtn.modeToStartState.add(m0);
+		RuleStartState rWs = addPlusSetRule(crNoLfAtn, m0, 0, IntervalSet.of(' ').or(IntervalSet.of('\r')));
+		RuleStopState rWsStop = rWs.stopState;
+		RuleStartState rNl = new RuleStartState();
+		RuleStopState rNlStop = new RuleStopState();
+		rNl.stopState = rNlStop;
+		addStates(crNoLfAtn, 1, rNl, rNlStop);
+		m0.addTransition(new EpsilonTransition(rNl));
+		rNl.addTransition(new AtomTransition(rNlStop, '\n'));
+		crNoLfAtn.ruleToStartState = new RuleStartState[] { rWs, rNl };
+		crNoLfAtn.ruleToStopState = new RuleStopState[] { rWsStop, rNlStop };
+		crNoLfAtn.ruleToTokenType = new int[] { 1, 2 };
+		crNoLfAtn.clearDFA();
+
+		Lexer crNoLfLex = simpleLexer(crNoLfAtn, CharStreams.fromString(" \r \n \r\n"),
+			abVocab, new String[] { "CRWS", "NL" }, "CR.g4", false);
+		assertEquals(1, crNoLfLex.nextToken().getType());
+		assertEquals(2, crNoLfLex.nextToken().getType());
+		assertEquals(1, crNoLfLex.nextToken().getType());
+		assertEquals(2, crNoLfLex.nextToken().getType());
+		assertEquals(Token.EOF, crNoLfLex.nextToken().getType());
+	}
+
+	@Test
+	public void testTokenStreamCursorAndBufferedTokenStreamFallbackBranches() {
+		// TokenStreamCursor (L303, L312, L316, L321, L393, L395) & BufferedTokenStream (L398, L633, L647, L904):
+		BufferedTokenStream bts = new BufferedTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(Token.EOF, "<EOF>")
+		)));
+		bts.fill();
+		// L303: k < 0 with idx >= list.size -> s.p = 99, k = -1 -> idx = 98 >= size -> list.get(98) throws IOOBE!
+		bts.p = 99;
+		try {
+			TokenStreamCursor.laSlow(bts, -1);
+			fail("expected IndexOutOfBoundsException");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(99, bts.p);
+		}
+		// L316 & L395: s.p = -2, k = 1 -> target = -2 < 0
+		bts.p = -2;
+		try {
+			TokenStreamCursor.laSlow(bts, 1);
+			fail("expected IndexOutOfBoundsException");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(-2, bts.p);
+		}
+		try {
+			TokenStreamCursor.ltSlowBuffered(bts, 1);
+			fail("expected AssertionError or IndexOutOfBoundsException");
+		}
+		catch (AssertionError expected) {
+			assertTrue(BufferedTokenStream.class.desiredAssertionStatus());
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertFalse(BufferedTokenStream.class.desiredAssertionStatus());
+		}
+		// L398: LB(1) with p >= tokenCount() -> tokens.get(idx) throws IOOBE!
+		bts.p = 99;
+		try {
+			bts.LB(1);
+			fail("expected IndexOutOfBoundsException");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(99, bts.p);
+		}
+		// L633: nextTokenOnChannel(-1, 0) -> sync(-1) assert under -ea or tokens.get(-1) under -da!
+		try {
+			bts.nextTokenOnChannel(-1, 0);
+			fail("expected AssertionError or IndexOutOfBoundsException");
+		}
+		catch (AssertionError expected) {
+			assertTrue(BufferedTokenStream.class.desiredAssertionStatus());
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertFalse(BufferedTokenStream.class.desiredAssertionStatus());
+		}
+		// L312, L321, L393: empty BufferedTokenStream with fetchedEOF=true (sz == 0)
+		BufferedTokenStream emptyBts = new BufferedTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		emptyBts.p = 0;
+		emptyBts.fetchedEOF = true;
+		try {
+			TokenStreamCursor.laSlow(emptyBts, Integer.MAX_VALUE);
+			fail("expected IndexOutOfBoundsException");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertTrue(emptyBts.fetchedEOF);
+		}
+		try {
+			TokenStreamCursor.laSlow(emptyBts, 5);
+			fail("expected IndexOutOfBoundsException");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertTrue(emptyBts.fetchedEOF);
+		}
+		try {
+			TokenStreamCursor.ltSlowBuffered(emptyBts, 5);
+			fail("expected IndexOutOfBoundsException");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertTrue(emptyBts.fetchedEOF);
+		}
+		// L904: BufferedTokenStream.getText with packed mode + non-CodePointCharStream (ANTLRInputStream)
+		@SuppressWarnings("deprecation")
+		ANTLRInputStream legacyCs = new ANTLRInputStream("ab");
+		BufferedTokenStream legPackedBts = new BufferedTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		legPackedBts.fastTokens.appendPacked(Tuple.<TokenSource, CharStream>create(null, legacyCs), 1, 0, 0, 1, 1, 0, null);
+		legPackedBts.fastTokens.appendPacked(Tuple.<TokenSource, CharStream>create(null, legacyCs), Token.EOF, 0, 2, 1, 1, 2, null);
+		legPackedBts.fetchedEOF = true;
+		legPackedBts.p = 0;
+		assertEquals("ab", legPackedBts.getText(Interval.of(0, 0)));
+
+		final CommonToken dummyTok = new CommonToken(1, "d");
+		final CommonToken hidTok = new CommonToken(2, " ");
+		hidTok.setChannel(Token.HIDDEN_CHANNEL);
+		List<Token> safeFallbackList = new java.util.ArrayList<Token>() {
+			private static final long serialVersionUID = 1L;
+			@Override public Token get(int idx) {
+				if (idx == -1) return hidTok; // hidden -> loops to idx=0 in nextTokenOnChannel!
+				return (idx >= 0 && idx < size()) ? super.get(idx) : dummyTok;
+			}
+		};
+		BufferedTokenStream safeBts = new BufferedTokenStream(new ListTokenSource(Collections.<Token>emptyList())) {
+			@Override public boolean sync(int i) { return false; }
+		};
+		safeBts.tokens = safeFallbackList;
+		safeBts.fetchedEOF = true;
+		safeBts.p = 5;
+		assertSame(dummyTok, safeBts.LB(1));
+		assertSame(hidTok, TokenStreamCursor.ltSlowBuffered(safeBts, 1));
+		safeBts.p = -2;
+		safeFallbackList.add(dummyTok);
+		assertSame(dummyTok, TokenStreamCursor.ltSlowBuffered(safeBts, 1));
+		safeFallbackList.clear();
+		assertEquals(0, safeBts.nextTokenOnChannel(-1, 0));
+	}
+
+	@Test
+	public void testFrontierScannersAndSlidingWindowOffChannelDiscardBranches() {
+		// 1. CodePointByteFrontierScanner & CodePointFrontierScanner deep branches:
+		//    8-bit Latin-1 stream with skip-any WS (' ', '\t', '\n'), hidden '#' channel, and literal tokens:
+		Vocabulary abVocab = new VocabularyImpl(new String[] { null, "'a'", "' '" }, new String[] { null, "A", "WS" });
+		ATN skipAtn = new ATN(ATNType.LEXER, Character.MAX_CODE_POINT);
+		TokensStartState sm0 = new TokensStartState();
+		skipAtn.addState(sm0);
+		skipAtn.defineDecisionState(sm0);
+		skipAtn.modeToStartState.add(sm0);
+		RuleStartState sr0 = new RuleStartState();
+		RuleStopState ss0 = new RuleStopState();
+		sr0.stopState = ss0;
+		RuleStartState sr1 = new RuleStartState();
+		RuleStopState ss1 = new RuleStopState();
+		sr1.stopState = ss1;
+		org.antlr.v4.runtime.atn.PlusBlockStartState spb = new org.antlr.v4.runtime.atn.PlusBlockStartState();
+		BasicState sbody = new BasicState();
+		org.antlr.v4.runtime.atn.BlockEndState send = new org.antlr.v4.runtime.atn.BlockEndState();
+		org.antlr.v4.runtime.atn.PlusLoopbackState splb = new org.antlr.v4.runtime.atn.PlusLoopbackState();
+		org.antlr.v4.runtime.atn.LoopEndState slend = new org.antlr.v4.runtime.atn.LoopEndState();
+		BasicState sact = new BasicState();
+		spb.endState = send;
+		send.startState = spb;
+		spb.loopBackState = splb;
+		slend.loopBackState = splb;
+		RuleStartState sr2 = new RuleStartState();
+		BasicState s2a = new BasicState();
+		RuleStopState ss2 = new RuleStopState();
+		sr2.stopState = ss2;
+		RuleStartState sr3 = new RuleStartState();
+		RuleStopState ss3 = new RuleStopState();
+		sr3.stopState = ss3;
+		addStates(skipAtn, 0, sr0, ss0);
+		addStates(skipAtn, 1, sr1, spb, sbody, send, splb, slend, sact, ss1);
+		addStates(skipAtn, 2, sr2, s2a, ss2);
+		addStates(skipAtn, 3, sr3, ss3);
+		skipAtn.defineDecisionState(splb);
+		sm0.addTransition(new EpsilonTransition(sr0));
+		sm0.addTransition(new EpsilonTransition(sr1));
+		sm0.addTransition(new EpsilonTransition(sr2));
+		sm0.addTransition(new EpsilonTransition(sr3));
+		sr0.addTransition(new AtomTransition(ss0, 'a'));
+		sr1.addTransition(new EpsilonTransition(spb));
+		spb.addTransition(new EpsilonTransition(sbody));
+		sbody.addTransition(new SetTransition(send, IntervalSet.of(' ').or(IntervalSet.of('\t')).or(IntervalSet.of('\n'))));
+		send.addTransition(new EpsilonTransition(splb));
+		splb.addTransition(new EpsilonTransition(spb));
+		splb.addTransition(new EpsilonTransition(slend));
+		slend.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(ss1, 1, 0, false));
+		sr2.addTransition(new AtomTransition(s2a, '#'));
+		s2a.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(ss2, 2, 1, false));
+		sr3.addTransition(new AtomTransition(ss3, '\r'));
+		skipAtn.ruleToStartState = new RuleStartState[] { sr0, sr1, sr2, sr3 };
+		skipAtn.ruleToStopState = new RuleStopState[] { ss0, ss1, ss2, ss3 };
+		skipAtn.ruleToTokenType = new int[] { 1, 2, 3, 4 };
+		skipAtn.lexerActions = new org.antlr.v4.runtime.atn.LexerAction[] {
+			org.antlr.v4.runtime.atn.LexerSkipAction.INSTANCE,
+			new org.antlr.v4.runtime.atn.LexerChannelAction(Token.HIDDEN_CHANNEL)
+		};
+		skipAtn.clearDFA();
+
+		byte[] latin1 = new byte[] { 'a', ' ', 'a', ' ', '\t', '\n', 'a', ' ', '#', 'a', '\r', ' ', (byte) 0xE9, ' ' };
+		CodePointCharStream byteCs = CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(latin1)));
+		Lexer byteLex = simpleLexer(skipAtn, byteCs, abVocab, new String[] { "A", "WS", "H", "CR" }, "B.g4", true);
+		List<Integer> warmTypes = new java.util.ArrayList<Integer>();
+		for (Token wt = byteLex.nextToken(); wt.getType() != Token.EOF; wt = byteLex.nextToken()) {
+			warmTypes.add(wt.getType());
+		}
+		assertEquals(Arrays.asList(1, 1, 1, 3, 1, 4), warmTypes);
+
+		CodePointCharStream.CodePoint8BitCharStream b8 = (CodePointCharStream.CodePoint8BitCharStream)
+			CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(latin1)));
+		byteLex.setInputStream(b8);
+		org.antlr.v4.runtime.dfa.DFAState ds0 = skipAtn.modeToDFA[0].s0.get();
+		int byteFastHits = 0;
+		List<Integer> byteTypes = new java.util.ArrayList<Integer>();
+		while (b8.position < b8.size) {
+			Token t = CodePointByteFrontierScanner.scanAsciiBytesToken(byteLex, b8, ds0, Token.DEFAULT_CHANNEL, true);
+			if (t != null) {
+				byteFastHits++;
+				if (t.getType() != Token.EOF) {
+					byteTypes.add(t.getType());
+				}
+			}
+			else {
+				Token fb = byteLex.nextToken();
+				if (fb.getType() != Token.EOF) {
+					byteTypes.add(fb.getType());
+				}
+			}
+		}
+		assertEquals(b8.size, b8.position);
+		assertTrue("expected warm byte frontier scanner fast hits", byteFastHits >= 4);
+		assertEquals(Arrays.asList(1, 1, 1, 1, 4), byteTypes);
+
+		CodePointCharStream.CodePointStringCharStream strCs = (CodePointCharStream.CodePointStringCharStream)
+			CharStreams.fromString("a a \t\na #a\r \u00E9 ");
+		byteLex.setInputStream(strCs);
+		int strFastHits = 0;
+		List<Integer> strTypes = new java.util.ArrayList<Integer>();
+		while (strCs.position < strCs.size) {
+			Token t = CodePointFrontierScanner.scanAsciiToken(byteLex, strCs, ds0, Token.DEFAULT_CHANNEL, true);
+			if (t != null) {
+				strFastHits++;
+				if (t.getType() != Token.EOF) {
+					strTypes.add(t.getType());
+				}
+			}
+			else {
+				Token fb = byteLex.nextToken();
+				if (fb.getType() != Token.EOF) {
+					strTypes.add(fb.getType());
+				}
+			}
+		}
+		assertEquals(strCs.size, strCs.position);
+		assertTrue("expected warm string frontier scanner fast hits", strFastHits >= 4);
+		assertEquals(Arrays.asList(1, 1, 1, 1, 4), strTypes);
+
+		// 2. SlidingWindowTokenStream L318 & SlidingWindowTokenSupport L79/L84
+		LexerAtnTestBuilder hidB = new LexerAtnTestBuilder();
+		hidB.literal(1, "a");
+		hidB.literal(2, " ", new org.antlr.v4.runtime.atn.LexerChannelAction(Token.HIDDEN_CHANNEL));
+		final ATN hidAtn = hidB.build();
+		Lexer hidLex = simpleLexer(hidAtn, CharStreams.fromString("a a"), abVocab, new String[] { "A", "WS" }, "H.g4", false);
+		SlidingWindowTokenStream swHid = new SlidingWindowTokenStream(hidLex, Token.DEFAULT_CHANNEL, true);
+		assertEquals(1, swHid.LA(1));
+		assertEquals(1, swHid.LA(2));
+		assertEquals(Token.EOF, swHid.LA(3));
+		assertEquals(Token.EOF, swHid.LA(10));
 	}
 }

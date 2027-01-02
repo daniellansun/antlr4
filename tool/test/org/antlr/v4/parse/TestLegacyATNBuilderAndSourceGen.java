@@ -24,8 +24,11 @@ import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.AltAST;
 import org.antlr.v4.tool.ast.BlockAST;
 import org.antlr.v4.tool.ast.GrammarAST;
+import org.antlr.v4.tool.ast.OptionalBlockAST;
+import org.antlr.v4.tool.ast.PlusBlockAST;
 import org.antlr.v4.tool.ast.PredAST;
 import org.antlr.v4.tool.ast.RuleRefAST;
+import org.antlr.v4.tool.ast.StarBlockAST;
 import org.antlr.v4.tool.ast.TerminalAST;
 import org.junit.Test;
 
@@ -486,6 +489,174 @@ public class TestLegacyATNBuilderAndSourceGen {
 		sgt.elementOption();
 		assertFalse("Expected RecognitionException on malformed elementOption", sgtErrors.isEmpty());
 		assertTrue(invokeDfaDescriptions(sgt) > 0);
+	}
+
+	@Test
+	public void testRemainingATNBuilderBranchesAndFailFastPropagation() throws Exception {
+		Grammar g = new Grammar(
+			"grammar AtnEdge;\nr : sub[1] ID 'a' . ;\nsub[int x] : ID ;\nID : [a-z]+ ;\n", SILENT);
+		ParserATNFactory pf = new ParserATNFactory(g);
+		pf.createATN();
+		pf.setCurrentRuleName("r");
+		pf.setCurrentOuterAlt(1);
+
+		LexerGrammar lg = new LexerGrammar(
+			"lexer grammar AtnEdgeLex;\nA : 'a'..'z' | [0-9] ;\nB : 'x' -> skip ;\n", SILENT);
+		LexerATNFactory lf = new LexerATNFactory(lg);
+		lf.createATN();
+		lf.setCurrentRuleName("A");
+		lf.setCurrentOuterAlt(1);
+
+		TerminalAST aStr = term(ANTLRParser.STRING_LITERAL, "'a'");
+		TerminalAST zStr = term(ANTLRParser.STRING_LITERAL, "'z'");
+		TerminalAST idTok = term(ANTLRParser.TOKEN_REF, "ID");
+		RuleRefAST subRef = ruleRef("sub");
+		GrammarAST wc = node(ANTLRParser.WILDCARD, ".");
+		ActionAST actNode = act("{ int v = 0; }");
+		PredAST predNode = pred("{ true }?");
+		g.sempreds.put(predNode, 0);
+
+		// 1. ruleBlock/block ^(OPTIONS EOF) (non-UP exit in OPTIONS wildcard loop) & block with LEXER_ALT_ACTION
+		assertRecovery(pf, b -> b.ruleBlock(null),
+			new BlockAST(ANTLRParser.BLOCK), down(), tok(ANTLRParser.OPTIONS), down(), eof(), up(),
+			new AltAST(ANTLRParser.ALT), down(), aStr.dupNode(), up(), up());
+		assertRecovery(pf, b -> b.block(null),
+			new BlockAST(ANTLRParser.BLOCK), down(), tok(ANTLRParser.OPTIONS), down(), eof(), up(),
+			new AltAST(ANTLRParser.ALT), down(), aStr.dupNode(), up(), up());
+
+		QuietATNBuilder lexBlock = new QuietATNBuilder(
+			streamOf(block(tree(ANTLRParser.LEXER_ALT_ACTION, "LAA",
+				alt(aStr.dupNode()), node(ANTLRParser.ID, "skip")))), lf);
+		ATNFactory.Handle lexBlkHandle = lexBlock.block(null);
+		assertNotNull(lexBlkHandle);
+		assertNotNull(lexBlkHandle.left);
+		assertNotNull(lexBlkHandle.right);
+		assertTrue(lexBlock.errors.isEmpty());
+
+		// 2. alternative() loop9 covering every element-start token type in parser and lexer modes
+		StarBlockAST starNode = new StarBlockAST(ANTLRParser.CLOSURE, new CommonToken(ANTLRParser.CLOSURE, "*"), null);
+		starNode.addChild(block(alt(aStr.dupNode())));
+		OptionalBlockAST optNode = new OptionalBlockAST(ANTLRParser.OPTIONAL, new CommonToken(ANTLRParser.OPTIONAL, "?"), null);
+		optNode.addChild(block(alt(aStr.dupNode())));
+		PlusBlockAST plusNode = new PlusBlockAST(ANTLRParser.POSITIVE_CLOSURE, new CommonToken(ANTLRParser.POSITIVE_CLOSURE, "+"), null);
+		plusNode.addChild(block(alt(aStr.dupNode())));
+		AltAST parserAllElems = alt(
+			actNode.dupNode(),
+			tree(ANTLRParser.ASSIGN, "=", node(ANTLRParser.ID, "x"), idTok.dupNode()),
+			tree(ANTLRParser.DOT, ".", node(ANTLRParser.ID, "Imp"), idTok.dupNode()),
+			tree(ANTLRParser.NOT, "~", set(aStr.dupNode())),
+			tree(ANTLRParser.PLUS_ASSIGN, "+=", node(ANTLRParser.ID, "xs"), idTok.dupNode()),
+			subRef.dupNode(),
+			predNode,
+			aStr.dupNode(),
+			idTok.dupNode(),
+			block(alt(aStr.dupNode())),
+			starNode,
+			optNode,
+			plusNode,
+			set(aStr.dupNode()),
+			wc.dupNode());
+		QuietATNBuilder bAllParser = new QuietATNBuilder(streamOf(parserAllElems), pf);
+		ATNFactory.Handle hAllParser = bAllParser.alternative();
+		assertNotNull(hAllParser);
+		assertTrue(bAllParser.errors.isEmpty());
+
+		AltAST lexerRangeAndCharset = alt(
+			node(ANTLRParser.LEXER_CHAR_SET, "[0-9]"),
+			tree(ANTLRParser.RANGE, "..", aStr.dupNode(), zStr.dupNode()));
+		QuietATNBuilder bAllLexer = new QuietATNBuilder(streamOf(lexerRangeAndCharset), lf);
+		ATNFactory.Handle hAllLexer = bAllLexer.alternative();
+		assertNotNull(hAllLexer);
+		assertTrue(bAllLexer.errors.isEmpty());
+
+		// 3. element() ACTION/SEMPRED followed by EOF (< UP -> NVAE)
+		assertRecovery(pf, b -> b.element(), actNode.dupNode(), eof());
+		assertRecovery(pf, b -> b.element(), predNode, eof());
+
+		// 4. astOperand() remaining atom start tokens: DOT, RANGE, RULE_REF, SET
+		GrammarAST[] parserAstOperands = {
+			tree(ANTLRParser.DOT, ".", node(ANTLRParser.ID, "Imp"), idTok.dupNode()),
+			subRef.dupNode(),
+			set(aStr.dupNode())
+		};
+		for (GrammarAST op : parserAstOperands) {
+			QuietATNBuilder bOp = new QuietATNBuilder(streamOf(op), pf);
+			ATNFactory.Handle hOp = bOp.astOperand();
+			assertNotNull(hOp);
+			assertTrue(bOp.errors.isEmpty());
+		}
+		QuietATNBuilder bRangeOp = new QuietATNBuilder(
+			streamOf(tree(ANTLRParser.RANGE, "..", aStr.dupNode(), zStr.dupNode())), lf);
+		assertNotNull(bRangeOp.astOperand());
+		assertTrue(bRangeOp.errors.isEmpty());
+
+		// 5. setElement() STRING_LITERAL and TOKEN_REF followed by every valid LA(2) token
+		int[] setFollow = {
+			Token.UP, ANTLRParser.LEXER_CHAR_SET, ANTLRParser.RANGE,
+			ANTLRParser.STRING_LITERAL, ANTLRParser.TOKEN_REF
+		};
+		for (int ft : setFollow) {
+			QuietATNBuilder bs = new QuietATNBuilder(nodesOf(aStr.dupNode(), tok(ft)), pf);
+			assertNotNull(bs.setElement());
+			assertTrue(bs.errors.isEmpty());
+			QuietATNBuilder bt = new QuietATNBuilder(nodesOf(idTok.dupNode(), tok(ft)), pf);
+			assertNotNull(bt.setElement());
+			assertTrue(bt.errors.isEmpty());
+		}
+
+		// 6. atom() ^(DOT ID STRING_LITERAL), WILDCARD + EOF / EOR; ruleref() + EOR / childless ELEMENT_OPTIONS / EOF
+		QuietATNBuilder bDotStr = new QuietATNBuilder(
+			streamOf(tree(ANTLRParser.DOT, ".", node(ANTLRParser.ID, "Imp"), aStr.dupNode())), pf);
+		assertNotNull(bDotStr.atom());
+		assertTrue(bDotStr.errors.isEmpty());
+
+		QuietATNBuilder bWcEof = new QuietATNBuilder(nodesOf(wc.dupNode(), eof()), pf);
+		assertNotNull(bWcEof.atom());
+		assertTrue(bWcEof.errors.isEmpty());
+		assertRecovery(pf, b -> b.atom(), wc.dupNode(), tok(Token.EOR_TOKEN_TYPE));
+
+		assertRecovery(pf, b -> b.ruleref(), subRef.dupNode(), tok(Token.EOR_TOKEN_TYPE));
+		QuietATNBuilder bRrChildlessEo = new QuietATNBuilder(
+			nodesOf(subRef.dupNode(), down(), tok(ANTLRParser.ELEMENT_OPTIONS), up()), pf);
+		assertNotNull(bRrChildlessEo.ruleref());
+		assertTrue(bRrChildlessEo.errors.isEmpty());
+		assertRecovery(pf, b -> b.ruleref(),
+			subRef.dupNode(), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), eof(), up(), up());
+
+		// 7. terminal() STRING_LITERAL/TOKEN_REF followed by EOF and EOR; childless elementOptions()
+		for (TerminalAST termNode : new TerminalAST[] { aStr, idTok }) {
+			QuietATNBuilder bEof = new QuietATNBuilder(nodesOf(termNode.dupNode(), eof()), pf);
+			assertNotNull(bEof.terminal());
+			assertTrue(bEof.errors.isEmpty());
+			assertRecovery(pf, b -> b.terminal(), termNode.dupNode(), tok(Token.EOR_TOKEN_TYPE));
+		}
+		QuietATNBuilder bEoLeaf = new QuietATNBuilder(nodesOf(tok(ANTLRParser.ELEMENT_OPTIONS)), pf);
+		bEoLeaf.elementOptions();
+		assertTrue(bEoLeaf.errors.isEmpty());
+
+		// 8. Fail-fast exception propagation through finally blocks in dummy, lexerCommandExpr, setElement, elementOptions, elementOption
+		final ParserATNFactory uninit = new ParserATNFactory(g);
+		expectNpe(() -> new QuietATNBuilder(streamOf(block(alt(idTok.dupNode()))), uninit).dummy());
+		String[] failFastRules = { "lexerCommandExpr", "setElement", "elementOptions", "elementOption" };
+		for (final String ruleName : failFastRules) {
+			ATNBuilder failFast = new ATNBuilder(nodesOf(tok(ANTLRParser.COLON)), pf) {
+				@Override
+				public void reportError(RecognitionException e) {
+					throw new IllegalStateException("fail-fast-atn:" + ruleName, e);
+				}
+			};
+			try {
+				if ("lexerCommandExpr".equals(ruleName)) failFast.lexerCommandExpr();
+				else if ("setElement".equals(ruleName)) failFast.setElement();
+				else if ("elementOptions".equals(ruleName)) failFast.elementOptions();
+				else failFast.elementOption();
+				fail("Expected fail-fast IllegalStateException for " + ruleName);
+			}
+			catch (IllegalStateException expected) {
+				assertEquals("fail-fast-atn:" + ruleName, expected.getMessage());
+				assertTrue(expected.getCause() instanceof RecognitionException);
+			}
+		}
 	}
 
 	private interface ThrowingAction {

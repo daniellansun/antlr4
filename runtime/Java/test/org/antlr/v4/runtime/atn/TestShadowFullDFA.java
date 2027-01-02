@@ -29,9 +29,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.atom;
@@ -541,5 +544,369 @@ public class TestShadowFullDFA {
 		assertNotNull(grownFresh);
 		assertNull(atn.shadowFullDfas.get(0));
 		assertNotSame(staleShadow.invokingReturnStates, grownFresh.invokingReturnStates);
+	}
+
+	@Test(timeout = 15000)
+	public void testDebugGuardsNullParserPrecedenceAndConcurrentEpochRaces() throws Exception {
+		ContextSensitiveFixture fx = new ContextSensitiveFixture(true);
+		ATN atn = fx.atn;
+		DFA dfa1 = atn.decisionToDFA[1];
+		ParserATNSimulator sim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn);
+		ParserRuleContext ctx1 = fx.ctxR1Via1();
+
+		// 1. tryWarmPredict rejects when snapshotStartState() is true (e.g., ProfilingATNSimulator)
+		assertEquals(1, ShadowFullDFA.predict(sim, dfa1, primedStream(1, 2), 0, ctx1, false));
+		ParserATNSimulator snapSim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn) {
+			@Override protected boolean snapshotStartState() { return true; }
+		};
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.tryWarmPredict(snapSim, dfa1, primedStream(1, 2), 0, ctx1, false));
+
+		// 2. Null parser on precedence DFA exercises filterPrec == (precedence && sim.parser != null) FALSE branch!
+		ATNTestHelpers.AtnBuilder pb = AtnBuilder.parser(4);
+		RuleStartState r0 = pb.rule(0);
+		r0.isPrecedenceRule = true;
+		StarLoopEntryState loop = new StarLoopEntryState();
+		loop.ruleIndex = 0;
+		loop.precedenceRuleDecision = true;
+		BasicState body = pb.basic(0);
+		LoopEndState end = new LoopEndState();
+		end.ruleIndex = 0;
+		StarLoopbackState back = new StarLoopbackState();
+		back.ruleIndex = 0;
+		loop.loopBackState = back;
+		end.loopBackState = back;
+		pb.atn.addState(loop);
+		pb.atn.addState(end);
+		pb.atn.addState(back);
+		pb.atn.defineDecisionState(loop);
+		eps(r0, loop);
+		eps(loop, body);
+		atom(body, back, 1);
+		eps(loop, end);
+		eps(end, r0.stopState);
+		eps(back, loop);
+		ATN precAtn = pb.build();
+		DFA precDfa = precAtn.decisionToDFA[0];
+		ParserATNSimulator nullParserSim = new ParserATNSimulator(null, precAtn);
+		CommonTokenStream precTs = primedStream(1, 2);
+		precTs.consume(); // index = 1 != startIndex = 0 -> exercises input.index() != startIndex seek!
+		int precAlt = ShadowFullDFA.predict(nullParserSim, precDfa, precTs, 0, ParserRuleContext.emptyContext(), true);
+		assertEquals(ATN.INVALID_ALT_NUMBER, precAlt);
+		assertEquals(1, precTs.index());
+
+		// 3. Concurrent structural-epoch invalidation race during ShadowFullDFA.getOrCreate (in-slot + grow)
+		//    and concurrent s0full CAS race in resolveOrBuildStart!
+		final ATN raceAtn = new ContextSensitiveFixture(true).atn;
+		final DFA raceDfa = raceAtn.decisionToDFA[1];
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final CyclicBarrier bar = new CyclicBarrier(2);
+		Thread bumper = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < 200; i++) {
+						bar.await(15, TimeUnit.SECONDS);
+						raceAtn.bumpStructuralEpoch();
+						raceAtn.bumpStructuralEpoch();
+						bar.await(15, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) { err.set(t); }
+			}
+		});
+		bumper.start();
+		boolean bHung = false;
+		try {
+			for (int i = 0; i < 200; i++) {
+				if ((i & 1) == 0) {
+					raceAtn.shadowFullDfas = null; // exercises allocateOrGrowAndGet
+				}
+				else {
+					raceAtn.shadowFullDfas = new AtomicReferenceArray<ShadowFullDFA>(raceAtn.decisionToDFA.length); // exercises getOrInstallInSlot
+				}
+				bar.await(15, TimeUnit.SECONDS);
+				ShadowFullDFA.getOrCreate(raceAtn, raceDfa);
+				bar.await(15, TimeUnit.SECONDS);
+			}
+			bumper.join(15_000L);
+		}
+		finally {
+			bHung = bumper.isAlive();
+			if (bHung) bumper.interrupt();
+		}
+		assertFalse("shadow epoch bumper hung", bHung);
+		if (err.get() != null) throw new AssertionError(err.get());
+
+		// 4. Concurrent 2-thread cold ShadowFullDFA.predict on freshly cleared shadow exercises s0full CAS loss & addShadowState races!
+		final ContextSensitiveFixture s0Fx = new ContextSensitiveFixture(true);
+		final DFA s0Dfa = s0Fx.atn.decisionToDFA[1];
+		final CyclicBarrier s0Bar = new CyclicBarrier(2);
+		final ParserATNSimulator simA = new ParserATNSimulator(dummyParser(s0Fx.atn, primedStream(1, 2)), s0Fx.atn);
+		final ParserATNSimulator simB = new ParserATNSimulator(dummyParser(s0Fx.atn, primedStream(1, 2)), s0Fx.atn);
+		Thread predT = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < 32; i++) {
+						s0Bar.await(15, TimeUnit.SECONDS);
+						ShadowFullDFA.predict(simB, s0Dfa, primedStream(1, 2), 0, s0Fx.ctxR1Via1(), false);
+						s0Bar.await(15, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) { err.set(t); }
+			}
+		});
+		predT.start();
+		boolean pHung = false;
+		try {
+			for (int i = 0; i < 32; i++) {
+				s0Fx.atn.shadowFullDfas = null;
+				s0Bar.await(15, TimeUnit.SECONDS);
+				ShadowFullDFA.predict(simA, s0Dfa, primedStream(1, 2), 0, s0Fx.ctxR1Via1(), false);
+				s0Bar.await(15, TimeUnit.SECONDS);
+			}
+			predT.join(15_000L);
+		}
+		finally {
+			pHung = predT.isAlive();
+			if (pHung) predT.interrupt();
+		}
+		assertFalse("shadow predict racer hung", pHung);
+		if (err.get() != null) throw new AssertionError(err.get());
+	}
+
+	@Test(timeout = 15000)
+	public void deterministicShadowConflictProbeAndLockStepEpochRaces() throws Exception {
+		ContextSensitiveFixture fx = new ContextSensitiveFixture(true);
+		final ATN atn = fx.atn;
+		final DFA dfa = atn.decisionToDFA[1];
+		ParserATNSimulator sim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn);
+
+		// 1. ShadowFullDFA.addShadowState L942-943 (sdfa.states becomes non-empty during conflictDetector.detect)
+		//    and L935 false (configs already has conflictInfo set)
+		atn.shadowFullDfas = null;
+		final ShadowFullDFA probeShadow = ShadowFullDFA.getOrCreate(atn, dfa);
+		assertNotNull(probeShadow);
+		assertTrue(probeShadow.shadowDfa.states.isEmpty());
+		final ATNState st0 = atn.states.get(0);
+		final ATNConfigSet hookConfigs = new ATNConfigSet() {
+			@Override
+			public void setConflictInfo(ConflictInfo conflictInfo) {
+				if (probeShadow.shadowDfa.states.isEmpty()) {
+					probeShadow.shadowDfa.addState(new DFAState(probeShadow.shadowDfa, new ATNConfigSet().clone(true)));
+				}
+				super.setConflictInfo(conflictInfo);
+			}
+		};
+		hookConfigs.add(ATNConfig.create(st0, 1, PredictionContext.EMPTY_FULL));
+		hookConfigs.add(ATNConfig.create(st0, 2, PredictionContext.EMPTY_FULL));
+		Class<?>[] addSig = new Class<?>[] {
+			ParserATNSimulator.class, ShadowFullDFA.class, ATNConfigSet.class, PredictionContextCache.class
+		};
+		DFAState added = (DFAState) ReflectTestSupport.invokeStatic(
+			ShadowFullDFA.class, "addShadowState", addSig, sim, probeShadow, hookConfigs, new PredictionContextCache());
+		assertNotNull(added);
+
+		ATNConfigSet preConflicted = new ATNConfigSet();
+		preConflicted.add(ATNConfig.create(st0, 1, PredictionContext.EMPTY_FULL));
+		preConflicted.add(ATNConfig.create(st0, 2, PredictionContext.EMPTY_FULL));
+		java.util.BitSet bs = new java.util.BitSet();
+		bs.set(1); bs.set(2);
+		preConflicted.setConflictInfo(new ConflictInfo(bs, true));
+		assertNotNull(ReflectTestSupport.invokeStatic(
+			ShadowFullDFA.class, "addShadowState", addSig, sim, probeShadow, preConflicted, new PredictionContextCache()));
+
+		// 2. ShadowFullDFA.tryWarmPredict non-base simulator bypass (L268-269)
+		ParserATNSimulator snapshotSim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn) {
+			@Override
+			protected boolean snapshotStartState() {
+				return true;
+			}
+		};
+		assertEquals(ATN.INVALID_ALT_NUMBER,
+			ShadowFullDFA.tryWarmPredict(snapshotSim, dfa, primedStream(1, 2), 0, fx.ctxR1Via1(), false));
+
+		// 3. Deterministic ATNState hook inside resolveInvokingReturnStates hitting allocateOrGrowAndGet (L235)
+		//    and getOrInstallInSlot (L188 & L203 CAS loss with winner) with zero thread scheduling jitter!
+		final int[] hookMode = new int[] { 0 };
+		final ATN hookAtn = new ContextSensitiveFixture(true).atn;
+		final DFA hookDfa = hookAtn.decisionToDFA[1];
+		final ShadowFullDFA staleWinner = ShadowFullDFA.getOrCreate(hookAtn, hookDfa);
+		assertNotNull(staleWinner);
+		hookDfa.clear(); // staleWinner now has stale clearEpoch relative to hookDfa!
+		ATNState hookState = new ATNState() {
+			@Override
+			public int getStateType() {
+				return BASIC;
+			}
+			@Override
+			public int getNumberOfTransitions() {
+				int m = hookMode[0];
+				if (m != 0) {
+					hookMode[0] = 0;
+					if (m == 1) {
+						hookDfa.clear(); // allocateOrGrowAndGet L235 dfa.getClearEpoch() != epoch!
+					}
+					else if (m == 2) {
+						hookAtn.bumpStructuralEpoch(); // allocateOrGrowAndGet L235 structuralEpoch != !
+					}
+					else if (m == 3) {
+						// Install a stale-epoch winner in the slot before compareAndSet -> L203 CAS loss!
+						hookAtn.shadowFullDfas.set(hookDfa.decision, staleWinner);
+					}
+				}
+				return super.getNumberOfTransitions();
+			}
+		};
+		hookState.ruleIndex = 0;
+		hookAtn.addState(hookState);
+
+		// L235 clearEpoch mismatch during allocateOrGrowAndGet
+		hookAtn.shadowFullDfas = null;
+		hookMode[0] = 1;
+		assertNull(ShadowFullDFA.getOrCreate(hookAtn, hookDfa));
+		// L235 structuralEpoch mismatch during allocateOrGrowAndGet
+		hookAtn.shadowFullDfas = null;
+		hookMode[0] = 2;
+		assertNull(ShadowFullDFA.getOrCreate(hookAtn, hookDfa));
+		// L203 CAS loss in getOrInstallInSlot with stale-epoch winner -> returns null
+		hookAtn.shadowFullDfas = new AtomicReferenceArray<ShadowFullDFA>(hookAtn.decisionToDFA.length);
+		hookMode[0] = 3;
+		assertNull(ShadowFullDFA.getOrCreate(hookAtn, hookDfa));
+		hookAtn.shadowFullDfas = null;
+	}
+
+	@Test
+	public void shadowFullDfaRemainingExpandAcceptAndStartBranches() throws Exception {
+		ContextSensitiveFixture fx = new ContextSensitiveFixture(true);
+		ATN atn = fx.atn;
+		DFA dfa = atn.decisionToDFA[0];
+		CommonTokenStream ts = primedStream(1, 2);
+		Parser p = dummyParser(atn, ts);
+		ParserATNSimulator sim = new ParserATNSimulator(p, atn);
+		ShadowFullDFA sdfa = ShadowFullDFA.getOrCreate(atn, dfa);
+		assertNotNull(sdfa);
+
+		// 1. L477: walkWarmGeneric context-step reaches accept state at input.index() == startIndex (false branch!)
+		ATNConfigSet nonAccCs = new ATNConfigSet();
+		nonAccCs.add(ATNConfig.create(atn.states.get(0), 1, PredictionContext.EMPTY_FULL));
+		DFAState ctxStepS0 = new DFAState(sdfa.shadowDfa, nonAccCs.clone(true));
+		ctxStepS0.setContextSensitive(atn);
+		ctxStepS0.setContextSymbol(1);
+		DFAState ctxAccTarget = new DFAState(sdfa.shadowDfa, nonAccCs.clone(true));
+		ctxAccTarget.setAcceptState(new AcceptStateInfo(1));
+		ParserRuleContext ctxVia1 = fx.ctxR1Via1();
+		ctxStepS0.setContextTarget(sim.getReturnState(ctxVia1), ctxAccTarget);
+		sdfa.shadowDfa.s0full.set(ctxStepS0);
+		org.antlr.v4.runtime.BufferedTokenStream bufTs = new org.antlr.v4.runtime.BufferedTokenStream(
+			new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"), new CommonToken(2, "b"))));
+		assertEquals(1, ShadowFullDFA.predict(sim, dfa, bufTs, 0, ctxVia1, false));
+		assertEquals(0, bufTs.index());
+		sdfa.shadowDfa.s0full.set(null);
+
+		// 3. L615: re-entrant ShadowFullDFA.expand inside semantic predicate while active ThreadScratchPool session
+		//    is held causes inner expand to populate ts.shadowExpand before outer finally runs!
+		final ATN reentAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState rr0 = new RuleStartState(); rr0.ruleIndex = 0;
+		RuleStopState rs0 = new RuleStopState(); rs0.ruleIndex = 0; rr0.stopState = rs0;
+		BasicBlockStartState rdec = new BasicBlockStartState(); rdec.ruleIndex = 0;
+		BlockEndState rbe = new BlockEndState(); rbe.ruleIndex = 0; rdec.endState = rbe; rbe.startState = rdec;
+		BasicState ra1Pre = new BasicState(); ra1Pre.ruleIndex = 0;
+		BasicState ra1 = new BasicState(); ra1.ruleIndex = 0;
+		BasicState ra2 = new BasicState(); ra2.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { rr0, rs0, rdec, rbe, ra1Pre, ra1, ra2 }) reentAtn.addState(st);
+		reentAtn.defineDecisionState(rdec);
+		eps(rr0, rdec);
+		eps(rdec, ra1Pre);
+		ra1Pre.addTransition(new PredicateTransition(ra1, 0, 0, false));
+		atom(ra1, rbe, 1);
+		eps(rdec, ra2); atom(ra2, rbe, 1);
+		eps(rbe, rs0);
+		reentAtn.ruleToStartState = new RuleStartState[] { rr0 };
+		reentAtn.ruleToStopState = new RuleStopState[] { rs0 };
+		reentAtn.decisionToDFA = new DFA[] { new DFA(rdec, 0) };
+		ATNDeserializationOptimizer.freezeAndFinalize(reentAtn);
+		final boolean[] didReenter = new boolean[] { false };
+		final ParserATNSimulator[] rSimHolder = new ParserATNSimulator[1];
+		Parser reentParser = new Parser(primedStream(1)) {
+			@Override @SuppressWarnings("deprecation") public String[] getTokenNames() { return new String[0]; }
+			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+			@Override public String getGrammarFileName() { return "ReentShadow.g4"; }
+			@Override public ATN getATN() { return reentAtn; }
+			@Override public boolean sempred(org.antlr.v4.runtime.RuleContext _localctx, int ruleIndex, int predIndex) {
+				if (!didReenter[0]) {
+					didReenter[0] = true;
+					reentAtn.shadowFullDfas = null;
+					assertEquals(1, ShadowFullDFA.predict(
+						rSimHolder[0], reentAtn.decisionToDFA[0], primedStream(1), 0, ParserRuleContext.EMPTY, false));
+				}
+				return true;
+			}
+		};
+		reentParser.removeErrorListeners();
+		rSimHolder[0] = new ParserATNSimulator(reentParser, reentAtn);
+		rSimHolder[0].force_global_context = true;
+		assertEquals(1, rSimHolder[0].adaptivePredict(primedStream(1), 0, ParserRuleContext.EMPTY));
+		assertTrue(didReenter[0]);
+
+		// 4. L670: precedence == true && sim.parser == null inside ShadowFullDFA.resolveOrBuildStart (filterPrec = false!)
+		ATN precAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState pr0 = new RuleStartState(); pr0.ruleIndex = 0; pr0.isPrecedenceRule = true;
+		RuleStopState ps0 = new RuleStopState(); ps0.ruleIndex = 0; pr0.stopState = ps0;
+		StarLoopEntryState sle = new StarLoopEntryState(); sle.ruleIndex = 0; sle.precedenceRuleDecision = true;
+		LoopEndState le = new LoopEndState(); le.ruleIndex = 0;
+		BasicState arm = new BasicState(); arm.ruleIndex = 0;
+		StarLoopbackState slb = new StarLoopbackState(); slb.ruleIndex = 0;
+		precAtn.addState(pr0); precAtn.addState(ps0); precAtn.addState(sle);
+		precAtn.addState(le); precAtn.addState(arm); precAtn.addState(slb);
+		precAtn.defineDecisionState(sle);
+		pr0.addTransition(new EpsilonTransition(sle));
+		sle.addTransition(new PrecedencePredicateTransition(arm, 2));
+		sle.addTransition(new EpsilonTransition(le));
+		arm.addTransition(new AtomTransition(slb, 1));
+		slb.addTransition(new EpsilonTransition(sle));
+		le.addTransition(new EpsilonTransition(ps0));
+		precAtn.ruleToStartState = new RuleStartState[] { pr0 };
+		precAtn.ruleToStopState = new RuleStopState[] { ps0 };
+		ATNDeserializationOptimizer.freezeAndFinalize(precAtn);
+		precAtn.clearDFA();
+		DFA precDfa = precAtn.decisionToDFA[0];
+		ShadowFullDFA precSdfa = ShadowFullDFA.getOrCreate(precAtn, precDfa);
+		assertNotNull(precSdfa);
+		ParserATNSimulator nullParserSim = new ParserATNSimulator(null, precAtn);
+		ShadowFullDFA.ExpandScratch ex = new ShadowFullDFA.ExpandScratch();
+		ex.bind(nullParserSim, precSdfa, nullParserSim.obtainContextCache(), ParserRuleContext.EMPTY);
+		Class<?>[] rbsSig = new Class<?>[] { ShadowFullDFA.ExpandScratch.class, ParserRuleContext.class, int.class };
+		DFAState precNullParserStart = (DFAState) ReflectTestSupport.invokeStatic(
+			ShadowFullDFA.class, "resolveOrBuildStart", rbsSig, ex, ParserRuleContext.EMPTY, 0);
+		assertNotNull(precNullParserStart);
+		ex.unbind();
+
+		// 4. L791: t == IntStream.EOF && hasMoreContext && reach.getDipsIntoOuterContext() && result == reach!
+		//    Alt 1 matches tok 1 -> Atom(EOF) -> mid -> eps -> stop0 (all configs in RuleStopState so filterEofStopStates returns reach == result!);
+		//    Alt 2 matches tok 1 -> atom(3) -> stop0 so state after tok 1 is non-accept, then stepAndLink runs on EOF!
+		CommonTokenStream oneTokTs = primedStream(1); // LA(1)=1, LA(2)=EOF!
+		ATNTestHelpers.AtnBuilder eb = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState er0 = eb.rule(0), er1 = eb.rule(1);
+		BasicBlockStartState edec = eb.block(0);
+		BasicState ea1 = eb.basic(0), eAfter1 = eb.basic(0), eMid = eb.basic(0);
+		BasicState ea2 = eb.basic(0), ea2b = eb.basic(0);
+		ATNTestHelpers.eps(er0, edec);
+		ATNTestHelpers.eps(edec, ea1); ATNTestHelpers.eps(edec, ea2);
+		ATNTestHelpers.atom(ea1, eAfter1, 1);
+		eAfter1.addTransition(new AtomTransition(eMid, Token.EOF));
+		ATNTestHelpers.eps(eMid, edec.endState);
+		ATNTestHelpers.atom(ea2, ea2b, 1);
+		ATNTestHelpers.atom(ea2b, edec.endState, 3);
+		ATNTestHelpers.eps(edec.endState, er0.stopState);
+		BasicState ec1 = eb.basic(1), ef1 = eb.basic(1);
+		ATNTestHelpers.eps(er1, ec1);
+		ec1.addTransition(new RuleTransition(er0, 0, 0, ef1));
+		ATNTestHelpers.eps(er0.stopState, ef1);
+		ATNTestHelpers.eps(ef1, er1.stopState);
+		ATN eAtn = eb.build();
+		ATNDeserializationOptimizer.freezeAndFinalize(eAtn);
+		eAtn.clearDFA();
+		ParserATNSimulator eSim = new ParserATNSimulator(dummyParser(eAtn, oneTokTs), eAtn);
+		ParserRuleContext eOuter = new ParserRuleContext(new ParserRuleContext(ParserRuleContext.EMPTY, -1), ec1.stateNumber);
+		assertEquals(1, ShadowFullDFA.predict(eSim, eAtn.decisionToDFA[0], oneTokTs, 0, eOuter, false));
 	}
 }

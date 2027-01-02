@@ -533,4 +533,69 @@ public class TestCovAtnStaticParserDecoder {
 		writeSInt(out, -FlatParserDfaTable.SLL_CONFLICT_BIAS);
 		return out.toByteArray();
 	}
+
+	@Test
+	public void testDecodeBoundaryAndBase64SizeRejections() {
+		ATN atn = buildAtnWithNonPrecAndPrec();
+		int alphaLen = atn.maxTokenType + 2;
+
+		// 1. L255: maxTok < 0 and maxTok > FlatParserDfaBuilder.MAX_SUPPORTED_TOKEN_TYPE (matching atn.maxTokenType)
+		ATN negTokAtn = new ATN(ATNType.PARSER, -1);
+		ByteArrayOutputStream negBuf = new ByteArrayOutputStream(32);
+		negBuf.write(0x41); negBuf.write(0x50); negBuf.write(1);
+		writeUInt(negBuf, -1); writeUInt(negBuf, 0);
+		assertNull(StaticParserDfaDecoder.decode(negTokAtn, singleSeg(negBuf.toByteArray())));
+
+		int overMaxTok = FlatParserDfaBuilder.MAX_SUPPORTED_TOKEN_TYPE + 1;
+		ATN overTokAtn = new ATN(ATNType.PARSER, overMaxTok);
+		ByteArrayOutputStream overBuf = new ByteArrayOutputStream(32);
+		overBuf.write(0x41); overBuf.write(0x50); overBuf.write(1);
+		writeUInt(overBuf, overMaxTok); writeUInt(overBuf, 0);
+		assertNull(StaticParserDfaDecoder.decode(overTokAtn, singleSeg(overBuf.toByteArray())));
+
+		// 2. L291: precedence decision id already present in nonPrec[] (nonPrec[d] != null)
+		ByteArrayOutputStream overlap = new ByteArrayOutputStream(256);
+		overlap.write(0x41); overlap.write(0x50); overlap.write(1);
+		writeUInt(overlap, atn.maxTokenType);
+		writeUInt(overlap, atn.decisionToState.size());
+		writeUInt(overlap, 1); // numNonPrec = 1
+		writeUInt(overlap, 0); // decision 0 in nonPrec
+		writeValidFlatTable(overlap, alphaLen, false);
+		writeUInt(overlap, 1); // numPrec = 1
+		writeUInt(overlap, 0); // decision 0 repeated in prec -> hits nonPrec[d] != null!
+		writeUInt(overlap, 1);
+		assertNull(StaticParserDfaDecoder.decode(atn, singleSeg(overlap.toByteArray())));
+
+		// 3. L377 & L420: pos > buf.length in readRleBytes (truncated right after hasConflictsByte)
+		//    and in readRleShortsInto (truncated right after tokenClass)
+		assertNull(StaticParserDfaDecoder.decode(atn, singleSeg(buildBadFlat(atn, 2, 2, 1, 0, 0))));
+		ByteArrayOutputStream truncShorts = new ByteArrayOutputStream(64);
+		truncShorts.write(0x41); truncShorts.write(0x50); truncShorts.write(1);
+		writeUInt(truncShorts, atn.maxTokenType);
+		writeUInt(truncShorts, atn.decisionToState.size());
+		writeUInt(truncShorts, 1); writeUInt(truncShorts, 0);
+		writeUInt(truncShorts, 2); writeUInt(truncShorts, 2); writeUInt(truncShorts, 1); truncShorts.write(0);
+		writeRleBytesRun(truncShorts, alphaLen, 0); // valid tokenClass, then EOF before startTrans RLE header!
+		assertNull(StaticParserDfaDecoder.decode(atn, singleSeg(truncShorts.toByteArray())));
+
+		// 4. L484, L488, L495: Base64 single-segment length > MAX_SINGLE_SEGMENT_BASE64_CHARS,
+		//    decoded length > MAX_DECODED_BYTES (8 MiB), and multi-segment length > MAX_SINGLE_SEGMENT_BASE64_CHARS.
+		//    'A' repeated 11,184,812 times decodes to 8,388,609 zero bytes (> 8,388,608).
+		char[] overChars = new char[11_184_820];
+		Arrays.fill(overChars, 'A');
+		final String tooLongSeg = new String(overChars);
+		final String overDecodedSeg = new String(overChars, 0, 11_184_812);
+		assertNull(StaticParserDfaDecoder.decode(atn, new StaticParserDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 1; }
+			@Override public String getSegment(int index) { return tooLongSeg; }
+		}));
+		assertNull(StaticParserDfaDecoder.decode(atn, new StaticParserDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 1; }
+			@Override public String getSegment(int index) { return overDecodedSeg; }
+		}));
+		assertNull(StaticParserDfaDecoder.decode(atn, new StaticParserDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 2; }
+			@Override public String getSegment(int index) { return index == 0 ? "AAAA" : tooLongSeg; }
+		}));
+	}
 }

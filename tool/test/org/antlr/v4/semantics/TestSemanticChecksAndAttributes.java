@@ -427,4 +427,202 @@ public class TestSemanticChecksAndAttributes extends BaseTest {
 			testErrors(new String[] { st.render(), pairs[i + 1] }, false);
 		}
 	}
+
+	@Test
+	public void testBasicSemanticCheckEngineAndSymbolChecksBranchClosures() throws Exception {
+		// 1. Transitive baseContext (BasicSemanticCheckEngine L483, L487), self baseContext (SymbolChecks L348),
+		//    baseContext alt-label mismatch (L519)
+		org.antlr.v4.test.tool.ErrorQueue eq1 = new org.antlr.v4.test.tool.ErrorQueue();
+		org.antlr.v4.Tool t1 = org.antlr.v4.test.tool.ToolTestSupport.newQuietTool(eq1);
+		org.antlr.v4.tool.Grammar g1 = t1.createGrammar(t1.parse("BaseCtx.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar BaseCtx;\n" +
+			"r1 options { baseContext = r2; } : 'a' #A1 ;\n" +
+			"r2 options { baseContext = r3; } : 'b' ;\n" +
+			"r3 options { baseContext = r3; } : 'c' ;\n" +
+			"g1 options { baseContext = g2; } : 'd' #D1 ;\n" +
+			"g2 : 'e' ;\n" +
+			"badArg : undefRule[1] | noArg[1] | hasArg ;\n" +
+			"noArg : 'x' ;\n" +
+			"hasArg[int k] : 'y' ;\n")));
+		g1.fileName = "BaseCtx.g4";
+		t1.process(g1, false);
+		org.junit.Assert.assertFalse("expected baseContext & arg errors", eq1.errors.isEmpty());
+
+		// 2. Illegal grammar option (L844), lexer lowercase rule name (L691), lexer illegal block option (L825),
+		//    and @inline without action block on non-parameterized rule (L321-322)
+		org.antlr.v4.test.tool.ErrorQueue eq2 = new org.antlr.v4.test.tool.ErrorQueue();
+		org.antlr.v4.Tool t2 = org.antlr.v4.test.tool.ToolTestSupport.newQuietTool(eq2);
+		org.antlr.v4.tool.Grammar gBadOpt = t2.createGrammar(t2.parse("BadOpt.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar BadOpt;\n" +
+			"options { bogusGrammarOpt = 1; }\n" +
+			"s @inline : 'a' ;\n")));
+		gBadOpt.fileName = "BadOpt.g4";
+		t2.process(gBadOpt, false);
+		org.junit.Assert.assertFalse("expected illegal grammar option & @inline diagnostics",
+			eq2.errors.isEmpty() && eq2.warnings.isEmpty());
+
+		org.antlr.v4.test.tool.ErrorQueue eq3 = new org.antlr.v4.test.tool.ErrorQueue();
+		org.antlr.v4.Tool t3 = org.antlr.v4.test.tool.ToolTestSupport.newQuietTool(eq3);
+		org.antlr.v4.tool.Grammar gBadLex = t3.createGrammar(t3.parse("BadLex.g4", new org.antlr.runtime.ANTLRStringStream(
+			"lexer grammar BadLex;\n" +
+			"lowerRule : 'a' ;\n" +
+			"UP : (options { bogusLexBlkOpt = 1; } : 'b') ;\n")));
+		gBadLex.fileName = "BadLex.g4";
+		t3.process(gBadLex, false);
+		org.junit.Assert.assertFalse("expected lexer lowercase & block option diagnostics",
+			eq3.errors.isEmpty() && eq3.warnings.isEmpty());
+
+		// 3. Direct BasicSemanticCheckEngine & SymbolChecks edge cases: null rule.ast (L544), null g.rules (L123)
+		org.antlr.v4.test.tool.ErrorQueue eq4 = new org.antlr.v4.test.tool.ErrorQueue();
+		org.antlr.v4.Tool t4 = org.antlr.v4.test.tool.ToolTestSupport.newQuietTool(eq4);
+		org.antlr.v4.tool.Grammar gMin = t4.createGrammar(t4.parse("MinSym.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar MinSym; s : 'a' ;")));
+		gMin.fileName = "MinSym.g4";
+		t4.process(gMin, false);
+		org.antlr.v4.tool.Rule astlessRule = new org.antlr.v4.tool.Rule(gMin, "astless", null, 1);
+		java.lang.reflect.Method altCntM = BasicSemanticCheckEngine.class.getDeclaredMethod(
+			"getRuleAltCount", org.antlr.v4.tool.Rule.class);
+		altCntM.setAccessible(true);
+		org.junit.Assert.assertEquals(Integer.valueOf(1), altCntM.invoke(null, astlessRule));
+
+		SymbolChecks scDirect = new SymbolChecks(gMin, new SymbolCollectorData(gMin));
+		scDirect.checkRuleArgs(gMin, null); // L602 rulerefs == null
+		org.junit.Assert.assertEquals(0, eq4.errors.size());
+	}
+
+	@Test
+	public void testSemanticEngineAndSymbolChecksRemainingBranches() throws Exception {
+		// 1. BasicSemanticCheckEngine:
+		//    - baseContext pointing to missing rule (targetRule == null -> L483)
+		//    - baseContext target with ast == null and overridden getBaseContext() (L483, L487)
+		//    - ruleToAltLabels containing an empty list (L519)
+		//    - discoverParserRule with @action having null child 0 (L321-322)
+		//    - checkInvalidRuleRef on lexer uppercase & parser rule (L691)
+		//    - checkOptions on lexer legal block option (L825) & legal grammar option / other parent (L844)
+		org.antlr.v4.test.tool.ErrorQueue eq = new org.antlr.v4.test.tool.ErrorQueue();
+		org.antlr.v4.Tool tool = org.antlr.v4.test.tool.ToolTestSupport.newQuietTool(eq);
+		org.antlr.v4.tool.Grammar g = tool.createGrammar(tool.parse("SemEdge.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar SemEdge;\n" +
+			"options { superClass = Object; }\n" +
+			"r1 options { baseContext = missingRule; } : 'a' ;\n" +
+			"r2 : 'b' ;\n")));
+		g.fileName = "SemEdge.g4";
+		tool.process(g, false);
+		org.junit.Assert.assertFalse(eq.errors.isEmpty());
+
+		org.antlr.v4.test.tool.ErrorQueue eq2 = new org.antlr.v4.test.tool.ErrorQueue();
+		org.antlr.v4.Tool tool2 = org.antlr.v4.test.tool.ToolTestSupport.newQuietTool(eq2);
+		org.antlr.v4.tool.Grammar gDirect = tool2.createGrammar(tool2.parse("SemDirect.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar SemDirect; r1 options { baseContext = tOver; } : 'a' ; r2 : 'b' ;")));
+		gDirect.fileName = "SemDirect.g4";
+		tool2.process(gDirect, false);
+		java.util.Map<String, java.util.List<org.antlr.v4.tool.ast.GrammarAST>> rtl =
+			new java.util.HashMap<String, java.util.List<org.antlr.v4.tool.ast.GrammarAST>>();
+		rtl.put("r1", java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList());
+		org.antlr.v4.tool.ast.RuleAST tOverAst = new org.antlr.v4.tool.ast.RuleAST(org.antlr.v4.parse.ANTLRParser.RULE);
+		tOverAst.addChild(new org.antlr.v4.tool.ast.GrammarAST(new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.RULE_REF, "tOver")));
+		org.antlr.v4.tool.Rule tOver = new org.antlr.v4.tool.Rule(gDirect, "tOver", tOverAst, 1) {
+			@Override public String getBaseContext() { return "otherBase"; }
+		};
+		gDirect.rules.put("tOver", tOver);
+		BasicSemanticCheckEngine eng = new BasicSemanticCheckEngine(
+			gDirect, gDirect.rules, rtl, java.util.Collections.<String, String>emptyMap());
+		eng.finishGrammar(gDirect.ast, (org.antlr.v4.tool.ast.GrammarAST) gDirect.ast.getChild(0));
+
+		// discoverRule with AT node whose child 0 is null (L321-322)
+		org.antlr.v4.tool.ast.GrammarAST nullNameAt = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.AT, "@"));
+		org.antlr.v4.tool.ast.GrammarAST idNode = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.RULE_REF, "rx"));
+		nullNameAt.addChild(idNode);
+		nullNameAt.getChildren().set(0, null);
+		eng.discoverRule(tOverAst, idNode, null, null, null, null, null, null,
+			java.util.Collections.singletonList(nullNameAt), null);
+		eng.checkInvalidRuleRef(new org.antlr.runtime.CommonToken(
+			new org.antlr.runtime.ANTLRStringStream("x"), org.antlr.v4.parse.ANTLRParser.RULE_REF, 0, 0, 0));
+
+		// Lexer BasicSemanticCheckEngine: uppercase checkInvalidRuleRef (L691) & lexer block option (L825) & legal grammar option / other parent (L844)
+		org.antlr.v4.tool.LexerGrammar lg = (org.antlr.v4.tool.LexerGrammar) tool2.createGrammar(
+			tool2.parse("LexOptOk.g4", new org.antlr.runtime.ANTLRStringStream("lexer grammar LexOptOk; A : 'a' ;")));
+		lg.fileName = "LexOptOk.g4";
+		tool2.process(lg, false);
+		BasicSemanticCheckEngine lexEng = new BasicSemanticCheckEngine(
+			lg, lg.rules, java.util.Collections.<String, java.util.List<org.antlr.v4.tool.ast.GrammarAST>>emptyMap(),
+			java.util.Collections.<String, String>emptyMap());
+		org.antlr.runtime.ANTLRStringStream dummyStream = new org.antlr.runtime.ANTLRStringStream("UP");
+		org.antlr.runtime.CommonToken upTok = new org.antlr.runtime.CommonToken(dummyStream, org.antlr.v4.parse.ANTLRParser.TOKEN_REF, 0, 0, 1);
+		lexEng.checkInvalidRuleRef(upTok);
+		org.antlr.v4.tool.ast.GrammarAST blkParent = new org.antlr.v4.tool.ast.GrammarAST(org.antlr.v4.parse.ANTLRParser.BLOCK);
+		org.antlr.v4.tool.ast.GrammarAST gramParent = new org.antlr.v4.tool.ast.GrammarAST(org.antlr.v4.parse.ANTLRParser.GRAMMAR);
+		org.antlr.v4.tool.ast.GrammarAST otherParent = new org.antlr.v4.tool.ast.GrammarAST(org.antlr.v4.parse.ANTLRParser.ALT);
+		org.junit.Assert.assertFalse(lexEng.checkOptions(blkParent,
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ID, "bogus"), null));
+		org.junit.Assert.assertTrue(lexEng.checkOptions(gramParent,
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ID, "language"), null));
+		org.junit.Assert.assertTrue(lexEng.checkOptions(otherParent,
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ID, "anything"), null));
+
+		// 2. SymbolChecks:
+		//    - g.rules == null inside process() (L123)
+		//    - getBaseContextRule: baseContext == null, fallback to g.getRule(baseContext), baseRule == r (L348, L352, L355)
+		//    - checkForLabelTypeConflicts with undefined labelPairElementText (L287)
+		//    - checkDeclarationRuleConflicts with attribute.token == null (L401)
+		//    - checkForUnreachableTokens with rule having 0 string literals & alt child0 non-AltAST (L491, L530)
+		//    - checkRuleArgs with arg == null && r == null (L612)
+		org.antlr.v4.tool.Grammar gNullRules = new org.antlr.v4.tool.Grammar(tool2, gDirect.ast);
+		gNullRules.rules = null;
+		SymbolChecks scNull = new SymbolChecks(gNullRules, new SymbolCollectorData(gNullRules));
+		org.junit.Assert.assertNotNull(scNull);
+		// Also test targetSpecifiesBaseContext == false via valid baseContext pointing to plain rule (L487)
+		org.antlr.v4.tool.Grammar gValidBase = tool2.createGrammar(tool2.parse("ValidBase.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar ValidBase; r1 options { baseContext = r2; } : 'a' #A1 ; r2 : 'b' #B1 ;")));
+		gValidBase.fileName = "ValidBase.g4";
+		tool2.process(gValidBase, false);
+		java.util.Map<String, java.util.List<org.antlr.v4.tool.ast.GrammarAST>> emptyLblMap =
+			new java.util.HashMap<String, java.util.List<org.antlr.v4.tool.ast.GrammarAST>>();
+		emptyLblMap.put("r1", java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList());
+		BasicSemanticCheckEngine engEmptyLbl = new BasicSemanticCheckEngine(
+			gValidBase, gValidBase.rules, emptyLblMap, java.util.Collections.<String, String>emptyMap());
+		engEmptyLbl.finishGrammar(gValidBase.ast, (org.antlr.v4.tool.ast.GrammarAST) gValidBase.ast.getChild(0));
+
+		SymbolChecks sc = new SymbolChecks(gDirect, new SymbolCollectorData(gDirect));
+		java.lang.reflect.Method getBaseM = SymbolChecks.class.getDeclaredMethod("getBaseContextRule", org.antlr.v4.tool.Rule.class);
+		getBaseM.setAccessible(true);
+		org.antlr.v4.tool.Rule rNullBase = new org.antlr.v4.tool.Rule(gDirect, "rnb", tOverAst, 1) {
+			@Override public String getBaseContext() { return null; }
+		};
+		org.antlr.v4.tool.Rule rFallback = new org.antlr.v4.tool.Rule(gDirect, "rfb", tOverAst, 1) {
+			@Override public String getBaseContext() { return "lateRule"; }
+		};
+		org.antlr.v4.tool.Rule rSelfFallback = new org.antlr.v4.tool.Rule(gDirect, "rsf", tOverAst, 1) {
+			@Override public String getBaseContext() { return "rsf_alias"; }
+		};
+		gDirect.rules.put("lateRule", tOver);
+		gDirect.rules.put("rsf_alias", rSelfFallback);
+		org.junit.Assert.assertNull(getBaseM.invoke(sc, rNullBase));
+		org.junit.Assert.assertSame(tOver, getBaseM.invoke(sc, rFallback));
+		org.junit.Assert.assertNull(getBaseM.invoke(sc, rSelfFallback));
+
+		// Undefined rule ref without args (L612) + label conflict with undefined rule target (L287)
+		org.antlr.v4.tool.Grammar gArgsAndLab = tool2.createGrammar(tool2.parse("SymArgs.g4", new org.antlr.runtime.ANTLRStringStream(
+			"grammar SymArgs;\n" +
+			"s : x=a x=undefR | undefR | b[1] ;\n" +
+			"a : 'a' ;\n" +
+			"b[int n] : 'b' ;\n")));
+		gArgsAndLab.fileName = "SymArgs.g4";
+		tool2.process(gArgsAndLab, false);
+
+		// checkDeclarationRuleConflicts with attribute.token == null (L401)
+		org.antlr.v4.tool.AttributeDict attrDict = new org.antlr.v4.tool.AttributeDict();
+		attrDict.add(new org.antlr.v4.tool.Attribute("r1"));
+		sc.checkDeclarationRuleConflicts(tOver, attrDict, java.util.Collections.singleton("r1"),
+			org.antlr.v4.tool.ErrorType.ARG_CONFLICTS_WITH_RULE);
+
+		// Lexer token conflicts with non-literal rule (L491) & 2-child alt whose child 0 is not AltAST (L530)
+		org.antlr.v4.tool.LexerGrammar lgTok = new org.antlr.v4.tool.LexerGrammar(
+			"lexer grammar LgTokConf; DIG : [0-9]+ ; KW : 'if' 'x' ;");
+		SymbolChecks scLex = new SymbolChecks(lgTok, new SymbolCollectorData(lgTok));
+		scLex.checkForUnreachableTokens(lgTok);
+		org.junit.Assert.assertNotNull(lgTok);
+	}
 }

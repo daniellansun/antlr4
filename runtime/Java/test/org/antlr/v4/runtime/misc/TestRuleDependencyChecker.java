@@ -126,6 +126,12 @@ public class TestRuleDependencyChecker {
 					new Class<?>[] { Class.class }, Object.class);
 				assertEquals(0, names.length);
 				assertTrue(hasLog(records, Level.WARNING, NoSuchFieldException.class));
+
+				// Private checkDependencies(List, Class) skips entries whose recognizer is not assignable to recognizerClass (L112-113)
+				List<Tuple2<RuleDependency, AnnotatedElement>> deps =
+					RuleDependencyChecker.getDependencies(CompatibleDependent.class);
+				invokeStatic(RuleDependencyChecker.class, "checkDependencies",
+					new Class<?>[] { List.class, Class.class }, deps, OddRecognizer.class);
 			}
 		});
 	}

@@ -411,4 +411,113 @@ public class TestCovAtnSerializerLl1CseAndFlatTable {
 		eps(om0, rId);
 		assertNull(LexerKeywordAnalyzer.analyze(orderAtn, 0, 1));
 	}
+
+	@Test
+	public void testPredicateCseSupportAndSymbolResolverDeepBranches() throws Exception {
+		// 1. PredicateCseSupport L186-187 (+2 L!) & L161: findDeclaringClass catching NoSuchMethodException -> returns null!
+		Class<?>[] fdcSig = new Class<?>[] { Class.class, String.class, Class[].class };
+		assertNull(ReflectTestSupport.invokeStatic(PredicateCseSupport.class, "findDeclaringClass",
+			fdcSig, Object.class, "noSuchMethodOnObject", new Class<?>[0]));
+
+		// 2. PredicateCseSupport.ClassPredPolicy L94 (eligible==true && cacheableByClass==false)
+		//    & CachedEntry L136/L146 (hasLexer==true with lexerClassRef==null, targetLexer==null, wrong targetLexer)!
+		Class<?> policyCls = Class.forName("org.antlr.v4.runtime.atn.PredicateCseSupport$ClassPredPolicy");
+		Object nonCacheablePolicy = ReflectTestSupport.newInstance(policyCls,
+			new Class<?>[] { boolean.class, boolean.class }, true, false);
+		ATN pAtn = new ATN(ATNType.PARSER, 4);
+		pAtn.ruleToStartState = new RuleStartState[0];
+		pAtn.ruleToStopState = new RuleStopState[0];
+		StubRecognizers.StubParser stubP = new StubRecognizers.StubParser(pAtn,
+			new org.antlr.v4.runtime.CommonTokenStream(new org.antlr.v4.runtime.ListTokenSource(Collections.<org.antlr.v4.runtime.Token>emptyList())),
+			new org.antlr.v4.runtime.VocabularyImpl(new String[0], new String[] { null, "" }),
+			new String[0]);
+		assertNull(ReflectTestSupport.invoke(nonCacheablePolicy, "resolveSharedOrNull",
+			new Class<?>[] { org.antlr.v4.runtime.Recognizer.class, ATN.class, int.class, Class.class, String[].class },
+			stubP, pAtn, pAtn.structuralEpoch(), null, null));
+
+		Class<?> entryCls = Class.forName("org.antlr.v4.runtime.atn.PredicateCseSupport$CachedEntry");
+		Object withLexEntry = ReflectTestSupport.newInstance(entryCls,
+			new Class<?>[] { ATN.class, int.class, Class.class, PredicateCseSupport.PredicateCseTable.class },
+			pAtn, 0, F12TopLevelTestLexer.class, PredicateCseSupport.PredicateCseTable.DISABLED);
+		assertFalse((Boolean) ReflectTestSupport.invoke(withLexEntry, "isExpired", new Class<?>[0]));
+		assertFalse((Boolean) ReflectTestSupport.invoke(withLexEntry, "matchesIdentity",
+			new Class<?>[] { ATN.class, Class.class }, pAtn, null)); // targetLexer == null (L146!)
+		assertFalse((Boolean) ReflectTestSupport.invoke(withLexEntry, "matchesIdentity",
+			new Class<?>[] { ATN.class, Class.class }, pAtn, Object.class)); // wrong targetLexer (L146!)
+		assertTrue((Boolean) ReflectTestSupport.invoke(withLexEntry, "matchesIdentity",
+			new Class<?>[] { ATN.class, Class.class }, pAtn, F12TopLevelTestLexer.class));
+		// Clear lexerClassRef to null while hasLexer == true -> hits L136 & L146 lexerClassRef == null!
+		ReflectTestSupport.setField(withLexEntry, "lexerClassRef", null);
+		assertTrue((Boolean) ReflectTestSupport.invoke(withLexEntry, "isExpired", new Class<?>[0]));
+		assertFalse((Boolean) ReflectTestSupport.invoke(withLexEntry, "matchesIdentity",
+			new Class<?>[] { ATN.class, Class.class }, pAtn, F12TopLevelTestLexer.class));
+
+		// 3. PredicateCseTable L422 (predIndex < 0 & >= ids.length), CrossDecisionPredCache L621 (slotKey != canonicalId collision),
+		//    isPredRecorded L732 (RULE_COLLISION with null overflowMap & missing key), assembleTable L806 (empty overflowMap)!
+		PredicateCseSupport.PredicateCseTable tbl = new PredicateCseSupport.PredicateCseTable(
+			true, false, false, new int[] { 1, 65 }, new int[] { 0, 0 }, null, null, null, 65);
+		assertEquals(0, tbl.canonicalId(stubP, new SemanticContext.Predicate(0, -1, false))); // idx < 0 (L422)
+		assertEquals(0, tbl.canonicalId(stubP, new SemanticContext.Predicate(0, 99, false))); // idx >= ids.length (L422)
+		assertEquals(1, tbl.canonicalId(stubP, new SemanticContext.Predicate(0, 0, false)));
+
+		// L621: two predicates with canonicalIds 1 and 65 (both map to slot 1 mod 64!) in the SAME epoch -> slotEpoch matches, slotKey mismatches!
+		PredicateCseSupport.CrossDecisionPredCache cseMemo = new PredicateCseSupport.CrossDecisionPredCache();
+		cseMemo.reset();
+		ReflectTestSupport.setField(cseMemo, "cseTable", tbl);
+		SemanticContext.Predicate predSlotA = new SemanticContext.Predicate(0, 0, false); // canonicalId = 1
+		SemanticContext.Predicate predSlotB = new SemanticContext.Predicate(0, 1, false); // canonicalId = 65 (same slot!)
+		cseMemo.evalUnmemoized(stubP, predSlotA);
+		cseMemo.evalUnmemoized(stubP, predSlotB); // hits L621 slotEpoch[slot] == epoch && slotKey[slot] != canonicalId!
+		cseMemo.evalUnmemoized(stubP, predSlotB); // cache hit!
+
+		// L732: isPredRecorded with RULE_COLLISION (-2) & null overflowMap / empty overflowMap!
+		Class<?>[] iprSig = new Class<?>[] { int.class, int.class, int.class, int[].class, java.util.Map.class };
+		int[] ruleIdxArr = new int[] { -2 }; // RULE_COLLISION
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(PredicateCseSupport.class, "isPredRecorded",
+			iprSig, 1, 0, 1, ruleIdxArr, null));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(PredicateCseSupport.class, "isPredRecorded",
+			iprSig, 1, 0, 1, ruleIdxArr, new java.util.HashMap<Long, Integer>()));
+
+		// L806: assembleTable with non-null EMPTY overflowMap!
+		Class<?>[] asmSig = new Class<?>[] {
+			boolean.class, boolean.class, int[].class, int[].class, java.util.Map.class, java.util.Map.class,
+			PredicateRuntimeSymbolResolver.class, int.class
+		};
+		PredicateCseSupport.PredicateCseTable assembled = (PredicateCseSupport.PredicateCseTable)
+			ReflectTestSupport.invokeStatic(PredicateCseSupport.class, "assembleTable", asmSig,
+				false, false, new int[0], new int[0], new java.util.HashMap<Long, Integer>(),
+				new java.util.HashMap<String, Integer>(), null, 0);
+		assertNotNull(assembled);
+
+		// 4. PredicateRuntimeSymbolResolver L59 (empty symbolicName ""), L119 (attachedLexerRef == null),
+		//    L128 (getPackage() == null via int[].class), L141 (verifyUnshadowedField walk to Object.class),
+		//    L184 & L193 (isDeclaredLexerChannel attachedChannelNames mismatches & static channelNames mismatch)!
+		PredicateRuntimeSymbolResolver symRes = new PredicateRuntimeSymbolResolver(
+			stubP, F12TopLevelTestLexer.class, new String[] { "DEFAULT_TOKEN_CHANNEL", "HIDDEN" });
+		// L59 covered by VocabularyImpl returning "" for token type 1!
+		// L128: resolveLexerClass with parserClass.getPackage() == null (array class has null Package!)
+		assertNull(ReflectTestSupport.invoke(symRes, "resolveLexerClass",
+			new Class<?>[] { Class.class, String.class }, int[].class, "NoSuchLexer"));
+		// L119: attachedLexerSimpleName matches qualifier while attachedLexerRef == null (falls through to Class.forName)!
+		ReflectTestSupport.setField(symRes, "attachedLexerRef", null);
+		assertEquals(F12TopLevelTestLexer.class, ReflectTestSupport.invoke(symRes, "resolveLexerClass",
+			new Class<?>[] { Class.class, String.class }, StubRecognizers.StubParser.class, "F12TopLevelTestLexer"));
+		// L141: verifyUnshadowedField walking class hierarchy to Object.class without finding field -> unshadowed (true!)
+		assertTrue((Boolean) ReflectTestSupport.invokeStatic(PredicateRuntimeSymbolResolver.class, "verifyUnshadowedField",
+			new Class<?>[] { Class.class, String.class, int.class }, StubRecognizers.StubParser.class, "NON_EXISTENT_CONST", 1));
+		// L184 & L193: isDeclaredLexerChannel with wrong lexClass, value < 0, value >= length, wrong name!
+		Class<?>[] dlcSig = new Class<?>[] { Class.class, String.class, int.class };
+		PredicateRuntimeSymbolResolver symRes2 = new PredicateRuntimeSymbolResolver(
+			stubP, F12TopLevelTestLexer.class, new String[] { "DEFAULT_TOKEN_CHANNEL", "HIDDEN" });
+		assertTrue((Boolean) ReflectTestSupport.invoke(symRes2, "isDeclaredLexerChannel",
+			dlcSig, F12TopLevelTestLexer.class, "HIDDEN", 1));
+		assertFalse((Boolean) ReflectTestSupport.invoke(symRes2, "isDeclaredLexerChannel",
+			dlcSig, F12TopLevelTestLexer.class, "HIDDEN", -1)); // value < 0
+		assertFalse((Boolean) ReflectTestSupport.invoke(symRes2, "isDeclaredLexerChannel",
+			dlcSig, F12TopLevelTestLexer.class, "HIDDEN", 99)); // value >= length
+		assertFalse((Boolean) ReflectTestSupport.invoke(symRes2, "isDeclaredLexerChannel",
+			dlcSig, F12TopLevelTestLexer.class, "OTHER", 1)); // name mismatch
+		assertFalse((Boolean) ReflectTestSupport.invoke(symRes2, "isDeclaredLexerChannel",
+			dlcSig, Object.class, "HIDDEN", 1)); // attachedLexerRef.get() != lexClass
+	}
 }

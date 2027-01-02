@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen.staticdfa;
 
 import org.antlr.v4.Tool;
+import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNConfig;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
@@ -14,11 +15,26 @@ import org.antlr.v4.runtime.atn.ATNDeserializer;
 import org.antlr.v4.runtime.atn.ATNSerializer;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNType;
+import org.antlr.v4.runtime.atn.ActionTransition;
 import org.antlr.v4.runtime.atn.AtomTransition;
 import org.antlr.v4.runtime.atn.BasicState;
+import org.antlr.v4.runtime.atn.EpsilonTransition;
+import org.antlr.v4.runtime.atn.LexerAction;
+import org.antlr.v4.runtime.atn.LexerActionType;
+import org.antlr.v4.runtime.atn.LexerChannelAction;
+import org.antlr.v4.runtime.atn.LexerMoreAction;
+import org.antlr.v4.runtime.atn.NotSetTransition;
+import org.antlr.v4.runtime.atn.PrecedencePredicateTransition;
+import org.antlr.v4.runtime.atn.PredicateTransition;
 import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.SetTransition;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
+import org.antlr.v4.runtime.atn.TokensStartState;
 import org.antlr.v4.runtime.atn.Transition;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ANTLRMessage;
 import org.antlr.v4.tool.ANTLRToolListener;
 import org.antlr.v4.tool.Grammar;
@@ -42,6 +58,35 @@ import static org.junit.Assert.assertTrue;
  * {@link StaticLexerDfaV2Encoder}.
  */
 public class TestCovCodegenIter5StaticDfaDeepSweep {
+
+	private static BasicState basic(int stateNumber, int ruleIndex) {
+		BasicState s = new BasicState();
+		s.stateNumber = stateNumber;
+		s.ruleIndex = ruleIndex;
+		return s;
+	}
+
+	private static RuleStopState stop(int stateNumber, int ruleIndex) {
+		RuleStopState s = new RuleStopState();
+		s.stateNumber = stateNumber;
+		s.ruleIndex = ruleIndex;
+		return s;
+	}
+
+	private static RuleStartState start(int stateNumber, int ruleIndex) {
+		RuleStartState s = new RuleStartState();
+		s.stateNumber = stateNumber;
+		s.ruleIndex = ruleIndex;
+		return s;
+	}
+
+	private static StarLoopEntryState precStar(int stateNumber, int ruleIndex) {
+		StarLoopEntryState s = new StarLoopEntryState();
+		s.stateNumber = stateNumber;
+		s.precedenceRuleDecision = true;
+		s.ruleIndex = ruleIndex;
+		return s;
+	}
 
 	private static ATN buildParserAtn(String grammarText) {
 		Tool tool = new Tool();
@@ -323,5 +368,361 @@ public class TestCovCodegenIter5StaticDfaDeepSweep {
 		starNoCut.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(b1));
 		assertNull("Empty precedence cutoff set must return null",
 			StaticPrecedenceDfaBuilder.buildPrecedenceDecision(synPrecAtn, starNoCut, 12));
+	}
+
+	@Test
+	public void testStaticLexerBuilderSyntheticEdgeClosureOverflowAndV2Stops() {
+		// 1) Empty modeToStartState, maxTokenType overflow, empty modeStart, start-state predicate escape
+		ATN emptyModes = new ATN(ATNType.LEXER, 10);
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(emptyModes));
+		ATN hugeLexTok = new ATN(ATNType.LEXER, 70000);
+		hugeLexTok.modeToStartState.add(new TokensStartState());
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(hugeLexTok));
+
+		ATN emptyStart = new ATN(ATNType.LEXER, 10);
+		TokensStartState msEmpty = new TokensStartState();
+		msEmpty.stateNumber = 0;
+		emptyStart.states.add(msEmpty);
+		emptyStart.modeToStartState.add(msEmpty);
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(emptyStart));
+
+		ATN predStart = new ATN(ATNType.LEXER, 10);
+		TokensStartState msPred = new TokensStartState(); msPred.stateNumber = 0;
+		BasicState ps1 = new BasicState(); ps1.stateNumber = 1;
+		RuleStopState pStop = stop(2, 0);
+		msPred.addTransition(new EpsilonTransition(ps1));
+		ps1.addTransition(new PredicateTransition(pStop, 0, 0, false));
+		predStart.states.addAll(Arrays.<ATNState>asList(msPred, ps1, pStop));
+		predStart.modeToStartState.add(msPred);
+		predStart.ruleToTokenType = new int[] { 1 };
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(predStart));
+
+		// 2) Synthetic lexer ATN with mixed epsilon+atom state, epsilon cycle (!visited.add),
+		//    bad/null lexerActions, custom SKIP action, out-of-range channel, duplicate actionSig,
+		//    and type > MAX_START_PLAIN_TYPE with exec == null
+		ATN synLex = new ATN(ATNType.LEXER, 1030);
+		TokensStartState ms = new TokensStartState(); ms.stateNumber = 0;
+		BasicState sMixed = new BasicState(); sMixed.stateNumber = 1;
+		BasicState sCyc = new BasicState(); sCyc.stateNumber = 2;
+		RuleStopState stopPlain = stop(3, 0);
+		BasicState sBadAct1 = new BasicState(); sBadAct1.stateNumber = 4;
+		BasicState sBadAct2 = new BasicState(); sBadAct2.stateNumber = 5;
+		BasicState sNullAct = new BasicState(); sNullAct.stateNumber = 6;
+		BasicState sCustomSkip = new BasicState(); sCustomSkip.stateNumber = 7;
+		BasicState sBadChan = new BasicState(); sBadChan.stateNumber = 8;
+		BasicState sDup1 = new BasicState(); sDup1.stateNumber = 9;
+		BasicState sDup2 = new BasicState(); sDup2.stateNumber = 10;
+		BasicState sBigTok = new BasicState(); sBigTok.stateNumber = 11;
+		RuleStopState stopBig = stop(12, 1);
+		RuleStopState stopSlow = stop(13, 2);
+		BasicState sFollow = new BasicState(); sFollow.stateNumber = 14;
+		BasicState sPre = new BasicState(); sPre.stateNumber = 15;
+		synLex.states.addAll(Arrays.<ATNState>asList(
+			ms, sMixed, sCyc, stopPlain, sBadAct1, sBadAct2, sNullAct, sCustomSkip,
+			sBadChan, sDup1, sDup2, sBigTok, stopBig, stopSlow, sFollow, sPre));
+		synLex.modeToStartState.add(ms);
+		synLex.ruleToTokenType = new int[] { 1, 1025, 2 };
+		synLex.lexerActions = new LexerAction[] {
+			null,
+			new LexerAction() {
+				@Override public LexerActionType getActionType() { return LexerActionType.SKIP; }
+				@Override public boolean isPositionDependent() { return false; }
+				@Override public void execute(Lexer lexer) { }
+			},
+			new LexerChannelAction(300),
+			LexerMoreAction.INSTANCE
+		};
+		// Alt 1: mixed epsilon+atom + epsilon cycle -> exercises isEpsilon() in all 5 helpers & !visited.add
+		ms.addTransition(new EpsilonTransition(sMixed));
+		ms.addTransition(new EpsilonTransition(sPre));
+		sMixed.addTransition(new EpsilonTransition(sCyc));
+		sCyc.addTransition(new EpsilonTransition(sMixed));
+		addTransitionQuiet(sMixed, new AtomTransition(stopPlain, 'a'));
+		// Alt 2 (via sPre): invalid action indices, null lexerAction, custom SKIP, out-of-range channel,
+		// duplicate slow actionSig, and type > 1022
+		sPre.addTransition(new AtomTransition(sBadAct1, 'b'));
+		sBadAct1.addTransition(new ActionTransition(stopSlow, 2, -1, false));
+		sPre.addTransition(new AtomTransition(sBadAct2, 'c'));
+		sBadAct2.addTransition(new ActionTransition(stopSlow, 2, 99, false));
+		sPre.addTransition(new AtomTransition(sNullAct, 'd'));
+		sNullAct.addTransition(new ActionTransition(stopSlow, 2, 0, false));
+		sPre.addTransition(new AtomTransition(sCustomSkip, 'e'));
+		sCustomSkip.addTransition(new ActionTransition(stopSlow, 2, 1, false));
+		sPre.addTransition(new AtomTransition(sBadChan, 'f'));
+		sBadChan.addTransition(new ActionTransition(stopSlow, 2, 2, false));
+		sPre.addTransition(new AtomTransition(sDup1, 'g'));
+		sDup1.addTransition(new ActionTransition(stopSlow, 2, 3, false));
+		sPre.addTransition(new AtomTransition(sDup2, 'h'));
+		sDup2.addTransition(new ActionTransition(stopSlow, 2, 3, false));
+		sPre.addTransition(new AtomTransition(sBigTok, 'i'));
+		sBigTok.addTransition(new AtomTransition(stopBig, 'j'));
+		sFollow.addTransition(new AtomTransition(stopPlain, 'z'));
+		assertNotNull("Synthetic lexer ATN should still produce valid static segments",
+			StaticLexerDfaBuilder.buildEncodedSegments(synLex));
+
+		// Also test atn.lexerActions == null
+		synLex.lexerActions = null;
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(synLex));
+
+		// 3) computeReachableForV2 with ArrayPredictionContext mixing EMPTY_FULL / EMPTY_LOCAL + returnState
+		//    (PredictionContext.EMPTY_LOCAL.getChild(...) joined with EMPTY_LOCAL yields EMPTY_LOCAL_STATE_KEY -> L 440!)
+		PredictionContext retFull = PredictionContext.EMPTY_FULL.getChild(sFollow.stateNumber);
+		PredictionContext retLocal = PredictionContext.EMPTY_LOCAL.getChild(sFollow.stateNumber);
+		PredictionContext mixFull = PredictionContext.join(PredictionContext.EMPTY_FULL, retFull);
+		PredictionContext mixLocal = PredictionContext.join(PredictionContext.EMPTY_LOCAL, retLocal);
+		ATNConfigSet srcMix = new ATNConfigSet();
+		srcMix.add(ATNConfig.create(sMixed, 1, mixFull));
+		srcMix.add(ATNConfig.create(sMixed, 2, mixLocal));
+		StaticLexerDfaBuilder.ClosureBudget bMix = new StaticLexerDfaBuilder.ClosureBudget();
+		ATNConfigSet reachedMix = StaticLexerDfaBuilder.computeReachableForV2(synLex, srcMix, 'a', bMix);
+		assertNotNull(reachedMix);
+		assertFalse(bMix.escaped);
+
+		// 3b) 127 distinct single-char terminal rules -> numNonTerm=1 <= 126 && total=128 > 126 (L 342 useDirect!)
+		//     Plus non-ASCII SetTransition with iv.a > MAX_CODE_POINT (V2Encoder L 466-467!)
+		ATN manyTermLex = new ATN(ATNType.LEXER, 130);
+		TokensStartState mtStart = new TokensStartState(); mtStart.stateNumber = 0;
+		manyTermLex.states.add(mtStart);
+		manyTermLex.modeToStartState.add(mtStart);
+		manyTermLex.ruleToTokenType = new int[127];
+		for (int i = 0; i < 127; i++) {
+			BasicState pre = basic(1 + i * 2, i);
+			RuleStopState stp = stop(2 + i * 2, i);
+			manyTermLex.states.add(pre);
+			manyTermLex.states.add(stp);
+			manyTermLex.ruleToTokenType[i] = i + 1;
+			mtStart.addTransition(new EpsilonTransition(pre));
+			pre.addTransition(new AtomTransition(stp, i));
+		}
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(manyTermLex));
+
+		ATN hiRangeLex = new ATN(ATNType.LEXER, 10);
+		TokensStartState hrStart = new TokensStartState(); hrStart.stateNumber = 0;
+		BasicState hrPre = basic(1, 0);
+		RuleStopState hrStop = stop(2, 0);
+		hrStart.addTransition(new EpsilonTransition(hrPre));
+		IntervalSet hiSet = new IntervalSet();
+		hiSet.add('a', 'z');
+		hiSet.add(0x0100, 0x0110);
+		hiSet.add(Character.MAX_CODE_POINT + 10, Character.MAX_CODE_POINT + 20);
+		hrPre.addTransition(new SetTransition(hrStop, hiSet));
+		hiRangeLex.states.addAll(Arrays.<ATNState>asList(hrStart, hrPre, hrStop));
+		hiRangeLex.modeToStartState.add(hrStart);
+		hiRangeLex.ruleToTokenType = new int[] { 1 };
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(hiRangeLex));
+
+		// 4) State-count overflow (> MAX_MODE_STATES = 4096) & indirect encoding (> MAX_DIRECT_STATES = 126)
+		ATN chainLex = new ATN(ATNType.LEXER, 10);
+		TokensStartState chainStart = new TokensStartState(); chainStart.stateNumber = 0;
+		chainLex.states.add(chainStart);
+		chainLex.modeToStartState.add(chainStart);
+		chainLex.ruleToTokenType = new int[] { 1 };
+		ATNState prev = chainStart;
+		for (int i = 1; i <= 4102; i++) {
+			BasicState cur = new BasicState();
+			cur.stateNumber = i;
+			chainLex.states.add(cur);
+			prev.addTransition(i == 1 ? new EpsilonTransition(cur) : new AtomTransition(cur, 'a'));
+			prev = cur;
+		}
+		RuleStopState chainStop = new RuleStopState();
+		chainStop.stateNumber = 4103;
+		chainStop.ruleIndex = 0;
+		chainLex.states.add(chainStop);
+		prev.addTransition(new AtomTransition(chainStop, 'b'));
+		assertNotNull("4102-state lexer chain must truncate via EDGE_MISS and encode indirectly",
+			StaticLexerDfaBuilder.buildEncodedSegments(chainLex));
+
+		// 5) Fast skip/hidden CR-transition & impure hidden self-loop + V2 mixed ASCII/non-ASCII & exclusion stops
+		ATN fastSkipHiddenAtn = buildLexerAtn(
+			"lexer grammar FastSkipHiddenAndV2;\n" +
+			"CR_SKIP : '\\r' [ \\t]* -> skip ;\n" +
+			"SP_SKIP : [ \\t]+ -> skip ;\n" +
+			"CH0 : ';' [;]+ -> channel(0) ;\n" +
+			"IMPURE_H : '!' '?'+ -> channel(1) ;\n" +
+			"PURE_H : '?'+ -> channel(1) ;\n" +
+			"MIX_UNI : [a-z\\u0100-\\u0200]+ ;\n" +
+			"PRINT_CTRL : [\\u0020-\\u007F]+ ;\n" +
+			"HI_STOPS : ~[\\u0000-\\u001F\"\\\\`z]+ ;\n" +
+			"HI_ONLY : ~[\\u0040-\\u0042]+ ;\n");
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(fastSkipHiddenAtn));
+
+		ATN crHidAtn = buildLexerAtn(
+			"lexer grammar CrHiddenOnly;\n" +
+			"CR_H : '\\r' [ \\t]* -> channel(1) ;\n" +
+			"SP_H : [ \\t]+ -> channel(1) ;\n" +
+			"ID : [a-z]+ ;\n");
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(crHidAtn));
+	}
+
+	@Test
+	public void testStaticParserBuilderBlobCapDualStopJoinAndClosureEdgeBranches() {
+		// 1) Non-greedy / 1-alt / null DecisionState skips + MAX_BLOB_BYTES cap (lines 218, 260, 270, 277)
+		ATN nonGreedyAtn = buildParserAtn(
+			"grammar NonGreedySkip;\n" +
+			"start : (A | B)*? C | (A | B) D ;\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d';\n");
+		nonGreedyAtn.decisionToState.add(null);
+		ATNState oneAltTarget = nonGreedyAtn.states.get(0);
+		org.antlr.v4.runtime.atn.BasicBlockStartState oneAlt = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		oneAlt.addTransition(new EpsilonTransition(oneAltTarget));
+		nonGreedyAtn.decisionToState.add(oneAlt);
+		assertNotNull(StaticParserDfaBuilder.buildEncodedSegments(nonGreedyAtn));
+
+		// Build a parser ATN with a rich non-prec decision and a prec decision, then replicate to exceed 128 KiB
+		StringBuilder bigG = new StringBuilder("grammar BlobCap;\nstart : e EOF | d EOF ;\n");
+		bigG.append("e : e '+' e | e '*' e | ID ;\nd : ");
+		for (int i = 0; i < 16; i++) {
+			if (i > 0) bigG.append(" | ");
+			bigG.append("T").append(i % 8).append(" T").append((i + 1) % 8).append(" T").append(i);
+		}
+		bigG.append(" ;\n");
+		for (int i = 0; i < 16; i++) {
+			bigG.append("T").append(i).append(" : 'k").append(i).append("' ;\n");
+		}
+		bigG.append("ID : [a-z]+ ;\n");
+		ATN capAtn = buildParserAtn(bigG.toString());
+		org.antlr.v4.runtime.atn.DecisionState nonPrecDs = null;
+		org.antlr.v4.runtime.atn.DecisionState precDs = null;
+		for (org.antlr.v4.runtime.atn.DecisionState ds : capAtn.decisionToState) {
+			if (ds instanceof StarLoopEntryState && ((StarLoopEntryState) ds).precedenceRuleDecision) {
+				precDs = ds;
+			}
+			else if (ds != null && ds.getNumberOfTransitions() >= 8) {
+				nonPrecDs = ds;
+			}
+		}
+		assertNotNull(nonPrecDs);
+		assertNotNull(precDs);
+		capAtn.decisionToState.clear();
+		for (int i = 0; i < 200; i++) {
+			capAtn.decisionToState.add(nonPrecDs);
+		}
+		capAtn.decisionToState.add(precDs);
+		List<String> cappedSegs = StaticParserDfaBuilder.buildEncodedSegments(capAtn);
+		assertNotNull("Capped parser blob should keep prefix entries that fit under 128 KiB", cappedSegs);
+
+		// 2) Dual stop-state (no FOLLOW transitions -> dipsIntoOuterContext == false!) exact local conflict
+		//    with distinct contexts on alt 2 (hits joinedByStateAlt L 534-535!) + alt == 0 & alt > MAX_SLL_CONFLICT_ALT
+		ATN synP = new ATN(ATNType.PARSER, 5);
+		BasicState beforeA1 = basic(0, 0);
+		BasicState beforeA2 = basic(1, 1);
+		RuleStopState stop1 = stop(2, 0);
+		RuleStopState stop2 = stop(3, 1);
+		BasicState follow = basic(4, 0);
+		beforeA1.addTransition(new AtomTransition(stop1, 1));
+		addTransitionQuiet(beforeA1, new EpsilonTransition(follow)); // mixed epsilon+atom -> hits L 203 in stepConfigSet!
+		beforeA2.addTransition(new AtomTransition(stop2, 1));
+		follow.addTransition(new AtomTransition(stop1, 2));
+		synP.states.addAll(Arrays.<ATNState>asList(beforeA1, beforeA2, stop1, stop2, follow));
+
+		ATNConfigSet s0JoinDiff = new ATNConfigSet();
+		s0JoinDiff.add(ATNConfig.create(beforeA1, 1, PredictionContext.EMPTY_FULL));
+		s0JoinDiff.add(ATNConfig.create(beforeA2, 1, PredictionContext.EMPTY_LOCAL));
+		s0JoinDiff.add(ATNConfig.create(beforeA1, 2, PredictionContext.EMPTY_FULL));
+		s0JoinDiff.add(ATNConfig.create(beforeA2, 2, PredictionContext.EMPTY_LOCAL));
+		StaticParserDfaBuilder.EncodedFlatTable tJoinDiff = StaticParserDfaBuilder.buildFromStartState(
+			synP,
+			new StaticParserDfaBuilder.TaintedState(s0JoinDiff, new ATNConfigSet(), false, false, false),
+			synP.maxTokenType + 2, 32, 4, false, 0, 0, false, new StaticParserDfaBuilder.WorkBudget());
+		assertNotNull(tJoinDiff);
+		assertFalse("Equal joined contexts across two stop states must be CONFLICT_EXACT_LOCAL", tJoinDiff.hasSllConflicts);
+
+		// Same contexts on alt 2 (prev == cCtx false branch of L 534!)
+		ATNConfigSet s0JoinSame = new ATNConfigSet();
+		s0JoinSame.add(ATNConfig.create(beforeA1, 1, PredictionContext.EMPTY_LOCAL));
+		s0JoinSame.add(ATNConfig.create(beforeA2, 1, PredictionContext.EMPTY_LOCAL));
+		s0JoinSame.add(ATNConfig.create(beforeA1, 2, PredictionContext.EMPTY_LOCAL));
+		s0JoinSame.add(ATNConfig.create(beforeA2, 2, PredictionContext.EMPTY_LOCAL));
+		assertNotNull(StaticParserDfaBuilder.buildFromStartState(
+			synP,
+			new StaticParserDfaBuilder.TaintedState(s0JoinSame, new ATNConfigSet(), false, false, false),
+			synP.maxTokenType + 2, 32, 4, false, 0, 0, false, new StaticParserDfaBuilder.WorkBudget()));
+
+		// minAlt == 0 conflict (L 476-477!) and minAlt > MAX_SLL_CONFLICT_ALT (L 479/482!)
+		ATNConfigSet s0AltZero = new ATNConfigSet();
+		s0AltZero.add(ATNConfig.create(beforeA1, 0, PredictionContext.EMPTY_LOCAL));
+		s0AltZero.add(ATNConfig.create(beforeA1, 1, PredictionContext.EMPTY_LOCAL));
+		assertNull(StaticParserDfaBuilder.buildFromStartState(
+			synP,
+			new StaticParserDfaBuilder.TaintedState(s0AltZero, new ATNConfigSet(), false, false, false),
+			synP.maxTokenType + 2, 32, 4, false, 0, 0, false, new StaticParserDfaBuilder.WorkBudget()));
+
+		ATNConfigSet s0HugeAlt = new ATNConfigSet();
+		s0HugeAlt.add(ATNConfig.create(beforeA1, 20000, PredictionContext.EMPTY_LOCAL));
+		s0HugeAlt.add(ATNConfig.create(beforeA1, 20001, PredictionContext.EMPTY_LOCAL));
+		assertNull(StaticParserDfaBuilder.buildFromStartState(
+			synP,
+			new StaticParserDfaBuilder.TaintedState(s0HugeAlt, new ATNConfigSet(), false, false, false),
+			synP.maxTokenType + 2, 32, 4, false, 0, 0, false, new StaticParserDfaBuilder.WorkBudget()));
+
+		// 3) StaticParserDfaClosure: widened precedence start state (L 116-118!), PrecedencePredicate on alt 2 (L 374!),
+		//    mixed EMPTY_LOCAL/EMPTY_FULL ArrayPredictionContext (L 269!), and collectActiveTokens NotSet(null)/tok 0 (L 435/449!)
+		ATN deepPrecAtn = new ATN(ATNType.PARSER, 5);
+		StarLoopEntryState pStart = precStar(0, 0);
+		deepPrecAtn.states.add(pStart);
+		RuleStartState[] chainStarts = new RuleStartState[8];
+		BasicState[] chainFollows = new BasicState[8];
+		for (int i = 0; i < 8; i++) {
+			chainStarts[i] = start(1 + i * 2, i + 1);
+			chainFollows[i] = basic(2 + i * 2, i);
+			deepPrecAtn.states.add(chainStarts[i]);
+			deepPrecAtn.states.add(chainFollows[i]);
+		}
+		BasicState deepLeaf = basic(17, 8);
+		deepPrecAtn.states.add(deepLeaf);
+		pStart.addTransition(new EpsilonTransition(chainStarts[0]));
+		for (int i = 0; i < 7; i++) {
+			chainStarts[i].addTransition(new RuleTransition(chainStarts[i + 1], i + 2, 0, chainFollows[i + 1]));
+		}
+		chainStarts[7].addTransition(new AtomTransition(deepLeaf, 1));
+		assertNull("Widened precedence start state must return null (L 116-118)",
+			StaticParserDfaClosure.computeStartState(
+				deepPrecAtn, pStart, true, 1, 0, new StaticParserDfaBuilder.WorkBudget()));
+
+		// PrecedencePredicateTransition on alt 2 without widening -> hits L 374 else branch -> flags[0] = true -> null
+		StarLoopEntryState pAlt2 = precStar(18, 0);
+		BasicState sAlt1 = new BasicState(); sAlt1.stateNumber = 20;
+		BasicState sAlt2 = new BasicState(); sAlt2.stateNumber = 21;
+		sAlt1.addTransition(new AtomTransition(deepLeaf, 1));
+		sAlt2.addTransition(new PrecedencePredicateTransition(deepLeaf, 1));
+		pAlt2.addTransition(new EpsilonTransition(sAlt1));
+		pAlt2.addTransition(new EpsilonTransition(sAlt2));
+		deepPrecAtn.states.add(pAlt2);
+		deepPrecAtn.states.add(sAlt1);
+		deepPrecAtn.states.add(sAlt2);
+		assertNull(StaticParserDfaClosure.computeStartState(
+			deepPrecAtn, pAlt2, true, 1, 0, new StaticParserDfaBuilder.WorkBudget()));
+
+		// collectActiveTokens with NotSetTransition(null) and SetTransition containing token 0 (INVALID_TYPE)
+		BasicState actState = new BasicState(); actState.stateNumber = 19;
+		actState.addTransition(new NotSetTransition(deepLeaf, null));
+		actState.addTransition(new SetTransition(deepLeaf, IntervalSet.of(0, 2)));
+		ATNConfigSet actSet = new ATNConfigSet();
+		actSet.add(ATNConfig.create(actState, 1, PredictionContext.EMPTY_LOCAL));
+		java.util.BitSet active = StaticParserDfaClosure.collectActiveTokens(
+			new StaticParserDfaBuilder.TaintedState(actSet, new ATNConfigSet(), false, false, false), 5);
+		assertTrue(active.get(2)); // token 1 -> index 2
+
+		// ArrayPredictionContext mixing EMPTY_LOCAL + returnState AND EMPTY_FULL + returnState in computeReachState
+		PredictionContext pRet = PredictionContext.EMPTY_LOCAL.getChild(follow.stateNumber);
+		ATNConfigSet mixP = new ATNConfigSet();
+		mixP.add(ATNConfig.create(beforeA1, 1, PredictionContext.join(PredictionContext.EMPTY_LOCAL, pRet)));
+		mixP.add(ATNConfig.create(beforeA2, 2, PredictionContext.join(PredictionContext.EMPTY_FULL, pRet)));
+		assertNotNull(StaticParserDfaClosure.computeReachState(
+			synP,
+			new StaticParserDfaBuilder.TaintedState(mixP, new ATNConfigSet(), false, false, false),
+			1, false, 0, 0, new StaticParserDfaBuilder.WorkBudget()));
+	}
+
+	private static void addTransitionQuiet(ATNState state, Transition transition) {
+		java.io.PrintStream prevErr = System.err;
+		System.setErr(new java.io.PrintStream(new java.io.ByteArrayOutputStream()));
+		try {
+			state.addTransition(transition);
+		}
+		finally {
+			System.setErr(prevErr);
+		}
 	}
 }

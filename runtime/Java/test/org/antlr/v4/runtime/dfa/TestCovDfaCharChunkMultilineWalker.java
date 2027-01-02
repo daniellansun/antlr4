@@ -399,5 +399,102 @@ public class TestCovDfaCharChunkMultilineWalker {
 		long rChOv = FlatLexerCharChunkMultilineWalker.finishLineBreakToken(
 			kwTbl, DfaTestHelpers.repeatChar('a', 260), out, sim, keepAllEager, mlChanBig);
 		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(rChOv));
+
+		// Line-free KIND_PLAIN coordinate overflow (tokenStart >>> 27 != 0) hits L327-328 with zero heap allocation!
+		long rLfOv = FlatLexerCharChunkMultilineWalker.finishLineBreakToken(
+			kwTbl, "hello", out, sim, (((long) (1 << 27)) << 32) | (baseLf & 0xFFFFFFFFL), mlPlain0);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(rLfOv));
+
+		// finishLineBreakToken with FLAG_EOF_ERROR == 0 on stateMeta[1] (L344 false branch)
+		int savedMeta1 = kwTbl.stateMeta[1];
+		kwTbl.stateMeta[1] = 0;
+		try {
+			long rNoEofErr = FlatLexerCharChunkMultilineWalker.finishLineBreakToken(kwTbl, "ab\ncd", out, sim, baseLf, mlSkip);
+			assertEquals(FlatLexerTable.STOP_SLOW, DfaTestHelpers.stopOf(rNoEofErr));
+		}
+		finally {
+			kwTbl.stateMeta[1] = savedMeta1;
+		}
+
+		// walkWithLineBreaksChars additional bounds:
+		// (a) EXCLUSION_TAG_BIT set WITHOUT FLAG_LF_SELF_LOOP (L113 false branch)
+		// (b) acceptCol >= (1 << 11) -> WALK_SLOW (L268)
+		// (c) lineSelfLoopStepChars with CR on state lacking FLAG_CR_SELF_LOOP (L470)
+		// (d) pos >= (1 << 20) in exclusion and non-exclusion multiline walk -> WALK_SLOW (L140, L193, L268)
+		DFA extraDfa = DfaTestHelpers.createLexerDfa(20);
+		FlatLexerTable extraTbl = buildMultilineTable(extraDfa, false);
+		char[] scratch = new char[FlatLexerCharChunkScanner.CHUNK_CHARS];
+		// (a) clear FLAG_LF_SELF_LOOP on state 2 (which has EXCLUSION_TAG_BIT)
+		int savedM2 = extraTbl.stateMeta[2];
+		extraTbl.stateMeta[2] = savedM2 & ~FlatLexerTable.FLAG_LF_SELF_LOOP;
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(extraTbl, "a\nx\"", scratch, 0L, 0, 2));
+		extraTbl.stateMeta[2] = savedM2;
+		// (b) acceptCol >= 2048 after newline -> WALK_SLOW
+		String wideCol = "a\n" + DfaTestHelpers.repeatChar('a', 2060) + "!";
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(extraTbl, wideCol, scratch, 0L, 0, 6));
+		// (c) pos >= (1 << 20) in both exclusion (state 2) and non-exclusion (state 6) -> WALK_SLOW
+		char[] meg = new char[(1 << 20) + 16];
+		Arrays.fill(meg, 'a');
+		meg[(1 << 20) - 2] = 'a';
+		meg[(1 << 20) - 1] = '\n';
+		meg[(1 << 20) + 5] = '"';
+		String megStr = new String(meg);
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(extraTbl, megStr, scratch, 0L, (1 << 20) - 2, 2));
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(extraTbl, megStr, scratch, 0L, (1 << 20) - 2, 6));
+
+		// (e) isLineBreakChars with non-CR/LF char -> L447-448 (1 L, 1 B)
+		//     lineSelfLoopStepChars with ch == 'a' -> L470 (1 B)
+		Class<?>[] lbSig = new Class<?>[] { String.class, char[].class, int.class, int.class, int.class, int.class, int.class };
+		assertEquals(Boolean.FALSE, org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic(
+			FlatLexerCharChunkMultilineWalker.class, "isLineBreakChars", lbSig, "ab", scratch, 0, 2, 2, 1, (int) 'a'));
+		Class<?>[] slsSig = new Class<?>[] { String.class, char[].class, int.class, int.class, int.class, int.class, int.class, int.class };
+		assertEquals(0, ((Integer) org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic(
+			FlatLexerCharChunkMultilineWalker.class, "lineSelfLoopStepChars", slsSig,
+			"ab", scratch, 0, 2, 2, 0, (int) 'a', FlatLexerTable.FLAG_CR_SELF_LOOP)).intValue());
+
+		// (f) handledExcl with exact window boundary on state 2 (stop char '*')
+		String exactWinExcl = "/" + DfaTestHelpers.repeatChar('a', 1024) + "\n"
+			+ DfaTestHelpers.repeatChar('a', FlatLexerCharChunkScanner.CHUNK_CHARS - 1026) + "*!";
+		exactWinExcl.getChars(0, FlatLexerCharChunkScanner.CHUNK_CHARS, scratch, 0);
+		long exclRes = FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(
+			extraTbl, exactWinExcl, scratch, FlatLexerCharChunkScanner.CHUNK_CHARS, 0, 2);
+		assertTrue("expected valid exclusion result across exact window boundary", exclRes > 0L);
+
+		// (g) L186 (#519): non-exclusion self-loop state WITHOUT FLAG_LF_SELF_LOOP | FLAG_CR_SELF_LOOP stopping at '\n'!
+		int savedM6 = extraTbl.stateMeta[6];
+		extraTbl.stateMeta[6] = savedM6 & ~(FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP);
+		assertTrue(FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(extraTbl, "aa\n", scratch, 0L, 0, 6) > 0L);
+		extraTbl.stateMeta[6] = savedM6;
+
+		// (h) L268 (#843 acceptPos >= 1<<20 on non-self-loop state 7, and #846 acceptLineDelta >= 1<<14 via terminal '\n' edge!)
+		meg[(1 << 20) - 1] = 'a';
+		meg[(1 << 20)] = 'x';
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(extraTbl, new String(meg), scratch, 0L, (1 << 20) - 2, 7));
+
+		// Build a 16,385-char string: start '\n' (+1), 16,382 '\n' on state 6 (lineDelta = 16,383 < 16,384),
+		// then transition on 'b' -> state 7, then terminal '\n' -> lineDelta = 16,384 -> hits L268 #846!
+		DFA ldDfa = DfaTestHelpers.createLexerDfa(12);
+		DFAState ldS0 = new DfaTestHelpers.DfaStateFactory(760).addLexerState(ldDfa, 0, null, false);
+		short[] ldSt = new short[128]; Arrays.fill(ldSt, FlatLexerTable.EDGE_ERROR);
+		short[] ldRaw = new short[4 * 128]; Arrays.fill(ldRaw, FlatLexerTable.EDGE_ERROR);
+		int[] ldMeta = new int[4];
+		ldMeta[1] = FlatLexerTable.FLAG_EOF_ERROR;
+		ldMeta[2] = FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR;
+		ldMeta[3] = DfaTestHelpers.metaPlain(1, FlatLexerTable.FLAG_EOF_ERROR);
+		ldRaw[(2 << 7) | 'b'] = (short) -(3 + 1); // terminal accept on 'b'
+		ldRaw[(2 << 7) | 'c'] = 3;                // non-terminal transition to state 3
+		ldRaw[(3 << 7) | '\n'] = (short) -(3 + 1); // terminal accept on '\n' bumps lineDelta to 16,384 -> L268!
+		FlatLexerTable ldTbl = DfaTestHelpers.buildFlatTable(ldDfa, ldS0, true, 4, ldSt, ldRaw, ldMeta, new long[8],
+			0L, true, false, 0L, -1, true, 0);
+		StringBuilder ldSb = new StringBuilder(16386);
+		for (int i = 0; i < 16383; i++) ldSb.append('\n'); // 1 start + 16382 loop = 16383 lines (< 16384!)
+		ldSb.append('c').append('\n'); // terminal '\n' makes lineDelta == 16384 -> hits L268 #846!
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(ldTbl, ldSb.toString(), scratch, 0L, 0, 2));
 	}
 }

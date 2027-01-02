@@ -268,5 +268,137 @@ public class TestCovToolCoreErrorSites {
 		for (ErrorSiteEnumerator.ErrorSite es : edgeSites) {
 			assertFalse("degenerate loops must not emit missing_sep", "missing_sep".equals(es.siteKind));
 		}
+
+		// Unreachable rule called only after uninhabited right-recursive rule -> prefix == null, startRule == -1 (ErrorSiteEnumerator L186-187!)
+		Grammar unreachAfterDead = process(
+			"grammar UnreachAfterDead;\n" +
+			"s : dead unreachableTarget | 'a' ;\n" +
+			"dead : 'x' dead ;\n" +
+			"unreachableTarget : 'y' | 'z' ;\n", eq);
+		List<ErrorSiteEnumerator.ErrorSite> unreachSites = ErrorSiteEnumerator.enumerate(unreachAfterDead);
+		assertFalse(unreachSites.isEmpty());
+		for (ErrorSiteEnumerator.ErrorSite es : unreachSites) {
+			assertFalse("unreachableTarget must be skipped when prefix is null",
+				"unreachableTarget".equals(es.ruleName));
+		}
+
+		// Non-greedy multi-alt decision (L212), wildcard '.' match state (L262), and RuleTransition first in loop (L435)
+		Grammar miscSitesG = process(
+			"grammar MiscSites;\n" +
+			"s : ('a' | 'b')*? . | sub (sub 'x')* ;\n" +
+			"sub : 'k' ;\n", eq);
+		List<ErrorSiteEnumerator.ErrorSite> miscSites = ErrorSiteEnumerator.enumerate(miscSitesG);
+		assertFalse(miscSites.isEmpty());
+
+		// Direct ErrorSite.toSymbolicHeader() edge cases (L137, L141-142)
+		ErrorSiteEnumerator.ErrorSite nvaWithLabel = new ErrorSiteEnumerator.ErrorSite(
+			0, "s", "SomeAlt", 1, 1, 0, "no_viable_alt", Token.INVALID_TYPE, "", 1,
+			new int[0], "", Token.EOF, "EOF", false, false);
+		assertEquals("s @ no_viable_alt on *", nvaWithLabel.toSymbolicHeader());
+		ErrorSiteEnumerator.ErrorSite matchEmptyExp = new ErrorSiteEnumerator.ErrorSite(
+			0, "s", "Alt1", 1, 1, 0, "match", 1, "", 2,
+			new int[0], "", Token.EOF, "EOF", false, false);
+		assertEquals("s#Alt1 @ match#2 on *", matchEmptyExp.toSymbolicHeader());
+		ErrorSiteEnumerator.ErrorSite matchNullExp = new ErrorSiteEnumerator.ErrorSite(
+			0, "s", null, 0, 1, 0, "match", 1, null, 1,
+			new int[0], "", Token.EOF, "EOF", false, false);
+		assertEquals("s @ match on *", matchNullExp.toSymbolicHeader());
+
+		// SetTransition with empty label (L264) & ErrorSiteWitnessReplay repeated targets/followStates (L182, L196, L230, L236)
+		Grammar replayDiamondG = process(
+			"grammar ReplayDiamond;\n" +
+			"s : (a | a) (a | a) #Pair | 'z' #Z ;\n" +
+			"a : ('x' | 'y')? {true}? 'm' ;\n", eq);
+		assertFalse(ErrorSiteEnumerator.enumerate(replayDiamondG).isEmpty());
+		assertTrue(ErrorSiteEnumerator.hasReachablePredicate(replayDiamondG.atn, replayDiamondG.getRule("s").index));
+	}
+
+	@Test
+	public void testIter4ErrorSiteAndWitnessReplayBranchClosures() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. ErrorSiteEnumerator L237 (sepTok valid, elemTok < MIN_USER_TOKEN_TYPE via single-token (',')* loop)
+		//    & L435 (detectLoopSeparatorToken where first.getNumberOfTransitions() != 1)
+		Grammar sepWildG = process(
+			"grammar SepWild;\n" +
+			"s : ID (',')* | ID (',' .)* ;\n" +
+			"ID : [a-z]+ ;\n", eq);
+		assertFalse(ErrorSiteEnumerator.enumerate(sepWildG).isEmpty());
+
+		ATN sepAtn = new ATN(ATNType.PARSER, 4);
+		StarLoopbackState lb2 = new StarLoopbackState();
+		StarLoopEntryState entry2 = new StarLoopEntryState();
+		BasicBlockStartState bodyStart2 = new BasicBlockStartState();
+		BasicState firstTwoTrans = new BasicState();
+		BasicState end2 = new BasicState();
+		for (ATNState st : new ATNState[] { lb2, entry2, bodyStart2, firstTwoTrans, end2 }) sepAtn.addState(st);
+		lb2.addTransition(new EpsilonTransition(entry2));
+		entry2.addTransition(new EpsilonTransition(bodyStart2));
+		entry2.addTransition(new EpsilonTransition(end2));
+		bodyStart2.addTransition(new EpsilonTransition(firstTwoTrans));
+		firstTwoTrans.addTransition(new AtomTransition(end2, 1));
+		firstTwoTrans.addTransition(new AtomTransition(end2, 2)); // 2 transitions -> L435 first.getNumberOfTransitions() != 1!
+		java.lang.reflect.Method detSepM = ErrorSiteEnumerator.class.getDeclaredMethod("detectLoopSeparatorToken", ATNState.class);
+		detSepM.setAccessible(true);
+		assertEquals(Integer.valueOf(Token.INVALID_TYPE), detSepM.invoke(null, lb2));
+
+		// 2. ErrorSiteEnumerator L264: SetTransition with empty IntervalSet (lbl.isNil()) and null set (lbl == null)
+		Grammar emptySetG = process("grammar EmptySetSite;\ns : ('a' | 'b') ;\n", eq);
+		ATN isoEmpty = ErrorSiteEnumerator.deserializeIsolated(emptySetG);
+		ATN emptySetAtn = emptySetG.atn;
+		BasicState emptySetSt = new BasicState(); emptySetSt.ruleIndex = 0;
+		BasicState nullSetSt = new BasicState(); nullSetSt.ruleIndex = 0;
+		emptySetAtn.addState(emptySetSt);
+		emptySetAtn.addState(nullSetSt);
+		emptySetSt.addTransition(new org.antlr.v4.runtime.atn.SetTransition(
+			emptySetAtn.ruleToStopState[0], new org.antlr.v4.runtime.misc.IntervalSet()));
+		org.antlr.v4.runtime.atn.SetTransition nullSetTr = new org.antlr.v4.runtime.atn.SetTransition(
+			emptySetAtn.ruleToStopState[0], new org.antlr.v4.runtime.misc.IntervalSet());
+		java.lang.reflect.Field stSetF = org.antlr.v4.runtime.atn.SetTransition.class.getDeclaredField("set");
+		stSetF.setAccessible(true);
+		stSetF.set(nullSetTr, null);
+		nullSetSt.addTransition(nullSetTr);
+		java.lang.reflect.Method collectSiteM = ErrorSiteEnumerator.class.getDeclaredMethod(
+			"collectSiteForState", Grammar.class, ATN.class, org.antlr.v4.runtime.Vocabulary.class,
+			ATN.class, org.antlr.v4.runtime.atn.LL1Analyzer.class, Rule.class, ATNState.class,
+			int[].class, int.class, String.class, int.class, java.util.Map.class, List.class);
+		collectSiteM.setAccessible(true);
+		List<ErrorSiteEnumerator.ErrorSite> collected = new java.util.ArrayList<ErrorSiteEnumerator.ErrorSite>();
+		for (ATNState st : new ATNState[] { emptySetSt, nullSetSt }) {
+			collectSiteM.invoke(null, emptySetG, emptySetAtn, emptySetG.getVocabulary(),
+				isoEmpty,
+				new org.antlr.v4.runtime.atn.LL1Analyzer(emptySetAtn), emptySetG.getRule(0), st,
+				new int[0], 0, null, 0, new java.util.HashMap<String, Integer>(), collected);
+		}
+		assertTrue(collected.isEmpty());
+
+		// 3. ErrorSiteWitnessReplay L182, L196, L230, L236:
+		//    - RuleStopState, wrong ruleIndex, null next target inside mapStateAltLabels
+		//    - null transition target & null RuleTransition followState inside hasReachablePredicate
+		ATN repAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
+		RuleStopState s0 = new RuleStopState(); s0.ruleIndex = 0; r0.stopState = s0;
+		BasicBlockStartState bss = new BasicBlockStartState(); bss.ruleIndex = 0;
+		org.antlr.v4.runtime.atn.BlockEndState bes = new org.antlr.v4.runtime.atn.BlockEndState(); bes.ruleIndex = 0;
+		bss.endState = bes; bes.startState = bss;
+		BasicState alt1 = new BasicState(); alt1.ruleIndex = 0;
+		BasicState wrongRuleSt = new BasicState(); wrongRuleSt.ruleIndex = 1;
+		for (ATNState st : new ATNState[] { r0, s0, bss, bes, alt1, wrongRuleSt }) repAtn.addState(st);
+		r0.addTransition(new EpsilonTransition(bss));
+		bss.addTransition(new EpsilonTransition(alt1));
+		bss.addTransition(new EpsilonTransition(s0));           // altStart == RuleStopState -> L182!
+		bss.addTransition(new EpsilonTransition(wrongRuleSt));  // altStart.ruleIndex != ruleIndex -> L182!
+		EpsilonTransition nullNextTr = new EpsilonTransition(bes);
+		nullNextTr.target = null;
+		alt1.addTransition(nullNextTr);        // next == null -> L196 & L230!
+		alt1.addTransition(new EpsilonTransition(wrongRuleSt)); // next.ruleIndex != ruleIndex -> L196!
+		alt1.addTransition(new org.antlr.v4.runtime.atn.RuleTransition(r0, 0, 0, null)); // follow == null -> L236!
+		alt1.addTransition(new EpsilonTransition(bes));
+		bes.addTransition(new EpsilonTransition(s0));
+		repAtn.ruleToStartState = new RuleStartState[] { r0 };
+		repAtn.ruleToStopState = new RuleStopState[] { s0 };
+		assertNotNull(ErrorSiteEnumerator.mapStateAltLabels(emptySetG, repAtn));
+		assertNotNull(ErrorSiteEnumerator.mapStateAltNumbers(emptySetG, repAtn));
+		assertFalse(ErrorSiteEnumerator.hasReachablePredicate(repAtn, 0));
 	}
 }

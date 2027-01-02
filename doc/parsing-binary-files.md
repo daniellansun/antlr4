@@ -70,7 +70,7 @@ On `4.13.2.25-SNAPSHOT`, `CharStreams.fromByteBuffer(ByteBuffer, StandardCharset
 CharStream bytesAsChar = CharStreams.fromByteBuffer(directOrSlicedBuf, StandardCharsets.ISO_8859_1);
 ```
 
-All three options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop and—on `4.13.2.25-SNAPSHOT` once the lexer DFA stabilizes—promote automatically to the byte-level `FlatLexerByteScanner` / `FlatLexerByteLineFreeScanner` (with fused `CodePointByteFrontierScanner` frontier batching, eager/line-free `scanSelfLoopEagerBytes` / `scanSelfLoopLineFreeBytes`, vectorized-scalar `DESC_CTRL_RANGE` exclusion scanning, `O(n)` ASCII CRLF multiline scanning in `FlatLexerLineBreakWalker`, and lazy non-ASCII fast paths).
+All three options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop and—on `4.13.2.25-SNAPSHOT` once the lexer DFA stabilizes—promote automatically to the byte-level `FlatLexerByteScanner` / `FlatLexerByteLineFreeScanner` (with fused `CodePointByteFrontierScanner` frontier batching, eager/line-free `scanSelfLoopEagerBytes` / `scanSelfLoopLineFreeBytes`, unrolled-scalar `DESC_CTRL_RANGE` exclusion scanning, `O(n)` ASCII CRLF multiline scanning in `FlatLexerLineBreakWalker`, and lazy non-ASCII fast paths).
 
 ### Extracting Unsigned Octets in a Listener
 

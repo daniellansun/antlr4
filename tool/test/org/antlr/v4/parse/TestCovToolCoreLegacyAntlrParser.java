@@ -399,4 +399,111 @@ public class TestCovToolCoreLegacyAntlrParser {
 		pLexRec.grammarSpec();
 		assertEquals(0, pLexRec.errors.size());
 	}
+
+	@Test
+	public void testLookaheadMatricesInlinePrequelsAndLexerCatchResync() throws Exception {
+		// 1. delegateGrammar RULE_REF+COMMA/SEMI (L1208), tokensSpec RULE_REF/TOKEN_REF forms (L1368/1371/1397/1455),
+		//    channelsSpec COMMA+RULE_REF (L1837), modeSpec FRAGMENT (L2247), ruleAction @inline+@init/options (L3654),
+		//    elementOption TOKEN_REF+,/./> (L9630)
+		String g1 =
+			"lexer grammar LexMat;\n" +
+			"import a, b;\n" +
+			"tokens { a }\n" +
+			"tokens { a, b }\n" +
+			"tokens { a; }\n" +
+			"tokens { a='a'; }\n" +
+			"tokens { A; }\n" +
+			"tokens { A='b'; }\n" +
+			"channels { CH1, ch2 }\n" +
+			"Z : 'z' ;\n" +
+			"mode M1;\n" +
+			"fragment F1 : 'f' ;\n" +
+			"A : 'a' ;\n";
+		QuietAntlrParser p1 = parserFor(g1);
+		assertNotNull(p1.grammarSpec().getTree());
+		assertTrue("Expected zero syntax errors: " + p1.errors, p1.errors.isEmpty());
+
+		// @inline followed by AT (@init) and OPTIONS (L3654) + elementOption TOKEN_REF followed by ',', '.', '>' (L9630)
+		String g2 =
+			"grammar InlineMat;\n" +
+			"pAt<X> @inline @init { } : X ;\n" +
+			"pOpt<X> @inline options { } : X ;\n" +
+			"s : ID<A, B.C, D> | pAt<ID> | pOpt<'a'> ;\n" +
+			"ID : [a-z]+ ;\n";
+		QuietAntlrParser p2 = parserFor(g2);
+		assertNotNull(p2.grammarSpec().getTree());
+		assertTrue("Expected zero syntax errors: " + p2.errors, p2.errors.isEmpty());
+
+		// 2. lexerElements all starters & empty alt followers (L4589/4592),
+		//    lexerElement RULE_REF with all 16 valid followers (L4767), TOKEN_REF+= (L4788),
+		//    lexerBlock +/?/* and followers (L5057/5060), lexerCommand TOKEN_REF & MODE with , | ) ; (L5697/5721)
+		String lexMatrix =
+			"lexer grammar LexElMat;\n" +
+			"L_EMPTY : | -> skip | () | ;\n" +
+			"L_START : {a} | . | [a] | ('a') | ~'a' | f | {p}? | 'a' | B ;\n" +
+			"L_RREF  : f {a} f . f [a] f (f) f ~'a' f+ f? f* f 'x' f B f f f {p}? -> skip\n" +
+			"        | f | (f) | f ;\n" +
+			"L_LAB   : X+='a' Y='b' ;\n" +
+			"L_BLK   : ('a')+ ('a')? ('a')* ('a') {a} ('a') . ('a') [a] ('a') ('a') ('a') ~'a'\n" +
+			"          ('a') 'x' ('a') B ('a') {p}? ('a') -> skip | (('a')) | ('a') ;\n" +
+			"L_CMD   : ('a' -> SKIP, mode | 'b' -> SKIP) | ('c' -> mode | 'd' -> mode)\n" +
+			"        | 'e' -> SKIP | 'f' -> mode | 'g' -> SKIP, mode | 'h' -> mode, skip ;\n" +
+			"B : 'b' ;\n";
+		QuietAntlrParser pLexMat = parserFor(lexMatrix);
+		assertNotNull(pLexMat.grammarSpec().getTree());
+		assertTrue("Expected zero syntax errors: " + pLexMat.errors, pLexMat.errors.isEmpty());
+
+		// 3. lexerElement catch CATCH & FINALLY resync (L5166/L5174/L5175):
+		//    LA(1)=TOKEN_REF, LA(2)=CATCH/FINALLY throws NVAE inside lexerElement() with input.range() at CATCH/FINALLY
+		for (String missingSemiLex : new String[] {
+			"lexer grammar Lc1; A : B catch [int e] {} B : 'b' ;",
+			"lexer grammar Lc2; A : B finally {} B : 'b' ;"
+		}) {
+			QuietAntlrParser pCatch = parserFor(missingSemiLex);
+			assertNotNull(pCatch.grammarSpec().getTree());
+			assertFalse("Expected missing-semicolon error for " + missingSemiLex, pCatch.errors.isEmpty());
+		}
+
+		// 4. Parser element RULE_REF / TOKEN_REF follow matrices (L6371/6392/6395), atom STRING_LITERAL (L7745),
+		//    setElement STRING_LITERAL followers (L8328), and element() catch scan-back to TOKEN_REF (L6702)
+		String pMatrix =
+			"grammar ElMat;\n" +
+			"r : T+=ID\n" +
+			"  | r {a} r[1] r . r (r) r<k=v> r ~ID r+ r? r* r 'a' r ID r {p}? r # lbl1\n" +
+			"  | ID {a} ID . ID (ID) ID<k=v> ID ~ID ID+ ID? ID* ID 'a' ID ID ID {p}? ID # lbl2\n" +
+			"  | 'a' {a} 'a' . 'a' ('a') 'a'<k=v> 'a' ~ID 'a'+ 'a'? 'a'* 'a' 'b' 'a' ID 'a' {p}? 'a' # lbl3\n" +
+			"  | f<'a', 'b'> | ~('a'<k=v> | 'b')\n" +
+			"  ;\n" +
+			"f<A, B> : A B ;\n" +
+			"ID : [a-z]+ ;\n";
+		QuietAntlrParser pEl = parserFor(pMatrix);
+		assertNotNull(pEl.grammarSpec().getTree());
+		assertTrue("Expected zero syntax errors: " + pEl.errors, pEl.errors.isEmpty());
+
+		// Direct EOF follower for element() (RULE_REF, TOKEN_REF) and atom() (STRING_LITERAL) + setElement() followers
+		for (String single : new String[] { "r", "ID" }) {
+			QuietAntlrParser pe = parserFor(single);
+			assertNotNull(pe.element().getTree());
+			assertEquals(0, pe.errors.size());
+		}
+		QuietAntlrParser pa = parserFor("'a'");
+		assertNotNull(pa.atom().getTree());
+		assertEquals(0, pa.errors.size());
+		for (String setFrag : new String[] { "'a',", "'a'>", "'a'<k=v>" }) {
+			QuietAntlrParser ps = parserFor(setFrag);
+			assertNotNull(ps.setElement().getTree());
+			assertEquals(0, ps.errors.size());
+		}
+
+		// element() catch L6702: scan back across intervening tokens until TOKEN_REF rule header
+		QuietAntlrParser pScanTok = parserFor("grammar ScanTok;\na : 'a'\nB returns [int y] : 'b' ;\n");
+		assertNotNull(pScanTok.grammarSpec().getTree());
+		assertFalse(pScanTok.errors.isEmpty());
+
+		// Direct isTemplateArgsAhead / scanTemplateArgs non-LT guard (L181, L185)
+		QuietAntlrParser pNonLt = parserFor("ID");
+		assertEquals(Boolean.FALSE, ScriptedTreeTestSupport.invoke(pNonLt, "isTemplateArgsAhead", new Class<?>[0]));
+		assertEquals(Integer.valueOf(-1), ScriptedTreeTestSupport.invoke(
+			pNonLt, "scanTemplateArgs", new Class<?>[] { int.class, int.class }, 1, 0));
+	}
 }

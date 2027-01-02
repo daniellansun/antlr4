@@ -545,4 +545,134 @@ public class TestCovDfaFinalBranchPushIter5 {
 		assertNotNull(builtFlat);
 		assertTrue(builtFlat.startTransTable()['f'] > FlatLexerTable.START_SELF_LOOP_BASE);
 	}
+
+	@Test
+	public void flatLexerTableBuilderAndV2DecoderEdgeBranches() throws Exception {
+		DFA bDfa = buildSimpleLexerAtn(10).modeToDFA[0];
+		DFAState bs0 = new DFAState(bDfa, new ATNConfigSet().clone(true));
+		bs0.staticLexerStartFlags |= DFAState.FLAG_STATIC_LEXER_START;
+		DFAState stSealed = new DFAState(bDfa, new ATNConfigSet().clone(true));
+		stSealed.setAcceptState(new AcceptStateInfo(1));
+		for (int c = 0; c < 128; c++) {
+			stSealed.setTarget(c, c == 'f' ? stSealed : org.antlr.v4.runtime.atn.ATNSimulator.ERROR);
+		}
+		stSealed.asciiSelfSnapshot = new DFAState.AsciiSelfLoopSnapshot(0L, 1L << ('f' - 64), true, false, false, 0L, 1L << ('f' - 64));
+
+		// 5. FlatLexerTableBuilder additional branches: build() returning null (L80), atnRules > DIRECT_BYTE_MAX_ATN_RULES (L183),
+		//    actions == null (L608), mintermCache with 0 materialized edges / > MAX_FLAT_NON_ASCII_MINTERMS (L100-102),
+		//    buildRawHiTransitions returning null (L351) & bfsId == 0 (L343)
+		DFAState acceptStart = new DFAState(bDfa, new ATNConfigSet().clone(true));
+		acceptStart.setAcceptState(new AcceptStateInfo(1));
+		assertNull(FlatLexerTableBuilder.build(bDfa, acceptStart, 0, 10)); // L80 null
+		// State with LexerActionExecutor whose lexerActions == null (L608)
+		org.antlr.v4.runtime.atn.LexerActionExecutor nullActsExec =
+			new org.antlr.v4.runtime.atn.LexerActionExecutor(new LexerAction[0]);
+		org.antlr.v4.runtime.atn.ReflectTestSupport.setField(nullActsExec, "lexerActions", null);
+		DFAState stNullActs = new DFAState(bDfa, new ATNConfigSet().clone(true));
+		stNullActs.setAcceptState(new AcceptStateInfo(1, nullActsExec));
+		bs0.setTarget('z', stNullActs);
+		// Exceed DIRECT_BYTE_MAX_ATN_RULES (128) -> compressed transitions (L183)
+		ATN bigRulesAtn = buildSimpleLexerAtn(10);
+		bigRulesAtn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[200];
+		DFA bigRulesDfa = bigRulesAtn.modeToDFA[0];
+		DFAState brS0 = new DFAState(bigRulesDfa, new ATNConfigSet().clone(true));
+		brS0.staticLexerStartFlags |= DFAState.FLAG_STATIC_LEXER_START;
+		brS0.setTarget('a', stSealed);
+		FlatLexerTable compTbl = FlatLexerTableBuilder.build(bigRulesDfa, brS0, 0, 10);
+		assertNotNull(compTbl);
+		assertNull(compTbl.directTrans);
+
+		// 6. StaticLexerDfaV2Decoder edge branches: reserveExpanded(bytes < 0) (L106),
+		//    isValidTransEdge tId < 1 / > numStates (L460), readRleBytes/readRleShorts hdr < 0 / count > len-i (L469,473,506,510),
+		//    decodeAndPublishAllV2 numModes < 0 / pos > raw.length (L59)
+		StaticLexerDfaDecoder dec = new StaticLexerDfaDecoder(new byte[] { (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0x0F });
+		Object v2 = org.antlr.v4.runtime.atn.ReflectTestSupport.newInstance(
+			StaticLexerDfaV2Decoder.class, new Class<?>[] { StaticLexerDfaDecoder.class }, dec);
+		assertEquals(Boolean.FALSE, org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(
+			v2, "reserveExpanded", new Class<?>[] { long.class }, -1L)); // L106 bytes < 0L
+		assertEquals(Boolean.FALSE, org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic(
+			StaticLexerDfaV2Decoder.class, "isValidTransEdge", new Class<?>[] { int.class, int.class, int.class }, -10, 4, 4)); // tId == 9 > 4 (L460)
+		// hdr < 0 (readUInt returns -1 on 0xFFFFFFFF varint) in readRleBytes (L469) & readRleShorts (L506)
+		assertNull(org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(
+			v2, "readRleBytes", new Class<?>[] { int.class, int.class }, 4, 4));
+		dec.pos = 0;
+		assertNull(org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(
+			v2, "readRleShorts", new Class<?>[] { int.class }, 4));
+		// count > len - i (hdr = 100 -> count = 51 > 4) in readRleBytes (L473) & readRleShorts (L510)
+		StaticLexerDfaDecoder decBigCount = new StaticLexerDfaDecoder(new byte[] { 100, 0 });
+		Object v2Big = org.antlr.v4.runtime.atn.ReflectTestSupport.newInstance(
+			StaticLexerDfaV2Decoder.class, new Class<?>[] { StaticLexerDfaDecoder.class }, decBigCount);
+		assertNull(org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(
+			v2Big, "readRleBytes", new Class<?>[] { int.class, int.class }, 4, 4));
+		decBigCount.pos = 0;
+		assertNull(org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(
+			v2Big, "readRleShorts", new Class<?>[] { int.class }, 4));
+		// decodeAndPublishAllV2 with truncated header (base.pos > raw.length -> L59)
+		assertNull(StaticLexerDfaV2Decoder.decodeAndPublishAllV2(bDfa, bDfa.atnStartState.atn, 0,
+			new byte[] { 'A', '4', 2, (byte) 0x80 }));
+
+		// 7. FlatLexerTableBuilder L100-102 (unmaterialized mintermCache, mintermCount==0, > MAX_FLAT_NON_ASCII_MINTERMS),
+		//    L183 (atnStates > DIRECT_BYTE_MAX_ATN_STATES), L215/343/351 (buildRawHiTransitions returning null),
+		//    L495 (EXCLUSION_TAG_BIT != 0 & raw['\r'] != EDGE_ERROR on sealed plain state)
+		ATN bigStatesAtn = buildSimpleLexerAtn(10);
+		for (int i = 0; i < 600; i++) {
+			bigStatesAtn.addState(new org.antlr.v4.runtime.atn.BasicState());
+		}
+		DFA bigStatesDfa = bigStatesAtn.modeToDFA[0];
+		DFAState bs0Big = new DFAState(bigStatesDfa, new ATNConfigSet().clone(true));
+		bs0Big.staticLexerStartFlags |= DFAState.FLAG_STATIC_LEXER_START;
+		bs0Big.setTarget('a', stSealed);
+		FlatLexerTable compStatesTbl = FlatLexerTableBuilder.build(bigStatesDfa, bs0Big, 0, 10);
+		assertNotNull(compStatesTbl);
+		assertNull(compStatesTbl.directTrans); // L183 atnStates > DIRECT_BYTE_MAX_ATN_STATES!
+
+		// mintermCache published with 0 materialized edges (L100), mintermCount == 0 (L101), > MAX (L102),
+		// and materialized edge targeting a predicated state -> buildRawHiTransitions returns null (L215, L343, L351)!
+		ATN mtAtn = buildSimpleLexerAtn(10);
+		DFA mtDfa = mtAtn.modeToDFA[0];
+		DFAState mtS0 = new DFAState(mtDfa, new ATNConfigSet().clone(true));
+		mtS0.stateNumber = 0;
+		mtS0.staticLexerStartFlags |= DFAState.FLAG_STATIC_LEXER_START;
+		mtDfa.s0.set(mtS0);
+		mtDfa.states.put(mtS0, mtS0);
+		Class<?> mmCls = Class.forName("org.antlr.v4.runtime.atn.LexerModeMinterms");
+		Class<?> mmbCls = Class.forName("org.antlr.v4.runtime.atn.LexerModeMintermsBuilder");
+		Object mm = org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic(
+			mmbCls, "build", new Class<?>[] { ATN.class, int.class }, mtAtn, 0);
+		assertNotNull(mm);
+		Object reg = org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(mtAtn, "getOptRegistry", new Class<?>[0]);
+		org.antlr.v4.runtime.atn.LexerMintermEdgeCache mtCache =
+			(org.antlr.v4.runtime.atn.LexerMintermEdgeCache) org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(
+				reg, "publishMintermEdgeCache",
+				new Class<?>[] { int.class, DFA.class, DFAState.class, int.class, mmCls },
+				0, mtDfa, mtS0, mtDfa.getClearEpoch(), mm);
+		assertNotNull(mtCache);
+		assertNotNull(FlatLexerTableBuilder.build(mtDfa, mtS0, mtDfa.getClearEpoch(), 1)); // L100 !hasMaterializedNonAsciiEdges
+		// Materialize a non-ASCII edge pointing to a predicated state so bfsId==0 / skipped -> rawHi == null (L215/351)!
+		DFAState predTarget = new DFAState(mtDfa, new ATNConfigSet().clone(true));
+		predTarget.predicates = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(org.antlr.v4.runtime.atn.SemanticContext.NONE, 1)
+		};
+		org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(mtCache, "put",
+			new Class<?>[] { DFAState.class, int.class, DFAState.class }, mtS0, 0x00C5, predTarget);
+		assertNotNull(FlatLexerTableBuilder.build(mtDfa, mtS0, mtDfa.getClearEpoch(), 1)); // L215/351 rawHi == null
+		// Set mintermCount == 0 (L101) and mintermCount == 500 > MAX (L102)
+		int origMc = mtCache.getMintermCount();
+		org.antlr.v4.runtime.atn.ReflectTestSupport.setField(mtCache, "mintermCount", Integer.valueOf(0));
+		assertNotNull(FlatLexerTableBuilder.build(mtDfa, mtS0, mtDfa.getClearEpoch(), 1));
+		org.antlr.v4.runtime.atn.ReflectTestSupport.setField(mtCache, "mintermCount", Integer.valueOf(10000));
+		assertNotNull(FlatLexerTableBuilder.build(mtDfa, mtS0, mtDfa.getClearEpoch(), 1));
+		org.antlr.v4.runtime.atn.ReflectTestSupport.setField(mtCache, "mintermCount", Integer.valueOf(origMc));
+
+		// StaticLexerDfaV2Decoder L449 (isValidEf2Descriptor with expectedBase == 0L and != actualBase)
+		Class<?>[] vedSig = new Class<?>[] { long.class, int.class, long.class, long.class };
+		long descStop1 = 1L | (((long) 'x') << 8) | FlatLexerExclusionScanner.DESC_STOPS_ON_CRLF;
+		assertEquals(Boolean.FALSE, org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic(
+			StaticLexerDfaV2Decoder.class, "isValidEf2Descriptor", vedSig,
+			descStop1, FlatLexerTable.FLAG_HAS_SELF_LOOP, 0L, 0L)); // expectedBase == 0L
+		long allButCrLf = ~((1L << '\r') | (1L << '\n'));
+		assertEquals(Boolean.FALSE, org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic(
+			StaticLexerDfaV2Decoder.class, "isValidEf2Descriptor", vedSig,
+			descStop1, FlatLexerTable.FLAG_HAS_SELF_LOOP, allButCrLf, ~0L)); // expectedBase != actualBase
+	}
 }

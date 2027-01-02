@@ -416,4 +416,299 @@ public class TestCovAtnRegistryEvictorAotAndInternerIter4 {
 		}
 		assertTrue(interner.size() >= 1000);
 	}
+
+	@Test
+	public void testAtnAotRegistrySupportAndOptRegistryEdgeBranches() {
+		// 1. AtnAotRegistrySupport L66 & L74: mode < 0 when arr != null
+		ATN lAtn = newLexerAtn(3);
+		AtnOptRegistry lReg = AtnOptRegistry.getOrCreate(lAtn);
+		Object tokTbl = new Object();
+		Object sc0 = new Object();
+		assertSame(tokTbl, AtnAotRegistrySupport.publishAotLexerTableAndSidecar(lReg, 0, tokTbl, sc0));
+		assertNull(AtnAotRegistrySupport.getAotLexerTable(lReg.aotState, -1));
+		assertSame(tokTbl, AtnAotRegistrySupport.getAotLexerTable(lReg.aotState, 0));
+		assertNull(AtnAotRegistrySupport.getAotNonAsciiSidecar(lReg.aotState, -1));
+		assertSame(sc0, AtnAotRegistrySupport.getAotNonAsciiSidecar(lReg.aotState, 0));
+
+		// L255: mode >= cur.length when cur != null
+		ATN oneModeAtn = newLexerAtn(1);
+		AtnOptRegistry oneReg = AtnOptRegistry.getOrCreate(oneModeAtn);
+		Object tbl0 = new Object();
+		Object tbl2 = new Object();
+		assertSame(tbl0, AtnAotRegistrySupport.publishAotLexerTableAndSidecar(oneReg, 0, tbl0, null));
+		assertSame(tbl2, AtnAotRegistrySupport.publishAotLexerTableAndSidecar(oneReg, 2, tbl2, null));
+		assertSame(tbl2, AtnAotRegistrySupport.getAotLexerTable(oneReg.aotState, 2));
+
+		// L236: reg.atn.modeToDFA == null in publishAotNonAsciiSidecarLocked
+		ATN nullDfaAtn = newLexerAtn(1);
+		nullDfaAtn.modeToDFA = null;
+		AtnOptRegistry nullDfaReg = AtnOptRegistry.getOrCreate(nullDfaAtn);
+		assertTrue(AtnAotRegistrySupport.publishAotNonAsciiSidecar(nullDfaReg, 0, sc0));
+
+		// L338: clearModeDfas with prevAotLexers[0] == null (t == null) and dfas[1] == null
+		ATN clearAtn = newLexerAtn(3);
+		AtnOptRegistry clearReg = AtnOptRegistry.getOrCreate(clearAtn);
+		clearAtn.modeToDFA[1] = null;
+		assertSame(tokTbl, AtnAotRegistrySupport.publishAotLexerTableAndSidecar(clearReg, 1, tokTbl, null));
+		assertSame(tokTbl, AtnAotRegistrySupport.publishAotLexerTableAndSidecar(clearReg, 2, tokTbl, null));
+		AtnAotRegistrySupport.resetKeywordModeDfas(clearReg);
+		assertTrue(clearReg.dropped);
+
+		// L158: getOrDecodeAotPrecedenceEntry when ensureAotParserDecoded returns early (stale reg -> arr == null)
+		ATN pAtn = newParserAtn(2);
+		AtnOptRegistry pReg = AtnOptRegistry.getOrCreate(pAtn);
+		AtnAotRegistrySupport.registerAotParserSource(pReg, "dummy");
+		pAtn.bumpStructuralEpoch();
+		assertNull(AtnAotRegistrySupport.getOrDecodeAotPrecedenceEntry(pReg, pReg.aotState, 0));
+
+		// L180: !reg.isCurrent() inside ensureAotParserDecoded AFTER decode() runs
+		final ATN pAtn2 = newParserAtn(2);
+		AtnOptRegistry pReg2 = AtnOptRegistry.getOrCreate(pAtn2);
+		StaticParserDfaSupport.BlobSource epochBumper = new StaticParserDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 1; }
+			@Override public String getSegment(int index) {
+				pAtn2.bumpStructuralEpoch();
+				return "AAAA";
+			}
+		};
+		AtnAotRegistrySupport.registerAotParserSource(pReg2, epochBumper);
+		AtnAotRegistrySupport.ensureAotParserDecoded(pReg2);
+		assertNull(((AtnAotRegistrySupport.AotState) pReg2.aotState).aotParserTables);
+
+		// L217: seedFlatTablesFromAot with next[i] == null && aot[i] == null
+		FlatParserDfaTable ft0 = new FlatParserDfaTable(
+			new byte[] { 0, 1, 1 }, new short[] { 1, 1, 1 }, new short[4], 1, 1, 2, false, false);
+		FlatParserDfaTable[] seeded = AtnAotRegistrySupport.seedFlatTablesFromAot(
+			new FlatParserDfaTable[] { ft0, null }, new FlatParserDfaTable[] { ft0, null });
+		assertSame(ft0, seeded[0]);
+		assertNull(seeded[1]);
+
+		// 2. AtnOptRegistry L545, L599, L643, L667, L677
+		ATN regAtn = newParserAtn(2);
+		AtnOptRegistry reg = AtnOptRegistry.getOrCreate(regAtn);
+		MultiHopContextGuard.FlatGuardSet g1 = new MultiHopContextGuard.FlatGuardSet(
+			ft0, new MultiHopContextGuard[0], new int[0]);
+		// L545: curG != null && 0 < curG.length && curG[0] == null
+		reg.publishFlatTableWithGuards(0, ft0, null);
+		reg.publishFlatTableWithGuards(1, ft0, g1);
+		reg.compareAndClearFlatTable(0, ft0);
+		assertNull(reg.getFlatParserDfa(0));
+		assertSame(g1, reg.getFlatParserGuardSet(1));
+
+		// L599: clearNonAsciiSidecar with seed == null && mode >= cur.length
+		assertTrue(reg.publishNonAsciiSidecar(0, sc0));
+		reg.clearNonAsciiSidecar(5);
+		assertSame(sc0, reg.getNonAsciiSidecar(0));
+
+		// L643 & L667: clearFlatParserDfa / clearAndReseedFlatTableLocked when flatTables==null, flatParserGuards==null, aotState!=null
+		ATN aotOnlyAtn = newParserAtn(2);
+		AtnOptRegistry aotOnlyReg = AtnOptRegistry.getOrCreate(aotOnlyAtn);
+		AtnAotRegistrySupport.registerAotLexerSource(aotOnlyReg, new Object());
+		assertNull(aotOnlyReg.flatTables);
+		assertNull(aotOnlyReg.flatParserGuards);
+		assertNotNull(aotOnlyReg.aotState);
+		aotOnlyReg.clearFlatParserDfa(0);
+		assertNull(aotOnlyReg.getFlatParserDfa(0));
+		// Also publish a non-null table while aotState != null so clearAndReseedFlatTableLocked enters with stObj != null (L667!)
+		aotOnlyReg.publishFlatTable(0, ft0);
+		aotOnlyReg.clearFlatParserDfa(0);
+		assertNull(aotOnlyReg.getFlatParserDfa(0));
+
+		// L677: setDfaEvictor when dropped == true
+		AtnOptRegistry.drop(aotOnlyAtn);
+		aotOnlyReg.setDfaEvictor(new DfaEvictor(10, 0L, DfaEvictionPolicy.DEFAULT, 2, 0));
+		assertNull(aotOnlyReg.dfaEvictor);
+	}
+
+	@Test
+	public void testLexerPredEdgeTableAndLexerSimulatorRemainingBranches() {
+		// Build a predicated lexer ATN with 9 chained predicates for > MAX_PRED_DEPTH (8) recordAbort tests
+		ATN predAtn = new ATN(ATNType.LEXER, 5);
+		RuleStartState rs = new RuleStartState(); rs.ruleIndex = 0;
+		RuleStopState stop = new RuleStopState(); stop.ruleIndex = 0;
+		rs.stopState = stop;
+		predAtn.addState(rs); predAtn.addState(stop);
+		predAtn.ruleToStartState = new RuleStartState[] { rs };
+		predAtn.ruleToStopState = new RuleStopState[] { stop };
+		predAtn.ruleToTokenType = new int[] { 1 };
+		ATNState cur = rs;
+		for (int i = 0; i < 9; i++) {
+			BasicState next = new BasicState(); next.ruleIndex = 0; predAtn.addState(next);
+			cur.addTransition(new PredicateTransition(next, 0, i, false));
+			cur = next;
+		}
+		atom(cur, stop, 'a');
+		TokensStartState m0 = new TokensStartState(); m0.atn = predAtn;
+		predAtn.addState(m0);
+		predAtn.modeToStartState.add(m0);
+		predAtn.defineDecisionState(m0);
+		eps(m0, rs);
+		predAtn.modeToDFA = new DFA[] { new DFA(m0, 0) };
+
+		SimpleLexer lex = new SimpleLexer(CharStreams.fromString("aa"), predAtn);
+		LexerATNSimulator sim = lex.getInterpreter();
+		DFA dfa = predAtn.modeToDFA[0];
+		int epoch = dfa.getClearEpoch();
+
+		// 1. LexerPredEdgeTable L341 (table != null && predStartRoot == null) & L403 (pt.recordAbort == true: 9 preds > 8!)
+		LexerPredEdgeTable startTable = predAtn.getOrCreateLexerPredEdgeTable(0, null, epoch);
+		assertNull(startTable.predStartRoot);
+		DFAState startRes = LexerPredEdgeTable.resolveFastStartState(sim, CharStreams.fromString("a"), 0);
+		assertNotNull(startRes);
+		assertNull("9-pred start closure sets recordAbort and skips putStart", startTable.predStartRoot);
+
+		// 2. LexerPredEdgeTable L363 (replayed >= MAX_PRED_DEPTH = 8 in resolveFastStartState)
+		LexerPredEdgeTable.PredNode deepStart = new LexerPredEdgeTable.PredNode(0, 0);
+		LexerPredEdgeTable.PredNode node = deepStart;
+		for (int i = 1; i <= 9; i++) {
+			LexerPredEdgeTable.PredNode child = new LexerPredEdgeTable.PredNode(0, i);
+			node.onTrue = child;
+			node = child;
+		}
+		startTable.predStartRoot = deepStart;
+		assertNotNull(LexerPredEdgeTable.resolveFastStartState(sim, CharStreams.fromString("a"), 0));
+
+		// 3. LexerPredEdgeTable L403 (pt.step == 0 with suppressEdge == true in resolveFastStartState)
+		//    and L273 (pt.step == 0 with suppressEdge == true in resolveFast)
+		dfa.clear();
+		LexerATNSimulator zeroStepSim = new LexerATNSimulator(lex, predAtn) {
+			@Override
+			protected ATNConfigSet computeStartState(CharStream input, ATNState p) {
+				ATNConfigSet cs = new OrderedATNConfigSet();
+				cs.add(ATNConfig.create(p, 1, PredictionContext.EMPTY_FULL));
+				cs.markExplicitSemanticContext();
+				return cs;
+			}
+			@Override
+			protected void getReachableConfigSet(CharStream input, ATNConfigSet closure, ATNConfigSet reach, int t) {
+				reach.add(ATNConfig.create(predAtn.ruleToStopState[0], 1, PredictionContext.EMPTY_FULL));
+				reach.markExplicitSemanticContext();
+			}
+		};
+		DFAState zs0 = LexerPredEdgeTable.resolveFastStartState(zeroStepSim, CharStreams.fromString("a"), 0);
+		assertNotNull(zs0);
+		dfa.s0.set(zs0);
+		assertNotNull(LexerPredEdgeTable.resolveFast(zeroStepSim, CharStreams.fromString("a"), zs0, zs0, 'a'));
+
+		// 4. LexerPredEdgeTable L162 (s.stateNumber == Integer.MAX_VALUE) & L210 (replayed >= MAX_PRED_DEPTH = 8 in resolveFast)
+		DFAState maxNumState = new DFAState(dfa, new OrderedATNConfigSet().clone(true));
+		maxNumState.stateNumber = Integer.MAX_VALUE;
+		assertSame(ATNSimulator.ERROR, LexerPredEdgeTable.resolveFast(sim, CharStreams.fromString("a"), zs0, maxNumState, 'a'));
+
+		int epoch2 = dfa.getClearEpoch();
+		LexerPredEdgeTable edgeTable = predAtn.getOrCreateLexerPredEdgeTable(0, zs0, epoch2);
+		LexerPredEdgeTable.PredNode deepEdge = new LexerPredEdgeTable.PredNode(0, 0);
+		node = deepEdge;
+		for (int i = 1; i <= 9; i++) {
+			LexerPredEdgeTable.PredNode child = new LexerPredEdgeTable.PredNode(0, i);
+			node.onTrue = child;
+			node = child;
+		}
+		edgeTable.put(zs0.stateNumber, 'a', new int[] { 0 }, new int[] { 0 }, new boolean[] { false }, 1, ATNSimulator.ERROR);
+		// Install 10-node chain directly in byState row so resolveFast loop exceeds MAX_PRED_DEPTH (8) -> L210!
+		@SuppressWarnings("unchecked")
+		java.util.concurrent.atomic.AtomicReferenceArray<LexerPredEdgeTable.PredNode>[] rows =
+			(java.util.concurrent.atomic.AtomicReferenceArray<LexerPredEdgeTable.PredNode>[]) ReflectTestSupport.getField(edgeTable, "byState");
+		rows[zs0.stateNumber].set('a', deepEdge);
+		assertNotNull(LexerPredEdgeTable.resolveFast(sim, CharStreams.fromString("a"), zs0, zs0, 'a'));
+
+		// 5. LexerATNSimulator L439 (mintermCache == null on non-ASCII char in execATN when dfa.s0 != ds0),
+		//    L663 (fixed == lexerActionExecutor on non-position-dependent LexerSkipAction before char match),
+		//    L727 (root && closureBusy != null && closureBusy.isEmpty()),
+		//    L768 (currentAltReachedAcceptState && config.hasPassedThroughNonGreedyDecision()),
+		//    L937 (addDFAEdge with read-only ATNConfigSet).
+		ATN lexAtn = new ATN(ATNType.LEXER, 5);
+		RuleStartState lr0 = new RuleStartState(); lr0.ruleIndex = 0;
+		RuleStopState ls0 = new RuleStopState(); ls0.ruleIndex = 0;
+		lr0.stopState = ls0;
+		BasicState actMid = new BasicState(); actMid.ruleIndex = 0;
+		lexAtn.addState(lr0); lexAtn.addState(ls0); lexAtn.addState(actMid);
+		// Rule 1: non-greedy star loop (.*?) 'b' to exercise L768!
+		RuleStartState lr1 = new RuleStartState(); lr1.ruleIndex = 1;
+		RuleStopState ls1 = new RuleStopState(); ls1.ruleIndex = 1;
+		lr1.stopState = ls1;
+		StarLoopEntryState ngLoop = new StarLoopEntryState(); ngLoop.ruleIndex = 1; ngLoop.nonGreedy = true;
+		StarBlockStartState ngBlk = new StarBlockStartState(); ngBlk.ruleIndex = 1;
+		BlockEndState ngEnd = new BlockEndState(); ngEnd.ruleIndex = 1;
+		ngBlk.endState = ngEnd; ngEnd.startState = ngBlk;
+		StarLoopbackState ngBack = new StarLoopbackState(); ngBack.ruleIndex = 1;
+		LoopEndState ngLoopEnd = new LoopEndState(); ngLoopEnd.ruleIndex = 1;
+		ngLoop.loopBackState = ngBack; ngLoopEnd.loopBackState = ngBack;
+		BasicState ngBody = new BasicState(); ngBody.ruleIndex = 1;
+		for (ATNState st : new ATNState[] { lr1, ls1, ngLoop, ngBlk, ngEnd, ngBack, ngLoopEnd, ngBody }) {
+			lexAtn.addState(st);
+		}
+		lexAtn.defineDecisionState(ngLoop);
+		lexAtn.defineDecisionState(ngBlk);
+		lexAtn.ruleToStartState = new RuleStartState[] { lr0, lr1 };
+		lexAtn.ruleToStopState = new RuleStopState[] { ls0, ls1 };
+		lexAtn.ruleToTokenType = new int[] { 1, 2 };
+		lexAtn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		// Rule 0: non-position-dependent ActionTransition(LexerSkipAction) BEFORE atom('a') -> L663 fixed == exec!
+		lr0.addTransition(new ActionTransition(actMid, 0, 0, false));
+		atom(actMid, ls0, 'a');
+		// Rule 1: non-greedy loop exiting to ls1 immediately (accept!), PLUS looping branch to ngBody -> atom('b')!
+		eps(lr1, ngLoop);
+		eps(ngLoop, ngLoopEnd);
+		eps(ngLoopEnd, ls1);
+		eps(ngLoop, ngBlk);
+		eps(ngBlk, ngBody);
+		atom(ngBody, ngEnd, 'b');
+		eps(ngEnd, ngBack);
+		eps(ngBack, ngLoop);
+		// Deep epsilon chain on Rule 0 to allocate closureBusy (> CLOSURE_BUSY_DEPTH = 64)
+		BasicState chainHead = new BasicState(); chainHead.ruleIndex = 0; lexAtn.addState(chainHead);
+		ATNState chainCur = chainHead;
+		for (int i = 0; i < 72; i++) {
+			BasicState nxt = new BasicState(); nxt.ruleIndex = 0; lexAtn.addState(nxt);
+			eps(chainCur, nxt);
+			chainCur = nxt;
+		}
+		eps(chainCur, ls0);
+
+		TokensStartState lts = new TokensStartState(); lts.atn = lexAtn;
+		lexAtn.addState(lts);
+		lexAtn.modeToStartState.add(lts);
+		lexAtn.defineDecisionState(lts);
+		eps(lts, lr0);
+		eps(lts, lr1);
+		lexAtn.modeToDFA = new DFA[] { new DFA(lts, 0) };
+
+		SimpleLexer lex2 = new SimpleLexer(CharStreams.fromString("a"), lexAtn);
+		LexerATNSimulator sim2 = lex2.getInterpreter();
+		// Match 'a' (hits L663 fixed == lexerActionExecutor on LexerSkipAction!)
+		assertEquals(1, sim2.match(CharStreams.fromString("a"), 0));
+
+		// L439: execATN on non-ASCII char '\u0100' when dfa.s0 is null (ds0 != dfa.s0 -> mintermCache == null!)
+		DFAState detachedStart = lexAtn.modeToDFA[0].s0.get();
+		lexAtn.modeToDFA[0].s0.set(null);
+		assertEquals(2, sim2.execATN(CharStreams.fromString("\u0100"), detachedStart));
+
+		// L727: allocate closureBusy via 40-deep epsilon chain, then run TWO shallow root closures:
+		// 1st shallow closure clears non-empty closureBusy; 2nd sees closureBusy != null && closureBusy.isEmpty()!
+		ATNConfigSet tmpSet = new OrderedATNConfigSet();
+		sim2.closure(CharStreams.fromString("a"), ATNConfig.create(chainHead, 1, PredictionContext.EMPTY_FULL), tmpSet, false, false, false);
+		tmpSet.clear();
+		sim2.closure(CharStreams.fromString("a"), ATNConfig.create(actMid, 1, PredictionContext.EMPTY_FULL), tmpSet, false, false, false);
+		tmpSet.clear();
+		sim2.closure(CharStreams.fromString("a"), ATNConfig.create(actMid, 1, PredictionContext.EMPTY_FULL), tmpSet, false, false, false);
+		assertFalse(tmpSet.isEmpty());
+
+		// L768: closure of non-greedy rule 1 reaches ls1 (currentAltReachedAcceptState = true), then visits ngBody with passedThroughNonGreedy!
+		ATNConfigSet ngSet = new OrderedATNConfigSet();
+		assertTrue(sim2.closure(CharStreams.fromString("b"), ATNConfig.create(lr1, 2, PredictionContext.EMPTY_FULL), ngSet, false, false, false));
+
+		// L937: addDFAEdge with already read-only ATNConfigSet!
+		ATNConfigSet roSet = new OrderedATNConfigSet();
+		roSet.add(ATNConfig.create(ls0, 1, PredictionContext.EMPTY_FULL));
+		assertNotNull(sim2.addDFAEdge(detachedStart, 'x', roSet.clone(true)));
+
+		// 6. LexerAcyclicRuleAnalyzer L54 & L60 (stale structuralEpoch cache miss) & L240 (DFS stack growth > 64)!
+		boolean[] ac1 = LexerAcyclicRuleAnalyzer.getAcyclicLexerStates(lexAtn);
+		assertNotNull(ac1);
+		lexAtn.bumpStructuralEpoch();
+		boolean[] ac2 = LexerAcyclicRuleAnalyzer.getAcyclicLexerStates(lexAtn);
+		assertNotNull(ac2);
+		assertEquals(ac1.length, ac2.length);
+	}
 }

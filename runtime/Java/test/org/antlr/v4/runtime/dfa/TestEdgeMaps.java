@@ -6,7 +6,15 @@
 
 package org.antlr.v4.runtime.dfa;
 
+import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.atn.ATNSimulator;
+import org.antlr.v4.runtime.atn.ATNTestHelpers;
+import org.antlr.v4.runtime.atn.ATNType;
+import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.atn.RuleStartState;
+import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.TokensStartState;
 import org.junit.Test;
 
 import java.util.AbstractMap;
@@ -15,6 +23,8 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.antlr.v4.runtime.atn.ReflectTestSupport.invoke;
 import static org.antlr.v4.runtime.atn.ReflectTestSupport.invokeStatic;
@@ -365,6 +375,370 @@ public class TestEdgeMaps {
 		HashEdgeMap<String> huge = new HashEdgeMap<String>(Integer.MIN_VALUE, Integer.MAX_VALUE, 8, false);
 		assertThrows(OutOfMemoryError.class, () -> invoke(huge, "resizeAndPut",
 			new Class<?>[] { int.class, boolean.class, int.class, Object.class }, 1 << 30, false, 0, "x"));
+	}
+
+	@Test(timeout = 30000)
+	@SuppressWarnings("deprecation")
+	public void dfaStateEdgeSupportAllBranchesAndContendedDoubleCheckLocks() throws Exception {
+		DFA dfa = createParserDfa(64);
+		DFAState d0 = newParserState(64);
+		DFAState d1 = newParserState(64);
+
+		// L134: putNonAsciiEdge SingletonEdgeMap with minIndex==0, dfaBacked, maxIndex < COMPACT_RANGE_PROMOTION_LIMIT, k >= 32
+		AbstractEdgeMap<DFAState> empty64 = EmptyEdgeMap.<DFAState>forDfa(0, 64);
+		assertTrue(DFAStateEdgeSupport.putNonAsciiEdge(empty64, 40, d0) instanceof SingletonEdgeMap);
+		assertTrue(DFAStateEdgeSupport.putNonAsciiEdge(new EmptyEdgeMap<DFAState>(0, 64), 1, d0) instanceof SingletonEdgeMap); // !dfaBacked
+		assertTrue(DFAStateEdgeSupport.putNonAsciiEdge(EmptyEdgeMap.<DFAState>forDfa(0, 10), 1, d0) instanceof SingletonEdgeMap); // maxIndex < cap
+		assertTrue(DFAStateEdgeSupport.putNonAsciiEdge(EmptyEdgeMap.<DFAState>forDfa(0, 5000), 1, d0) instanceof SingletonEdgeMap); // maxIndex >= limit
+
+		// L211 & L566: computeUpdatedAsciiSelfSnapshot / unsealSnapshot with staticLo != 0L, staticHi != 0L, crSelfLoop
+		DFAState.AsciiSelfLoopSnapshot hiStaticOnly =
+			new DFAState.AsciiSelfLoopSnapshot(1L << 'a', 0L, true, false, false, 0L, 1L);
+		DFAState.AsciiSelfLoopSnapshot clearedLo =
+			DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(d0, hiStaticOnly, 'a', d1);
+		assertNotNull(clearedLo);
+		assertTrue(clearedLo != DFAState.AsciiSelfLoopSnapshot.EMPTY && clearedLo.staticHi == 1L);
+		DFAState.AsciiSelfLoopSnapshot loStaticOnly =
+			new DFAState.AsciiSelfLoopSnapshot(1L << 'a', 0L, false, false, false, 1L, 0L);
+		assertTrue(DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(d0, loStaticOnly, 'a', d1) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		DFAState.AsciiSelfLoopSnapshot crStillSet =
+			new DFAState.AsciiSelfLoopSnapshot(1L << 'a', 0L, false, false, true, 0L, 0L);
+		assertTrue(DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(d0, crStillSet, 'a', d1) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		DFAState.AsciiSelfLoopSnapshot unsealed = DFAStateEdgeSupport.unsealSnapshot(
+			new DFAState.AsciiSelfLoopSnapshot(0L, 0L, true, false, false, 0L, 1L));
+		assertTrue(unsealed != DFAState.AsciiSelfLoopSnapshot.EMPTY && !unsealed.sealed);
+		assertTrue(DFAStateEdgeSupport.unsealSnapshot(
+			new DFAState.AsciiSelfLoopSnapshot(0L, 0L, true, false, false, 1L, 0L)) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		assertTrue(DFAStateEdgeSupport.unsealSnapshot(
+			new DFAState.AsciiSelfLoopSnapshot(0L, 0L, true, false, true, 0L, 0L)) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+
+		// L360: isNonAsciiEdgeCacheConsistent with ArrayEdgeMap having minIndex > 0 & minIndex < -1, HashEdgeMap non-direct
+		ArrayEdgeMap<DFAState> posArray = new ArrayEdgeMap<DFAState>(1, 10, true);
+		assertTrue(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(posArray, null, null, 2, d0));
+		ArrayEdgeMap<DFAState> negArray = new ArrayEdgeMap<DFAState>(-2, 10, true);
+		assertTrue(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(negArray, null, null, 2, d0));
+		HashEdgeMap<DFAState> nonDirectHash = new HashEdgeMap<DFAState>(-1, 50, 8, true);
+		assertTrue(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(nonDirectHash, null, null, 2, d0));
+
+		// L451: updateShiftedFastEdges with symbol == -1 (idx == 0), out-of-range, and prev[idx] == target
+		DFAState[] src = new DFAState[4];
+		DFAState[] prev = new DFAState[5];
+		prev[2] = d0;
+		assertSame(prev, invokeStatic(DFAStateEdgeSupport.class, "updateShiftedFastEdges",
+			new Class<?>[] { DFAState[].class, DFAState[].class, int.class, DFAState.class }, src, prev, -1, d0));
+		assertSame(prev, invokeStatic(DFAStateEdgeSupport.class, "updateShiftedFastEdges",
+			new Class<?>[] { DFAState[].class, DFAState[].class, int.class, DFAState.class }, src, prev, 10, d0));
+		assertSame(prev, invokeStatic(DFAStateEdgeSupport.class, "updateShiftedFastEdges",
+			new Class<?>[] { DFAState[].class, DFAState[].class, int.class, DFAState.class }, src, prev, 1, d0));
+
+		// L659: setContextSymbol duplicate symbol -> setContextBit returns null (no-op)
+		d0.setContextSensitive(new ATN(ATNType.PARSER, 4));
+		DFAStateEdgeSupport.setContextSymbol(d0, 1);
+		long[] bitsAfterFirst = d0.contextSymbolBits;
+		DFAStateEdgeSupport.setContextSymbol(d0, 1);
+		assertSame(bitsAfterFirst, d0.contextSymbolBits);
+
+		// L688: computeAcceptKind on wide-lexer DFAState with EMPTY_ASCII_EDGES and non-empty edges / terminal configs
+		ATNTestHelpers.AtnBuilder lb = ATNTestHelpers.AtnBuilder.lexer(0x10FFFF);
+		TokensStartState ms = lb.mode("M");
+		RuleStartState r0 = lb.rule(0);
+		RuleStopState stop = r0.stopState;
+		ATNTestHelpers.eps(ms, r0);
+		ATNTestHelpers.eps(r0, stop);
+		ATN lexAtn = lb.build();
+		DFA lexDfa = lexAtn.modeToDFA[0];
+		ATNConfigSet stopCfgs = new ATNConfigSet();
+		stopCfgs.add(org.antlr.v4.runtime.atn.ATNConfig.create(stop, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL));
+		DFAState termState = new DFAState(lexDfa, stopCfgs.clone(true));
+		termState.asciiEdges = DFAState.EMPTY_ASCII_EDGES;
+		assertEquals(DFAState.ACCEPT_TERMINAL, DFAStateEdgeSupport.computeAcceptKind(termState));
+		termState.edges = termState.edges.put(200, d0);
+		assertEquals(DFAState.ACCEPT_CONTINUE, DFAStateEdgeSupport.computeAcceptKind(termState));
+
+		// L833 & L890: forEachEdge with hasAscii == true AND SingletonEdgeMap / SparseEdgeMap holding an ASCII key
+		DFAState asciiCombo = new DFAState(lexDfa, new ATNConfigSet().clone(true));
+		asciiCombo.asciiEdges = new DFAState[128];
+		asciiCombo.asciiEdges['a'] = d0;
+		asciiCombo.edges = new SingletonEdgeMap<DFAState>(0, 0x10FFFF, 'b', d1, true);
+		final int[] seen = new int[1];
+		DFAStateEdgeSupport.forEachEdge(asciiCombo, 0, 200, new DfaEdgeConsumer() {
+			@Override public void accept(int symbol, DFAState target) { seen[0]++; }
+		});
+		assertEquals(1, seen[0]); // 'b' skipped because hasAscii && (k & ~0x7F) == 0
+
+		SparseEdgeMap<DFAState> spMap = new SparseEdgeMap<DFAState>(0, 0x10FFFF);
+		spMap = (SparseEdgeMap<DFAState>) spMap.put('c', d0).put(300, d1);
+		asciiCombo.edges = spMap;
+		seen[0] = 0;
+		DFAStateEdgeSupport.forEachEdge(asciiCombo, 0, 400, new DfaEdgeConsumer() {
+			@Override public void accept(int symbol, DFAState target) { seen[0]++; }
+		});
+		assertEquals(2, seen[0]); // 'a' from ascii + 300 from sparse ('c' skipped)
+
+		// L547 & L787: deterministic monitor-contended double-checked locks on initStaticAsciiSelfLoopLocked & setContextSensitive
+		final DFAState lockState = new DFAState(lexDfa, new ATNConfigSet().clone(true));
+		lockState.setAcceptState(new AcceptStateInfo(1));
+		final AtomicReference<Throwable> lockErr = new AtomicReference<Throwable>();
+		Thread tSnap = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					DFAStateEdgeSupport.initStaticAsciiSelfLoopLocked(lockState, 1L << 'a', 0L, true);
+				}
+				catch (Throwable t) { lockErr.compareAndSet(null, t); }
+			}
+		});
+		boolean snapBlocked = false;
+		synchronized (lockState) {
+			tSnap.start();
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			while (tSnap.getState() != Thread.State.BLOCKED && tSnap.isAlive() && System.nanoTime() - dl < 0L) {
+				Thread.yield();
+			}
+			snapBlocked = tSnap.getState() == Thread.State.BLOCKED;
+			DFAStateEdgeSupport.initStaticAsciiSelfLoopLocked(lockState, 1L << 'a', 0L, true);
+		}
+		boolean snapHung = false;
+		try {
+			tSnap.join(15_000L);
+		}
+		finally {
+			snapHung = tSnap.isAlive();
+			if (snapHung) {
+				tSnap.interrupt();
+				try {
+					tSnap.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertTrue("tSnap must block on lockState monitor", snapBlocked);
+		assertFalse("tSnap hung", snapHung);
+		if (lockErr.get() != null) throw new AssertionError(lockErr.get());
+
+		final DFAState ctxLockState = newParserState(64);
+		Thread tCtx = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					DFAStateEdgeSupport.setContextSensitive(ctxLockState);
+				}
+				catch (Throwable t) { lockErr.compareAndSet(null, t); }
+			}
+		});
+		boolean ctxBlocked = false;
+		synchronized (ctxLockState) {
+			tCtx.start();
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			while (tCtx.getState() != Thread.State.BLOCKED && tCtx.isAlive() && System.nanoTime() - dl < 0L) {
+				Thread.yield();
+			}
+			ctxBlocked = tCtx.getState() == Thread.State.BLOCKED;
+			DFAStateEdgeSupport.setContextSensitive(ctxLockState);
+		}
+		boolean ctxHung = false;
+		try {
+			tCtx.join(15_000L);
+		}
+		finally {
+			ctxHung = tCtx.isAlive();
+			if (ctxHung) {
+				tCtx.interrupt();
+				try {
+					tCtx.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertTrue("tCtx must block on ctxLockState monitor", ctxBlocked);
+		assertFalse("tCtx hung", ctxHung);
+		if (lockErr.get() != null) throw new AssertionError(lockErr.get());
+	}
+
+	@Test(timeout = 30000)
+	@SuppressWarnings("deprecation")
+	public void dfaStateEdgeSupportSetContextTargetContendedAndRemainingBranches() throws Exception {
+		// 1. Mandatory deterministic closure of DFAStateEdgeSupport.setContextTarget L724-725:
+		//    hold monitor on state while worker passes unlocked check and blocks on synchronized (state),
+		//    publish the same target under lock on test thread, release monitor -> worker hits L725 return!
+		final DFAState ctxState = newParserState(64);
+		ctxState.setContextSensitive(new ATN(ATNType.PARSER, 4));
+		final DFAState target = newParserState(64);
+		final AtomicReference<Throwable> workerErr = new AtomicReference<Throwable>();
+		Thread worker = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					DFAStateEdgeSupport.setContextTarget(ctxState, 5, target);
+				}
+				catch (Throwable t) {
+					workerErr.compareAndSet(null, t);
+				}
+			}
+		});
+		boolean blockedObserved = false;
+		synchronized (ctxState) {
+			worker.start();
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			while (worker.getState() != Thread.State.BLOCKED && worker.isAlive() && System.nanoTime() - dl < 0L) {
+				Thread.yield();
+			}
+			blockedObserved = worker.getState() == Thread.State.BLOCKED;
+			// Publish same target while holding reentrant monitor so worker hits L724-725 on wakeup.
+			DFAStateEdgeSupport.setContextTarget(ctxState, 5, target);
+		}
+		boolean aliveAfterJoin = false;
+		try {
+			worker.join(15_000L);
+		}
+		finally {
+			aliveAfterJoin = worker.isAlive();
+			if (aliveAfterJoin) {
+				worker.interrupt();
+				try {
+					worker.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertTrue("Worker must block on synchronized(ctxState) before publication", blockedObserved);
+		assertFalse("Worker thread must finish cleanly", aliveAfterJoin);
+		if (workerErr.get() != null) {
+			throw new AssertionError(workerErr.get());
+		}
+		assertSame(target, ctxState.getContextTarget(5));
+
+		// 2. DFAStateEdgeSupport L211 & L566: sealed=true preserved on ERROR target, lfSelfLoop=true, hi!=0, lo!=0.
+		DFAState d0 = newParserState(64);
+		DFAState d1 = newParserState(64);
+		DFAState.AsciiSelfLoopSnapshot sealedLo =
+			new DFAState.AsciiSelfLoopSnapshot(1L << '!', 0L, true, false, false, 1L << '!', 0L);
+		DFAState.AsciiSelfLoopSnapshot afterErr =
+			DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(d0, sealedLo, '!', ATNSimulator.ERROR);
+		assertNotNull(afterErr);
+		assertTrue(afterErr.sealed && afterErr != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		DFAState.AsciiSelfLoopSnapshot lfOnly =
+			new DFAState.AsciiSelfLoopSnapshot(1L << '!', 0L, false, true, false, 0L, 0L);
+		DFAState.AsciiSelfLoopSnapshot afterLf =
+			DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(d0, lfOnly, '!', d1);
+		assertNotNull(afterLf);
+		assertTrue(afterLf.lfSelfLoop && afterLf != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		DFAState.AsciiSelfLoopSnapshot hiNonZero =
+			new DFAState.AsciiSelfLoopSnapshot(1L << '!', 1L << ('a' - 64), false, false, false, 0L, 0L);
+		DFAState.AsciiSelfLoopSnapshot afterHiRemains =
+			DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(d0, hiNonZero, '!', d1);
+		assertNotNull(afterHiRemains);
+		assertTrue(afterHiRemains.hi != 0L && afterHiRemains != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		assertTrue(DFAStateEdgeSupport.unsealSnapshot(
+			new DFAState.AsciiSelfLoopSnapshot(0L, 0L, true, true, false, 0L, 0L)) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		assertTrue(DFAStateEdgeSupport.unsealSnapshot(
+			new DFAState.AsciiSelfLoopSnapshot(0L, 1L, true, false, false, 0L, 0L)) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+		assertTrue(DFAStateEdgeSupport.unsealSnapshot(
+			new DFAState.AsciiSelfLoopSnapshot(1L, 0L, true, false, false, 0L, 0L)) != DFAState.AsciiSelfLoopSnapshot.EMPTY);
+
+		// 3. L360: wide-lexer (minIndex==0 && maxIndex>0xFFFF) with non-HashEdgeMap, non-direct HashEdgeMap, direct HashEdgeMap.
+		SingletonEdgeMap<DFAState> wideSingle = new SingletonEdgeMap<DFAState>(0, 0x10FFFF, 200, d0, true);
+		assertTrue(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(wideSingle, null, null, 200, d0));
+		HashEdgeMap<DFAState> wideNonDirect = (HashEdgeMap<DFAState>) new HashEdgeMap<DFAState>(0, 0x10FFFF, 8, true)
+			.put(0x10000, d0);
+		assertFalse(wideNonDirect.isDirectIndex());
+		assertTrue(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(wideNonDirect, null, null, 0x10000, d0));
+		HashEdgeMap<DFAState> wideDirect = HashEdgeMap.ofDirectSingle(0, 0x10FFFF, 5, d0, 16);
+		assertTrue(wideDirect.isDirectIndex());
+		assertTrue(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(wideDirect, wideDirect.directDfaTable(), null, 5, d0));
+		assertFalse(DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(wideDirect, null, null, 5, d0));
+
+		// 4. L451: updateShiftedFastEdges with prev == null and prev.length != targetLen.
+		DFAState[] src4 = new DFAState[4];
+		src4[1] = d0;
+		DFAState[] fromNull = (DFAState[]) invokeStatic(DFAStateEdgeSupport.class, "updateShiftedFastEdges",
+			new Class<?>[] { DFAState[].class, DFAState[].class, int.class, DFAState.class }, src4, null, 1, d0);
+		assertEquals(5, fromNull.length);
+		DFAState[] wrongLen = (DFAState[]) invokeStatic(DFAStateEdgeSupport.class, "updateShiftedFastEdges",
+			new Class<?>[] { DFAState[].class, DFAState[].class, int.class, DFAState.class }, src4, new DFAState[2], 1, d0);
+		assertEquals(5, wrongLen.length);
+
+		// 5. L688: computeAcceptKind across minIndex != 0, maxIndex <= 0xFFFF, EMPTY_FAST_EDGES, custom asciiEdges, non-terminal configs.
+		assertEquals(DFAState.ACCEPT_CONTINUE, DFAStateEdgeSupport.computeAcceptKind(d0));
+		ATNTestHelpers.AtnBuilder lb = ATNTestHelpers.AtnBuilder.lexer(0x10FFFF);
+		TokensStartState ms = lb.mode("M");
+		RuleStartState r0 = lb.rule(0);
+		RuleStopState stop = r0.stopState;
+		ATNTestHelpers.eps(ms, r0);
+		ATNTestHelpers.eps(r0, stop);
+		ATN lexAtn = lb.build();
+		DFA lexDfa = lexAtn.modeToDFA[0];
+		ATNConfigSet stopCfgs = new ATNConfigSet();
+		stopCfgs.add(org.antlr.v4.runtime.atn.ATNConfig.create(stop, 1, PredictionContext.EMPTY_FULL));
+		DFAState wideTerm = new DFAState(lexDfa, stopCfgs.clone(true));
+		wideTerm.asciiEdges = DFAState.EMPTY_FAST_EDGES;
+		assertEquals(DFAState.ACCEPT_TERMINAL, DFAStateEdgeSupport.computeAcceptKind(wideTerm));
+		wideTerm.asciiEdges = new DFAState[128];
+		assertEquals(DFAState.ACCEPT_CONTINUE, DFAStateEdgeSupport.computeAcceptKind(wideTerm));
+		DFAState narrowLex = new DFAState(createParserDfa(64), stopCfgs.clone(true));
+		narrowLex.edges = EmptyEdgeMap.<DFAState>forDfa(0, 64);
+		assertEquals(DFAState.ACCEPT_CONTINUE, DFAStateEdgeSupport.computeAcceptKind(narrowLex));
+
+		// 6. L890: SparseEdgeMap in forEachEdge with keys below minSymbol, in range, above maxSymbol (hasAscii=false & true).
+		SparseEdgeMap<DFAState> spRange = (SparseEdgeMap<DFAState>) new SparseEdgeMap<DFAState>(0, 0x10FFFF)
+			.put(50, d0).put(150, d1).put(250, d0);
+		DFAState spState = new DFAState(lexDfa, new ATNConfigSet().clone(true));
+		spState.edges = spRange;
+		final int[] cnt = new int[1];
+		DFAStateEdgeSupport.forEachEdge(spState, 100, 200, new DfaEdgeConsumer() {
+			@Override public void accept(int symbol, DFAState t) { cnt[0]++; }
+		});
+		assertEquals(1, cnt[0]);
+	}
+
+	@Test
+	public void arrayAndHashEdgeMapRemainingGuardBranches() {
+		// ArrayEdgeMap L71 (len < 0L) & L103 (fromHash lenLong > Integer.MAX_VALUE) & L275/L277 (replace existing non-null)
+		Class<? extends Throwable> invertedRangeEx =
+			AbstractEdgeMap.class.desiredAssertionStatus() ? AssertionError.class : IllegalArgumentException.class;
+		assertThrows(invertedRangeEx, new Runnable() {
+			@Override public void run() { new ArrayEdgeMap<String>(10, 2); }
+		});
+		final HashEdgeMap<String> maxSpan = new HashEdgeMap<String>(0, Integer.MAX_VALUE, 4, false);
+		assertThrows(IllegalArgumentException.class, new Runnable() {
+			@Override public void run() { ArrayEdgeMap.fromHash(maxSpan, 1, "v"); }
+		});
+		ArrayEdgeMap<String> arr = new ArrayEdgeMap<String>(0, 8, false);
+		arr.putUnderOwnerLock(2, "a");
+		assertEquals(1, arr.size());
+		arr.putUnderOwnerLock(2, "b"); // existing != null && value != null
+		assertEquals(1, arr.size());
+		assertEquals("b", arr.get(2));
+		arr.putUnderOwnerLock(3, null); // existing == null && value == null
+		assertEquals(1, arr.size());
+
+		// HashEdgeMap L324/L334 (negative keys in tryBuildCopy) & L673/L674 (directIndex growth boundaries)
+		HashEdgeMap<String> negMap = new HashEdgeMap<String>(-1, 64, 8, false);
+		negMap = (HashEdgeMap<String>) negMap.put(-1, "eof").put(1, "one");
+		assertEquals("eof", negMap.get(-1));
+		// Direct-index HashEdgeMap(0, 64, len=16): test size >= 5, key >= 32, len >= 32, maxIndex < 32
+		HashEdgeMap<DFAState> hm64 = HashEdgeMap.ofDirectSingle(0, 64, 0, newParserState(64), 16);
+		DFAState st = newParserState(64);
+		hm64 = (HashEdgeMap<DFAState>) hm64.put(1, st).put(2, st).put(3, st).put(4, st);
+		assertEquals(5, hm64.size());
+		AbstractEdgeMap<DFAState> promotedBySize = hm64.put(20, st); // size == 5 -> size < 5 false (L674)
+		assertSame(st, promotedBySize.get(20));
+
+		HashEdgeMap<DFAState> hmSmallMax = HashEdgeMap.ofDirectSingle(0, 30, 0, st, 16);
+		AbstractEdgeMap<DFAState> promotedByMax = hmSmallMax.put(20, st); // maxIndex < 32 (L674)
+		assertSame(st, promotedByMax.get(20));
+
+		HashEdgeMap<DFAState> hmKeyGe32 = HashEdgeMap.ofDirectSingle(0, 64, 0, st, 16);
+		AbstractEdgeMap<DFAState> promotedByKey = hmKeyGe32.put(40, st); // key >= 32 (L674)
+		assertSame(st, promotedByKey.get(40));
+
+		HashEdgeMap<DFAState> hmLen32 = HashEdgeMap.ofDirectSingle(0, 64, 20, st, 32);
+		AbstractEdgeMap<DFAState> promotedByLen = hmLen32.put(40, st); // len == 32 -> len < 32 false (L674)
+		assertSame(st, promotedByLen.get(40));
 	}
 
 	private static final class CustomUnsupportedEdgeMap implements EdgeMap<String> {

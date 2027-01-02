@@ -287,6 +287,62 @@ public class Antlr4MojoTest {
 		assertTrue(new File(outDir, "pkg/a/GAParser.java").isFile()
 			&& new File(outDir, "pkg/b/GBParser.java").isFile() && new File(outDir, "RootGParser.java").isFile());
 
+		// Empty outputEncoding inherits non-empty inputEncoding; null libDirectory skips import scan;
+		// project with null basedir logs full output path when debug is enabled.
+		File encOut = tmp.newFolder("encOut");
+		CapturingLog debugLog = new CapturingLog(true, true);
+		Antlr4Mojo encMojo = configuredMojo(srcDir, null, encOut, tmp.newFolder("encStatus"), null, debugLog);
+		encMojo.project = new MavenProject(); // basedir == null
+		setField(encMojo, "inputEncoding", "UTF-8");
+		setField(encMojo, "outputEncoding", "");
+		encMojo.execute();
+		assertEquals("UTF-8", encMojo.outputEncoding);
+		assertTrue(containsText(debugLog.debugs, "Writing file:"));
+
+		// Null outputEncoding with empty inputEncoding (and null inputEncoding) falls through to default charset validation
+		Antlr4Mojo emptyInEncMojo = configuredMojo(
+			tmp.newFolder("emptyEncSrc"), null, tmp.newFolder("emptyEncOut"), tmp.newFolder("emptyEncStatus"), null, log);
+		setField(emptyInEncMojo, "inputEncoding", "");
+		setField(emptyInEncMojo, "outputEncoding", null);
+		emptyInEncMojo.execute();
+		assertEquals(Charset.defaultCharset().name(), emptyInEncMojo.outputEncoding);
+		setField(emptyInEncMojo, "inputEncoding", null);
+		setField(emptyInEncMojo, "outputEncoding", null);
+		emptyInEncMojo.execute();
+		assertEquals(Charset.defaultCharset().name(), emptyInEncMojo.outputEncoding);
+
+		// Unreadable spec file during config fingerprint computation wraps IOException in MojoExecutionException
+		File lockedSpec = writeUtf8(new File(tmp.getRoot(), "locked.astspec"), "rule s -> S;");
+		try {
+			if (lockedSpec.setReadable(false) && !Files.isReadable(lockedSpec.toPath())) {
+				Antlr4Mojo fpErrMojo = configuredMojo(
+					srcDir, null, tmp.newFolder("fpErrOut"), tmp.newFolder("fpErrStatus"), null, log);
+				fpErrMojo.astSpec = lockedSpec;
+				MojoExecutionException fpEx = assertThrows(MojoExecutionException.class, fpErrMojo::execute);
+				assertTrue(fpEx.getMessage().contains("Failed to compute ANTLR 4 configuration digest"));
+			}
+		}
+		finally {
+			lockedSpec.setReadable(true);
+		}
+
+		// Capturing parsed AST when lexer-only error increments getNumErrors() while parser AST has !hasErrors -> must NOT cache
+		File lexErrG = writeUtf8(new File(tmp.getRoot(), "LexErr.g4"), "grammar LexErr; s : 'a' ; \u0007");
+		Map<String, GrammarRootAST> lexErrCache = new HashMap<String, GrammarRootAST>();
+		Tool ctLexErr = (Tool) invoke(mojo, "createToolInstance", CREATE_TOOL_4,
+			Arrays.asList("-o", outDir.getAbsolutePath()), null, lexErrCache, log);
+		ctLexErr.removeListeners();
+		ctLexErr.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+		});
+		invoke(ctLexErr, "setCapturingParsedAsts", new Class<?>[]{boolean.class}, Boolean.TRUE);
+		GrammarRootAST lexErrAst = ctLexErr.parseGrammar(lexErrG.getAbsolutePath());
+		assertNotNull(lexErrAst);
+		assertTrue(ctLexErr.getNumErrors() > 0);
+		assertTrue("AST parsed with lexer errors must not be cached", lexErrCache.isEmpty());
+
 		File outDir2 = tmp.newFolder("mOut2");
 		setField(mojo, "outputDirectory", outDir2);
 		setField(mojo, "statusDirectory", tmp.newFolder("mStatus2"));

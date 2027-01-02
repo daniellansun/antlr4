@@ -532,4 +532,122 @@ public class TestATNStaticSummaryAndPrecedenceLL1 {
 			}
 		}
 	}
+
+	@Test
+	public void precedenceLl1AnalyzerBudgetZeroAltsBadCalleeNullTargetAndLoopbackEdges() throws Exception {
+		// 1. Pure-prec block with bad callee (<0, >=nRules), nullable callee with followState==null,
+		//    EpsilonTransition with target==null, colliding non-epsilon alt (L412 false),
+		//    and predicate-blocked alt so buildPurePrecedenceBlockTable returns null (L324 false)!
+		AtnBuilder b = AtnBuilder.parser(4);
+		RuleStartState r0 = b.rule(0);
+		RuleStartState rNull = b.rule(1); // nullable rule with predicate so reachesPred[1]==true
+		BasicState pNode = b.basic(1);
+		eps(rNull, pNode);
+		pred(pNode, rNull.stopState, 0, 0, false);
+
+		RuleStartState rPredNonNull = b.rule(2); // non-nullable rule with predicate (hits L729 !nullOver[callee])
+		BasicState pNode2 = b.basic(2);
+		BasicState aNode2 = b.basic(2);
+		eps(rPredNonNull, pNode2);
+		pred(pNode2, aNode2, 0, 1, false);
+		atom(aNode2, rPredNonNull.stopState, 3);
+
+		// Decision 0: pure-prec block where all alts collide or have bad callees / null target
+		BasicBlockStartState dec0 = b.block(0);
+		eps(r0, dec0);
+		BasicState pAlt = b.basic(0);
+		eps(dec0, pAlt);
+		BasicState pAltEnd = b.basic(0);
+		precPred(pAlt, pAltEnd, 2);
+		atom(pAltEnd, dec0.endState, 1);
+		dec0.addTransition(new RuleTransition(rNull, -1, 0, dec0.endState)); // callee < 0 (L339, L471)
+		dec0.addTransition(new RuleTransition(rNull, 99, 0, dec0.endState)); // callee >= nRules (L339, L471)
+		dec0.addTransition(new RuleTransition(rNull, 1, 0, null)); // nullOver & nullUnder, followState == null (L344, L473)
+		dec0.addTransition(new RuleTransition(rPredNonNull, 2, 0, dec0.endState)); // L729 reachesPred && !nullOver
+		EpsilonTransition nullEps = new EpsilonTransition(dec0.endState);
+		ReflectTestSupport.setField(nullEps, "target", null);
+		dec0.transitions.add(nullEps); // tr.target == null (L479)
+		dec0.transitions.add(new AtomTransition(dec0.endState, 1)); // collides with pAlt on token 1 -> L412 false without stderr noise!
+		eps(dec0.endState, r0.stopState);
+
+		// Decision 1: 0-alt decision (L197 nAlts <= 0)
+		BasicBlockStartState zeroAlt = b.block(0);
+		// Decision 2: decision with > MAX_LL1_DENSE_ALT transitions (L197)
+		BasicBlockStartState hugeAlt = b.block(0);
+		for (int i = 0; i < ATN.MAX_LL1_DENSE_ALT + 2; i++) {
+			atom(hugeAlt, hugeAlt.endState, 1);
+		}
+		// Decision 3: star-loop precedence with ruleStop == null (L257) and dead-end / RuleStop loopback (L598)
+		StarLoopEntryState star = new StarLoopEntryState();
+		star.ruleIndex = 0;
+		star.precedenceRuleDecision = true;
+		b.atn.addState(star);
+		b.atn.defineDecisionState(star);
+		BasicState enter = b.basic(0);
+		LoopEndState exit = new LoopEndState(); exit.ruleIndex = 0; b.atn.addState(exit);
+		eps(star, enter);
+		eps(star, exit);
+		BasicState afterPrec = b.basic(0);
+		precPred(enter, afterPrec, 1);
+		atom(afterPrec, r0.stopState, 2);
+		eps(exit, r0.stopState);
+		// Loopback from r0.stopState through dead-end state (nt == 0) and RuleStopState -> L598!
+		BasicState deadEnd = b.basic(0);
+		eps(r0.stopState, deadEnd);
+		eps(r0.stopState, rNull.stopState);
+
+		ATN atn = b.build();
+		ATNStaticSummary sum = StaticLL1Analyzer.buildSummary(atn);
+		assertNotNull(sum);
+
+		// Pre-populated ll1Template slot != 0 && != 0xFD (L558) + EOF bit in seededTokens (L556)
+		// + pushAux invalid stateNumber (L892) + blockedRoots out-of-range / duplicate (L756)
+		StaticLL1Analyzer an = StaticLL1Analyzer.createForSummary(sum);
+		PrecedenceLL1Analyzer pa = new PrecedenceLL1Analyzer(
+			an, sum.ruleFirstOver, sum.nullableRules, sum.ruleFirstOver, sum.nullableRules,
+			sum.ruleFollowOver, sum.ruleFollowOver, new boolean[sum.ruleCount], new boolean[sum.ruleCount]);
+		byte[] ll1Tpl = new byte[sum.ll1Stride * atn.decisionToState.size()];
+		ll1Tpl[2] = 7; // non-zero, non-0xFD -> L558 false!
+		long[] seeded = (long[]) ReflectTestSupport.getField(pa, "seededTokens");
+		seeded[0] = (1L << 2) | (1L << (sum.maxTokenType + 1)); // includes EOF bit > maxTok -> L556!
+		invoke(pa, "markLl1TemplatePrecedenceSlots", new Class<?>[] { byte[].class, int.class, int.class },
+			ll1Tpl, 0, sum.ll1Stride);
+		assertEquals(7, ll1Tpl[2]);
+
+		// pushAux with target.stateNumber < 0 and >= states.length (L892)
+		BasicState badNeg = new BasicState(); badNeg.stateNumber = -1;
+		BasicState badHi = new BasicState(); badHi.stateNumber = 99999;
+		assertEquals(0, ((Integer) invoke(pa, "pushAux", new Class<?>[] { ATNState.class, int.class, int.class },
+			badNeg, 1, 0)).intValue());
+		assertEquals(0, ((Integer) invoke(pa, "pushAux", new Class<?>[] { ATNState.class, int.class, int.class },
+			badHi, 1, 0)).intValue());
+
+		// L257 ruleStop == null on buildStarLoopPrecedenceTable
+		invoke(pa, "buildStarLoopPrecedenceTable",
+			new Class<?>[] { DecisionState.class, RuleStopState.class, int.class, int.class, int.class, int.class, long.class, boolean.class },
+			star, null, 0, 4, sum.ll1Stride, 1, 2L, false);
+
+		// L183 budget cap: maxTok = 30000 with enough precedence decisions to exceed MAX_TOTAL_STATIC_PRECEDENCE_BYTES (2 MiB)
+		AtnBuilder bigB = AtnBuilder.parser(30000);
+		RuleStartState br0 = bigB.rule(0);
+		for (int d = 0; d < 12; d++) {
+			StarLoopEntryState sl = new StarLoopEntryState();
+			sl.ruleIndex = 0;
+			sl.precedenceRuleDecision = true;
+			bigB.atn.addState(sl);
+			bigB.atn.defineDecisionState(sl);
+			BasicState en = bigB.basic(0);
+			BasicState ap = bigB.basic(0);
+			LoopEndState ex = new LoopEndState(); ex.ruleIndex = 0; bigB.atn.addState(ex);
+			eps(br0, sl);
+			eps(sl, en);
+			eps(sl, ex);
+			precPred(en, ap, 10);
+			atom(ap, br0.stopState, 1);
+			eps(ex, br0.stopState);
+		}
+		ATN bigAtn = bigB.build();
+		ATNStaticSummary bigSum = StaticLL1Analyzer.buildSummary(bigAtn);
+		assertNotNull(bigSum);
+	}
 }

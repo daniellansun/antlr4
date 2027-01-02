@@ -418,4 +418,112 @@ public class TestCovDfaSurgicalScannerAndTailBranchesIter4 {
 		ATN a3 = newKeywordLexerAtn();
 		assertNull(StaticLexerDfaV2Decoder.decodeAndPublishAllV2(a3.modeToDFA[0], a3, 0, truncByte.toByteArray()));
 	}
+
+	@Test
+	public void testStaticDecodersTableBuilderAndArrayEdgeMapRemainingBranches() {
+		// 1. StaticLexerDfaV2Decoder L59 (3-byte raw -> pos > raw.length),
+		//    L469 (readRleBytes pos > buf.length), L506 (readRleShorts pos > buf.length)!
+		ATN v2Atn = newKeywordLexerAtn();
+		assertNull(StaticLexerDfaV2Decoder.decodeAndPublishAllV2(v2Atn.modeToDFA[0], v2Atn, 0, new byte[] { 'A', 'L', 2 }));
+
+		ByteArrayOutputStream truncShorts = new ByteArrayOutputStream();
+		truncShorts.write('A'); truncShorts.write('L'); truncShorts.write(2);
+		writeUInt(truncShorts, 1); truncShorts.write(1);
+		writeUInt(truncShorts, 1); writeUInt(truncShorts, 1); truncShorts.write(0);
+		writeSInt(truncShorts, -1); writeUInt(truncShorts, 0); writeULong(truncShorts, 0L); writeULong(truncShorts, 0L);
+		writeUInt(truncShorts, FlatLexerTable.FLAG_EOF_ERROR);
+		writeUInt(truncShorts, 0); // ef2Count=0, then EOF right before startTrans RLE shorts -> L506!
+		ATN v2Atn2 = newKeywordLexerAtn();
+		assertNull(StaticLexerDfaV2Decoder.decodeAndPublishAllV2(v2Atn2.modeToDFA[0], v2Atn2, 0, truncShorts.toByteArray()));
+
+		ByteArrayOutputStream truncBytes = new ByteArrayOutputStream();
+		truncBytes.write(truncShorts.toByteArray(), 0, truncShorts.size());
+		writeUInt(truncBytes, (128 - 1) << 1); writeSInt(truncBytes, -1); // startTrans
+		truncBytes.write(0); writeUInt(truncBytes, 0); writeUInt(truncBytes, 1); // EOF right before cClass RLE bytes -> L469!
+		ATN v2Atn3 = newKeywordLexerAtn();
+		assertNull(StaticLexerDfaV2Decoder.decodeAndPublishAllV2(v2Atn3.modeToDFA[0], v2Atn3, 0, truncBytes.toByteArray()));
+
+		// 2. StaticLexerDfaDecoder L63 & L76 (atn.modeToDFA == null),
+		//    L170 (single-seg decoded > 8 MiB), L177 (multi-seg length > MAX_SINGLE_SEGMENT_BASE64_CHARS)!
+		StaticLexerDfaSupport.BlobSource dummyBlob = new StaticLexerDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 1; }
+			@Override public String getSegment(int index) { return "AAAA"; }
+		};
+		ATN nullModesAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState nmTs = new TokensStartState(); nmTs.atn = nullModesAtn;
+		nullModesAtn.addState(nmTs);
+		nullModesAtn.modeToDFA = null;
+		DFA nmDfa = new DFA(nmTs, 0);
+		assertNull(StaticLexerDfaDecoder.decodeAndPublishAll(nmDfa, 0, dummyBlob));
+		StaticLexerDfaDecoder.publishAllAbsent(nullModesAtn, nmDfa);
+
+		char[] overChars = new char[11_184_820];
+		Arrays.fill(overChars, 'A');
+		final String tooLongSeg = new String(overChars);
+		final String overDecodedSeg = new String(overChars, 0, 11_184_812);
+		ATN b64Atn1 = newKeywordLexerAtn();
+		StaticLexerDfaSupport.BlobSource overDecodedBlob = new StaticLexerDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 1; }
+			@Override public String getSegment(int index) { return overDecodedSeg; }
+		};
+		assertNull(StaticLexerDfaDecoder.decodeAndPublishAll(b64Atn1.modeToDFA[0], 0, overDecodedBlob));
+		ATN b64Atn2 = newKeywordLexerAtn();
+		StaticLexerDfaSupport.BlobSource tooLongMultiBlob = new StaticLexerDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 2; }
+			@Override public String getSegment(int index) { return index == 0 ? "AAAA" : tooLongSeg; }
+		};
+		assertNull(StaticLexerDfaDecoder.decodeAndPublishAll(b64Atn2.modeToDFA[0], 0, tooLongMultiBlob));
+
+		// 3. FlatLexerTableBuilder L308 (#187 numStates >= MAX_FLAT_STATES in minterm BFS)
+		//    & L343 (#90 bfsId == 0 in buildRawHiTransitions)!
+		ATN capAtn = newKeywordLexerAtn();
+		// Add a non-ASCII transition on rule 0 so LexerMintermEdgeCache.getForRunner installs a real minterm cache
+		capAtn.ruleToStartState[0].addTransition(
+			new org.antlr.v4.runtime.atn.RangeTransition(capAtn.ruleToStopState[0], 0x00C0, 0x01FF));
+		DFA capDfa = capAtn.modeToDFA[0];
+		DfaTestHelpers.DfaStateFactory capFac = new DfaTestHelpers.DfaStateFactory(100);
+		DFAState capS0 = capFac.addLexerState(capDfa, 0, null, false);
+		capS0.markStaticLexerStart();
+		capDfa.s0.set(capS0);
+		DFAState prev = capS0;
+		for (int i = 1; i < FlatLexerTable.MAX_FLAT_STATES; i++) {
+			DFAState nxt = capFac.addLexerState(capDfa, 1, null, false);
+			prev.setLexerAsciiTarget('a', nxt);
+			prev = nxt;
+		}
+		DFAState overflowTarget = capFac.addLexerState(capDfa, 1, null, false);
+		// Place the non-ASCII edge on the 4096th state (prev) so numStates == MAX_FLAT_STATES when BFS reaches prev -> L308 & L343!
+		org.antlr.v4.runtime.atn.LexerMintermEdgeCache capCache =
+			org.antlr.v4.runtime.atn.LexerMintermEdgeCache.getForRunner(new LexerATNSimulator(null, capAtn), 0, capS0);
+		assertNotNull(capCache);
+		int putRes = ((Integer) org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(capCache, "putStatus",
+			new Class<?>[] { DFAState.class, int.class, DFAState.class }, prev, Integer.valueOf(0x0100), overflowTarget)).intValue();
+		assertEquals(2, putRes); // LexerMintermEdgeCache.PUT_INSERTED == 2
+		FlatLexerTableBuilder.BuildResult capRes = FlatLexerTableBuilder.buildWithSidecar(capDfa, capS0, capDfa.getClearEpoch(), 0);
+		assertNotNull(capRes);
+
+		// FlatLexerTableBuilder L495 (#164): sealed plain self-loop state tagged with EXCLUSION_TAG_BIT (~[\r\n"]+)!
+		ATN exAtn = newKeywordLexerAtn();
+		DFA exDfa = exAtn.modeToDFA[0];
+		DfaTestHelpers.DfaStateFactory exFac = new DfaTestHelpers.DfaStateFactory(9000);
+		DFAState exS0 = exFac.addLexerState(exDfa, 0, null, false);
+		exS0.markStaticLexerStart();
+		DFAState exLoop = exFac.addLexerState(exDfa, 1, null, false);
+		exDfa.s0.set(exS0);
+		exS0.setLexerAsciiTarget('a', exLoop);
+		for (int c = 0; c < 128; c++) {
+			if (c == '\r' || c == '\n' || c == '"') {
+				exLoop.setLexerAsciiTarget(c, org.antlr.v4.runtime.atn.ATNSimulator.ERROR);
+			}
+			else {
+				exLoop.setLexerAsciiTarget(c, exLoop);
+			}
+		}
+		long exclLo = ~((1L << '"') | (1L << '\n') | (1L << '\r'));
+		exLoop.initStaticAsciiSelfLoop(exclLo, ~0L, true);
+		FlatLexerTable exBuilt = FlatLexerTableBuilder.build(exDfa, exS0, exDfa.getClearEpoch(), 0);
+		assertNotNull(exBuilt);
+		// Because exLoop is tagged with EXCLUSION_TAG_BIT, startTrans['a'] stays raw state id (not START_SELF_LOOP_BASE)!
+		assertTrue(exBuilt.startTrans['a'] > 0 && exBuilt.startTrans['a'] <= FlatLexerTable.START_SELF_LOOP_BASE);
+	}
 }

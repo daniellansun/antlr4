@@ -317,7 +317,7 @@ public class TestLegacyActionSplitter {
 		}
 		assertMseBothBt("Ab", 1, 'b', new int[] { '!', ':', '[', '`', '{' }, s -> s.mID());
 		assertMseBothBt("ab;", 1, 'b', new int[] { ';', CharStream.EOF }, s -> s.mATTR_VALUE_EXPR());
-		assertMseBothBt(" x", 0, ' ', new int[] { '\u000B', 'x' }, s -> s.mWS());
+		assertMseBothBt(" x", 0, ' ', new int[] { '\u0000', '\u000B', 'x' }, s -> s.mWS());
 
 		// mTokens '$' NVAE + all 7 non-TEXT switch-arm failures at bt==1
 		for (int bt = 0; bt <= 1; bt++) {

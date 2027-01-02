@@ -346,4 +346,363 @@ public class TestCovToolCoreHandwrittenSweepFinal {
 				cap.err().contains("NonExistentGrammarXYZ"));
 		}
 	}
+
+	@Test
+	public void testGrammarInterpreterAndExpanderRemainingBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq);
+
+		// 1. Grammar:
+		//    - ast.tokenStream == null -> IllegalArgumentException (L317-318)
+		//    - loadImportedGrammars with non-ASSIGN/non-ID import child (L429)
+		//    - LexerGrammar with implicitLexer != null -> getRecognizerName() (L680)
+		//    - getTokenDisplayName(-1), OOB, and null entry in typeToTokenList (L746)
+		//    - getTokenStream() & getGrammarRegion() when ast == null (L1246, L1368)
+		org.antlr.v4.tool.ast.GrammarRootAST nullStreamAst = new org.antlr.v4.tool.ast.GrammarRootAST(
+			new CommonToken(ANTLRParser.GRAMMAR, "GRAMMAR"), new org.antlr.runtime.CommonTokenStream());
+		java.lang.reflect.Field tsField = org.antlr.v4.tool.ast.GrammarRootAST.class.getDeclaredField("tokenStream");
+		tsField.setAccessible(true);
+		tsField.set(nullStreamAst, null);
+		try {
+			new Grammar(tool, nullStreamAst);
+			fail("expected IllegalArgumentException when ast.tokenStream == null");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("token stream"));
+		}
+
+		Grammar baseG = tool.createGrammar(tool.parse("GramEdge.g4", new ANTLRStringStream("grammar GramEdge; s : ID ; ID : [a-z]+ ;")));
+		baseG.fileName = "GramEdge.g4";
+		tool.process(baseG, false);
+		assertEquals("EOF", baseG.getTokenDisplayName(-1));
+		assertEquals("-2", baseG.getTokenDisplayName(-2));
+		assertEquals("9999", baseG.getTokenDisplayName(9999));
+		baseG.typeToTokenList.add(null);
+		int nullIdx = baseG.typeToTokenList.size() - 1;
+		assertEquals(String.valueOf(nullIdx), baseG.getTokenDisplayName(nullIdx));
+		assertNotNull(baseG.getTokenStream());
+		org.antlr.v4.tool.ast.GrammarRootAST savedAst = baseG.ast;
+		baseG.ast = null;
+		assertNull(baseG.getTokenStream());
+		assertNull(baseG.getStateToGrammarRegion(0));
+		baseG.ast = savedAst;
+
+		// Non-ASSIGN, non-ID child inside IMPORT tree (L429)
+		Grammar impG = tool.createGrammar(tool.parse("ImpBadChild.g4", new ANTLRStringStream("grammar ImpBadChild; import Sub; s : 'a' ;")));
+		impG.fileName = "ImpBadChild.g4";
+		impG.name = null;
+		org.antlr.v4.tool.ast.GrammarAST impNode = (org.antlr.v4.tool.ast.GrammarAST) impG.ast.getFirstChildWithType(ANTLRParser.IMPORT);
+		impNode.setChild(0, new GrammarAST(new CommonToken(ANTLRParser.SEMI, ";")));
+		impG.loadImportedGrammars();
+		assertTrue(impG.importedGrammars.isEmpty());
+
+		// LexerGrammar with implicitLexer != null (L680)
+		LexerGrammar lexWithImp = new LexerGrammar("lexer grammar LexImp; A : 'a' ;");
+		lexWithImp.implicitLexer = lexWithImp;
+		assertTrue(lexWithImp.getRecognizerName().endsWith("Lexer"));
+
+		// 2. GrammarParserInterpreter: overrideDecision visited at a different input index first (L211)
+		Grammar ovG = tool.createGrammar(tool.parse("OvInterp.g4", new ANTLRStringStream(
+			"grammar OvInterp; s : item item ; item : 'a' 'x' | 'b' 'y' ;")));
+		ovG.fileName = "OvInterp.g4";
+		tool.process(ovG, false);
+		int tokA = ovG.getTokenType("'a'");
+		int tokX = ovG.getTokenType("'x'");
+		int itemDec = ovG.atn.decisionToState.get(0).decision;
+		GrammarParserInterpreter ovInterp = ovG.createGrammarParserInterpreter(
+			WitnessSentenceBuilder.toTokenStream(ovG, new int[] { tokA, tokX, tokA, tokX }));
+		ovInterp.addDecisionOverride(itemDec, 0, 1);
+		assertNotNull(ovInterp.parse(0));
+		GrammarParserInterpreter ovInterp2 = ovG.createGrammarParserInterpreter(
+			WitnessSentenceBuilder.toTokenStream(ovG, new int[] { tokA, tokX, tokA, tokX }));
+		ovInterp2.addDecisionOverride(itemDec, 2, 1);
+		assertNotNull(ovInterp2.parse(0));
+
+		// 2b. GrammarTransformPipeline edge branches: containsParameterizedConstruct null child (L95),
+		//     setGrammarPtr null token (L225), and integrateImportedGrammars with null ast/actions/modes/rules (L283, L331, L335, L394, L435)
+		Method gtpParamM = GrammarTransformPipeline.class.getDeclaredMethod("containsParameterizedConstruct", GrammarAST.class);
+		gtpParamM.setAccessible(true);
+		GrammarAST gtpNullParent = new GrammarAST(ANTLRParser.BLOCK);
+		gtpNullParent.addChild(new GrammarAST(ANTLRParser.ID));
+		gtpNullParent.getChildren().set(0, null);
+		assertEquals(Boolean.FALSE, gtpParamM.invoke(null, gtpNullParent));
+
+		GrammarTransformPipeline.setGrammarPtr(baseG, new GrammarAST((CommonToken) null));
+
+		Grammar hostImp = tool.createGrammar(tool.parse("HostImp.g4", new ANTLRStringStream(
+			"lexer grammar HostImp; A : 'a' ; mode M1; B : 'b' ;")));
+		hostImp.fileName = "HostImp.g4";
+		Grammar childImp = tool.createGrammar(tool.parse("ChildImp.g4", new ANTLRStringStream(
+			"lexer grammar ChildImp; @members { } C : 'c' ; mode M1; D : 'd' ;")));
+		childImp.fileName = "ChildImp.g4";
+		childImp.ast.parameterizedState = org.antlr.v4.tool.ast.GrammarRootAST.PARAM_PRESENT;
+		hostImp.importedGrammars = Collections.singletonList(childImp);
+		new GrammarTransformPipeline(hostImp, tool).process();
+		assertNotNull(hostImp.ast);
+
+		// 3. ParameterizedRuleExpander:
+		//    - outer<A> template calling @inline inner<A> -> templateRuleAsts.contains(r) in checkInlineBytecodeBudgets (L493-494!)
+		//    - AltAST with non-empty options map (L425), null child in containsParameterizedConstruct (L134) & hasOtherChildren (L437),
+		//      AT node with non-inline name / childCount != 1 (L236)
+		ErrorQueue pEq = new ErrorQueue();
+		Tool pTool = ToolTestSupport.newQuietTool(pEq);
+		Grammar pG = pTool.createGrammar(pTool.parse("ParamInline.g4", new ANTLRStringStream(
+			"grammar ParamInline;\n" +
+			"inner<X> @inline : X ;\n" +
+			"outer<Y> : inner<Y> ;\n" +
+			"s @init { } : outer<'a'> ;\n")));
+		pG.fileName = "ParamInline.g4";
+		pTool.process(pG, false);
+		assertEquals("expected zero errors: " + pEq.errors, 0, pEq.errors.size());
+
+		// Direct helpers: containsParameterizedConstruct with null child (L134), hasAltElementOptions with options map (L425),
+		// hasOtherChildren with null & ELEMENT_OPTIONS (L437), and checkInlineBytecodeBudgets with template rule in inlineModifiedRules (L493-494)
+		GrammarAST nullParent = new GrammarAST(ANTLRParser.BLOCK);
+		nullParent.addChild(new GrammarAST(ANTLRParser.ID));
+		nullParent.getChildren().set(0, null);
+		Method hasParamM = ParameterizedRuleExpander.class.getDeclaredMethod("containsParameterizedConstruct", GrammarAST.class);
+		hasParamM.setAccessible(true);
+		assertEquals(Boolean.FALSE, hasParamM.invoke(null, nullParent));
+
+		org.antlr.v4.tool.ast.AltAST optAlt = new org.antlr.v4.tool.ast.AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		optAlt.setOption("assoc", new GrammarAST(new CommonToken(ANTLRParser.ID, "right")));
+		Method hasAltOptsM = ParameterizedRuleExpander.class.getDeclaredMethod("hasAltElementOptions", org.antlr.v4.tool.ast.AltAST.class);
+		hasAltOptsM.setAccessible(true);
+		assertEquals(Boolean.TRUE, hasAltOptsM.invoke(null, optAlt));
+
+		GrammarAST altWithNullAndOpt = new GrammarAST(ANTLRParser.ALT);
+		altWithNullAndOpt.addChild(new GrammarAST(ANTLRParser.ID));
+		altWithNullAndOpt.getChildren().set(0, null);
+		altWithNullAndOpt.addChild(new GrammarAST(ANTLRParser.ELEMENT_OPTIONS));
+		altWithNullAndOpt.addChild(new GrammarAST(ANTLRParser.ID));
+		Method hasOtherM = ParameterizedRuleExpander.class.getDeclaredMethod("hasOtherSemanticElements", GrammarAST.class, int.class);
+		hasOtherM.setAccessible(true);
+		assertEquals(Boolean.FALSE, hasOtherM.invoke(null, altWithNullAndOpt, 2));
+		assertEquals(Boolean.TRUE, hasOtherM.invoke(null, altWithNullAndOpt, 0));
+
+		// Check checkInlineBytecodeBudgets skipping a RuleAST in templateRuleAsts (L493-494)
+		java.lang.reflect.Constructor<ParameterizedRuleExpander> expCtor = ParameterizedRuleExpander.class.getDeclaredConstructor(
+			Grammar.class, GrammarAST.class, boolean.class);
+		expCtor.setAccessible(true);
+		ParameterizedRuleExpander expInst = expCtor.newInstance(pG, (GrammarAST) pG.ast.getFirstChildWithType(ANTLRParser.RULES), false);
+		org.antlr.v4.tool.ast.RuleAST fakeTplRule = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE);
+		java.lang.reflect.Field tplSetF = ParameterizedRuleExpander.class.getDeclaredField("templateRuleAsts");
+		tplSetF.setAccessible(true);
+		@SuppressWarnings("unchecked")
+		java.util.Set<org.antlr.v4.tool.ast.RuleAST> tplSet = (java.util.Set<org.antlr.v4.tool.ast.RuleAST>) tplSetF.get(expInst);
+		tplSet.add(fakeTplRule);
+		java.lang.reflect.Field modSetF = ParameterizedRuleExpander.class.getDeclaredField("inlineModifiedRules");
+		modSetF.setAccessible(true);
+		@SuppressWarnings("unchecked")
+		java.util.Set<org.antlr.v4.tool.ast.RuleAST> modSet = (java.util.Set<org.antlr.v4.tool.ast.RuleAST>) modSetF.get(expInst);
+		modSet.add(fakeTplRule);
+		Method chkBudgetM = ParameterizedRuleExpander.class.getDeclaredMethod("checkInlineBytecodeBudgets");
+		chkBudgetM.setAccessible(true);
+		chkBudgetM.invoke(expInst);
+	}
+
+	@Test
+	public void testIter4ToolModelsInterpretersManglerAndOverlayClosures() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq);
+		Grammar baseG = tool.createGrammar(tool.parse("T4Base.g4", new ANTLRStringStream(
+			"grammar T4Base;\n" +
+			"e : e '+' e | 'a' ;\n" +
+			"r : 'b' ;\n")));
+		baseG.fileName = "T4Base.g4";
+		tool.process(baseG, false);
+		baseG.getRule("r").ast.setOption("baseContext", new GrammarAST(new CommonToken(ANTLRParser.STRING_LITERAL, "''")));
+		assertEquals("r", baseG.getRule("r").getBaseContext());
+
+		// 1. DirectBlockSetTransformer L125 (null / non-BLOCK) & L269/L271 (malformed ELEMENT_OPTIONS children)
+		Method tryRedM = DirectBlockSetTransformer.class.getDeclaredMethod(
+			"tryReduceBlockToSet", Grammar.class, GrammarAST.class, boolean.class, boolean.class);
+		tryRedM.setAccessible(true);
+		assertNull(tryRedM.invoke(null, baseG, null, true, false));
+		assertNull(tryRedM.invoke(null, baseG, new GrammarAST(ANTLRParser.ID), true, false));
+
+		Method hasOptM = DirectBlockSetTransformer.class.getDeclaredMethod("hasOptionNamed", GrammarAST.class, String.class);
+		hasOptM.setAccessible(true);
+		GrammarAST elemOpts = new GrammarAST(new CommonToken(ANTLRParser.ELEMENT_OPTIONS, "ELEMENT_OPTIONS"));
+		elemOpts.addChild(new GrammarAST(ANTLRParser.ID));
+		elemOpts.getChildren().set(0, null); // null child -> L269!
+		elemOpts.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "nonAssign"))); // != ASSIGN -> L269!
+		GrammarAST oneKidAssign = new GrammarAST(new CommonToken(ANTLRParser.ASSIGN, "="));
+		oneKidAssign.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "k")));
+		elemOpts.addChild(oneKidAssign); // childCount != 2 -> L269!
+		GrammarAST nullKeyAssign = new GrammarAST(new CommonToken(ANTLRParser.ASSIGN, "="));
+		nullKeyAssign.addChild(new GrammarAST(ANTLRParser.ID));
+		nullKeyAssign.getChildren().set(0, null); // k == null -> L271!
+		nullKeyAssign.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "v")));
+		elemOpts.addChild(nullKeyAssign);
+		assertEquals(Boolean.FALSE, hasOptM.invoke(null, elemOpts, "text"));
+
+		// 2. ParamRuleMangler L171 & L201: all ASCII boundary regions (<'0', '0'..'9', '9'..'A', 'A'..'Z', 'Z'..'a', 'a'..'z', >'z', '_')
+		ParamRuleMangler mangler = new ParamRuleMangler(new java.util.HashSet<String>());
+		GrammarAST litArg = new GrammarAST(new CommonToken(ANTLRParser.STRING_LITERAL, "'aZ09@~_:/[{'"));
+		assertNotNull(mangler.mangleRuleName("r", Collections.singletonList(litArg), "sig1"));
+		GrammarAST refArg = new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "aZ09@~_:/[{"));
+		assertNotNull(mangler.mangleRuleName("r", Collections.singletonList(refArg), "sig2"));
+		assertNotNull(mangler.mangleAltLabel("r", "aZ09@~_:/[{"));
+
+		// 3. ParameterizedRuleExpander L236 (isMarkedInline null/2-child/non-inline AT), L425 (empty options map),
+		//    L468 (callNode.token == null) & ParameterizedAstCloner L51-52, L251 (empty options map), L271 (null token)
+		Method isInlM = ParameterizedRuleExpander.class.getDeclaredMethod("isMarkedInline", org.antlr.v4.tool.ast.RuleAST.class);
+		isInlM.setAccessible(true);
+		org.antlr.v4.tool.ast.RuleAST inlRule = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE);
+		inlRule.addChild(new GrammarAST(ANTLRParser.ID));
+		inlRule.getChildren().set(0, null);
+		GrammarAST at2 = new GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		at2.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "init")));
+		at2.addChild(new GrammarAST(new CommonToken(ANTLRParser.ACTION, "{}")));
+		inlRule.addChild(at2);
+		GrammarAST atOther = new GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		atOther.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "other")));
+		inlRule.addChild(atOther);
+		assertEquals(Boolean.FALSE, isInlM.invoke(null, inlRule));
+
+		org.antlr.v4.tool.ast.AltAST emptyMapAlt = new org.antlr.v4.tool.ast.AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		java.lang.reflect.Field optsMapF = org.antlr.v4.tool.ast.GrammarASTWithOptions.class.getDeclaredField("options");
+		optsMapF.setAccessible(true);
+		optsMapF.set(emptyMapAlt, Collections.<String, GrammarAST>emptyMap()); // non-null empty options map -> L425 & cloner L251!
+		Method hasAltOptsM = ParameterizedRuleExpander.class.getDeclaredMethod("hasAltElementOptions", org.antlr.v4.tool.ast.AltAST.class);
+		hasAltOptsM.setAccessible(true);
+		assertEquals(Boolean.FALSE, hasAltOptsM.invoke(null, emptyMapAlt));
+
+		java.lang.reflect.Constructor<ParameterizedRuleExpander> expCtor = ParameterizedRuleExpander.class.getDeclaredConstructor(
+			Grammar.class, GrammarAST.class, boolean.class);
+		expCtor.setAccessible(true);
+		ParameterizedRuleExpander exp = expCtor.newInstance(baseG, (GrammarAST) baseG.ast.getFirstChildWithType(ANTLRParser.RULES), false);
+		ParameterizedAstCloner cloner = new ParameterizedAstCloner(exp, baseG, new ParamRuleMangler(new java.util.HashSet<String>()));
+		assertNotNull(cloner.cloneShallowNode(emptyMapAlt));
+		org.antlr.v4.tool.ast.RuleAST tplNullTok = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE);
+		tplNullTok.addChild(new GrammarAST((CommonToken) null) {
+			@Override public int getType() { return ANTLRParser.RULE_REF; }
+		}); // type == RULE_REF && c.token == null -> cloner L52!
+		assertNotNull(cloner.cloneRuleForInstantiation(tplNullTok, "tpl__m", Collections.<String, GrammarAST>emptyMap()));
+		org.antlr.v4.tool.ast.RuleAST tplNonRef = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE);
+		tplNonRef.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "notRef"))); // i == 0 && type != RULE_REF -> cloner L51!
+		assertNotNull(cloner.cloneRuleForInstantiation(tplNonRef, "tpl__m2", Collections.<String, GrammarAST>emptyMap()));
+
+		GrammarAST tArgsNullTok = new GrammarAST(new CommonToken(ANTLRParser.TEMPLATE_ARGS, "TEMPLATE_ARGS"));
+		GrammarAST nullTokChild = new GrammarAST(new CommonToken(ANTLRParser.ID, "opt"));
+		tArgsNullTok.addChild(nullTokChild);
+		tArgsNullTok.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "opt2"))); // c.token != null -> cloner L271!
+		GrammarAST restoreHost = new org.antlr.v4.tool.ast.RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "r"));
+		restoreHost.g = baseG;
+		restoreHost.addChild(tArgsNullTok);
+		tArgsNullTok.token = null;
+		nullTokChild.token = null; // c.token == null -> cloner L271!
+		cloner.restoreAsElementOptions(restoreHost, tArgsNullTok);
+		assertEquals(ANTLRParser.ELEMENT_OPTIONS, restoreHost.getChild(0).getType());
+
+		// ParameterizedRuleExpander L468 (callNode.token == null in instantiateRule)
+		Class<?> tplDefCls = Class.forName("org.antlr.v4.tool.ParameterizedRuleExpander$TemplateDef");
+		java.lang.reflect.Constructor<?> tplDefCtor = tplDefCls.getDeclaredConstructor(
+			String.class, java.util.List.class, org.antlr.v4.tool.ast.RuleAST.class,
+			org.antlr.v4.tool.ast.BlockAST.class, boolean.class);
+		tplDefCtor.setAccessible(true);
+		Object tplDef = tplDefCtor.newInstance("tpl", Collections.<String>emptyList(), tplNullTok, null, false);
+		Method instRuleM = ParameterizedRuleExpander.class.getDeclaredMethod(
+			"expandMonomorphizedCall", GrammarAST.class, GrammarAST.class, tplDefCls, java.util.List.class, java.util.Map.class, int.class);
+		instRuleM.setAccessible(true);
+		GrammarAST nullCallNode = new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "tpl"));
+		nullCallNode.token = null;
+		GrammarAST callTArgs = new GrammarAST(new CommonToken(ANTLRParser.TEMPLATE_ARGS, "TEMPLATE_ARGS"));
+		nullCallNode.addChild(callTArgs);
+		instRuleM.invoke(exp, nullCallNode, callTArgs, tplDef, Collections.<GrammarAST>emptyList(), Collections.<String, GrammarAST>emptyMap(), 0);
+		assertNotNull(nullCallNode.token);
+
+		// 4. DOTGenerator L136 (null edge target), L162 (null DFAState), L504 (null ATNState)
+		DOTGenerator dotGen = new DOTGenerator(baseG);
+		assertEquals("null", dotGen.getStateLabel((org.antlr.v4.runtime.dfa.DFAState) null));
+		assertEquals("null", dotGen.getStateLabel((org.antlr.v4.runtime.atn.ATNState) null));
+		org.antlr.v4.runtime.dfa.DFA fakeDfa = new org.antlr.v4.runtime.dfa.DFA(baseG.atn.decisionToState.get(0), 0);
+		org.antlr.v4.runtime.dfa.DFAState nullEdgeState = new org.antlr.v4.runtime.dfa.DFAState(
+			fakeDfa, new org.antlr.v4.runtime.atn.ATNConfigSet())
+		{
+			@Override
+			public java.util.Map<Integer, org.antlr.v4.runtime.dfa.DFAState> getEdgeMap() {
+				return Collections.singletonMap(Integer.valueOf(1), (org.antlr.v4.runtime.dfa.DFAState) null);
+			}
+		};
+		fakeDfa.s0.set(nullEdgeState);
+		fakeDfa.states.put(nullEdgeState, nullEdgeState);
+		assertNotNull(dotGen.getDOT(fakeDfa, false));
+
+		// 6. GrammarInterpreterFactory L61 (non-LexerGrammar & LexerGrammar with modes == null)
+		assertNotNull(GrammarInterpreterFactory.createLexerInterpreter(baseG, org.antlr.v4.runtime.CharStreams.fromString("a")));
+		LexerGrammar nullModesLg = new LexerGrammar("lexer grammar NullModes; A : 'a' ;");
+		tool.process(nullModesLg, false);
+		Grammar plainLexG = new Grammar(tool, nullModesLg.ast);
+		plainLexG.atn = nullModesLg.atn;
+		plainLexG.rules = nullModesLg.rules;
+		plainLexG.indexToRule.addAll(nullModesLg.indexToRule);
+		plainLexG.tokenNameToTypeMap.putAll(nullModesLg.tokenNameToTypeMap);
+		plainLexG.typeToTokenList.addAll(nullModesLg.typeToTokenList);
+		assertNotNull(GrammarInterpreterFactory.createLexerInterpreter(plainLexG, org.antlr.v4.runtime.CharStreams.fromString("a")));
+		nullModesLg.modes = null;
+		assertNotNull(GrammarInterpreterFactory.createLexerInterpreter(nullModesLg, org.antlr.v4.runtime.CharStreams.fromString("a")));
+
+		// 7. LeftRecursiveRule L64 & L167 (false before altLabel, then true via super.hasAltSpecificContexts())
+		LeftRecursiveRule lrRule = (LeftRecursiveRule) baseG.getRule("e");
+		assertFalse(lrRule.hasAltSpecificContexts());
+		lrRule.alt[1].ast.altLabel = new GrammarAST(new CommonToken(ANTLRParser.ID, "SuperLbl"));
+		assertTrue(lrRule.hasAltSpecificContexts());
+		assertTrue(lrRule.getAltLabels().containsKey("SuperLbl"));
+
+		// 8. GrammarASTWithOptions L90 (double-quoted option value) & L118 (null vs non-null options),
+		//    GrammarAST L191 (null token in getNodeWithTokenIndex), RuleAST L76 (multi-alt getLexerAction),
+		//    Rule L211 (empty baseContext option)
+		org.antlr.v4.tool.ast.TerminalAST optNode = new org.antlr.v4.tool.ast.TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		assertEquals(0, optNode.getNumberOfOptions());
+		optNode.g = baseG;
+		optNode.setOption("dq", new GrammarAST(new CommonToken(ANTLRParser.STRING_LITERAL, "\"hello\"")));
+		assertEquals(1, optNode.getNumberOfOptions());
+		assertEquals("hello", optNode.getOptionString("dq"));
+
+		GrammarAST nullTokNode = new GrammarAST((CommonToken) null);
+		assertNull(nullTokNode.getNodeWithTokenIndex(0));
+
+		LexerGrammar multiAltLg = new LexerGrammar("lexer grammar MultiAltL;\nA : 'a' 'b' | 'c' 'd' ;\n");
+		assertNull(multiAltLg.getRule("A").ast.getLexerAction());
+
+		assertEquals("r", baseG.getRule("r").getBaseContext());
+
+		// 9. OverlayToolFileSystem L60 (null upper) & L312 (closeLowerOnClose with non-AutoCloseable lower),
+		//    OverlayIndex L110 (lower dir, masked lower file, missing file) & L152 (upperDir == null & regular file)
+		final MemoryToolFileSystem lowerMem = MemoryToolFileSystem.create();
+		lowerMem.createDirectories("/ldir");
+		lowerMem.putText("/ldir/a.txt", "a");
+		ToolFileSystem nonCloseableLower = new ToolFileSystem() {
+			@Override public boolean exists(String p) { return lowerMem.exists(p); }
+			@Override public boolean isDirectory(String p) { return lowerMem.isDirectory(p); }
+			@Override public void createDirectories(String p) throws java.io.IOException { lowerMem.createDirectories(p); }
+			@Override public java.io.InputStream openInputStream(String p) throws java.io.IOException { return lowerMem.openInputStream(p); }
+			@Override public java.io.OutputStream openOutputStream(String p) throws java.io.IOException { return lowerMem.openOutputStream(p); }
+			@Override public String toAbsolutePath(String p) { return lowerMem.toAbsolutePath(p); }
+			@Override public java.util.List<String> list(String p) throws java.io.IOException { return lowerMem.list(p); }
+		};
+		try {
+			new OverlayToolFileSystem(null, nonCloseableLower);
+			fail("expected NullPointerException when upper is null");
+		}
+		catch (NullPointerException expected) {
+			assertNotNull(expected);
+		}
+		OverlayToolFileSystem ov = new OverlayToolFileSystem(MemoryToolFileSystem.create(), nonCloseableLower, "/", true);
+		java.lang.reflect.Field idxF = OverlayToolFileSystem.class.getDeclaredField("index");
+		idxF.setAccessible(true);
+		OverlayIndex ovIdx = (OverlayIndex) idxF.get(ov);
+		assertFalse(ovIdx.isRegularFileMerged("/ldir"));
+		assertFalse(ovIdx.isRegularFileMerged("/missing"));
+		ov.delete("/ldir/a.txt");
+		assertFalse(ovIdx.isRegularFileMerged("/ldir/a.txt"));
+		assertTrue(ov.list("/ldir").isEmpty());
+		try (java.io.OutputStream uos = ov.openOutputStream("/ufile")) {
+			uos.write('x');
+		}
+		assertTrue(ovIdx.listMerged("/ufile").isEmpty()); // upperDir != null && !upperDir.isDirectory() -> L152!
+		ov.close();
+	}
 }

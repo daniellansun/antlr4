@@ -294,4 +294,236 @@ public class TestCovCodegenStaticDfaDeep {
 		List<String> natSegs = StaticLexerDfaBuilder.buildEncodedSegments(natAtn);
 		assertNotNull(natSegs);
 	}
+
+	@Test
+	public void testStaticParserClosurePrecedenceAndBuilderDeepEdges() throws Exception {
+		ATN pAtn = compileParserAtn(
+			"grammar SpEdges;\n" +
+			"start : amb1 | amb2 | c1 | c2 ;\n" +
+			"amb1 : A B | A B ;\n" +
+			"amb2 : A C | A D ;\n" +
+			"c1 : sub C ; c2 : sub D ; sub : A B | A B ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ;\n");
+
+		// 1. EncodedFlatTable.hashCode with hasSllConflicts = true & TaintedState.equals per-field diffs
+		StaticParserDfaBuilder.EncodedFlatTable sllTbl = new StaticParserDfaBuilder.EncodedFlatTable(
+			2, 2, 1, true, new byte[]{0, 1}, new short[]{-2, -3}, new short[]{-2, -3, -2, -3});
+		assertTrue(sllTbl.hashCode() != 0);
+
+		org.antlr.v4.runtime.atn.ATNState st0 = pAtn.states.get(0);
+		org.antlr.v4.runtime.atn.ATNState st1 = pAtn.states.get(1);
+		ATNConfigSet ex1 = new ATNConfigSet();
+		ex1.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL));
+		ATNConfigSet ex2 = new ATNConfigSet();
+		ex2.add(org.antlr.v4.runtime.atn.ATNConfig.create(st1, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL));
+		ATNConfigSet wi1 = new ATNConfigSet();
+		ATNConfigSet wi2 = new ATNConfigSet();
+		wi2.add(org.antlr.v4.runtime.atn.ATNConfig.create(st1, 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL));
+		StaticParserDfaBuilder.TaintedState baseTs = new StaticParserDfaBuilder.TaintedState(ex1, wi1, false, false, false);
+		assertNotEquals(baseTs, new StaticParserDfaBuilder.TaintedState(ex1, wi1, true, false, false));
+		assertNotEquals(baseTs, new StaticParserDfaBuilder.TaintedState(ex1, wi1, false, true, false));
+		assertNotEquals(baseTs, new StaticParserDfaBuilder.TaintedState(ex1, wi1, false, false, true));
+		assertNotEquals(baseTs, new StaticParserDfaBuilder.TaintedState(ex2, wi1, false, false, false));
+		assertNotEquals(baseTs, new StaticParserDfaBuilder.TaintedState(ex1, wi2, false, false, false));
+		// Forced hash collision with differing flags/configs to exercise every && term in TaintedState.equals
+		StaticParserDfaBuilder.TaintedState colTs = new StaticParserDfaBuilder.TaintedState(ex2, wi2, false, false, false);
+		org.antlr.v4.codegen.CodegenTestSupport.setField(colTs, "hash", Integer.valueOf(baseTs.hash));
+		assertNotEquals(baseTs, colTs);
+		StaticParserDfaBuilder.TaintedState colTsW = new StaticParserDfaBuilder.TaintedState(ex1, wi2, false, false, false);
+		org.antlr.v4.codegen.CodegenTestSupport.setField(colTsW, "hash", Integer.valueOf(baseTs.hash));
+		assertNotEquals(baseTs, colTsW);
+		StaticParserDfaBuilder.TaintedState colTsF = new StaticParserDfaBuilder.TaintedState(ex1, wi1, true, false, false);
+		org.antlr.v4.codegen.CodegenTestSupport.setField(colTsF, "hash", Integer.valueOf(baseTs.hash));
+		assertNotEquals(baseTs, colTsF);
+
+		// 2. StaticParserDfaBuilder: negative maxTokenType, classifyState edges (hasPredicates, card==0, minAlt>MAX_DIRECT_ALT,
+		//    widened with mixed exact alts), classifyConflict empty minCtx, verifyOtherAltsSubsumed EMPTY_FULL/EMPTY_LOCAL,
+		//    and compressAndPack colHash collision!
+		ATN negTokAtn = new ATN(ATNType.PARSER, -1);
+		negTokAtn.decisionToState.add(new org.antlr.v4.runtime.atn.BasicBlockStartState());
+		assertNull(StaticParserDfaBuilder.buildEncodedSegments(negTokAtn));
+
+		org.antlr.v4.runtime.atn.PredictionContextCache pcc = new org.antlr.v4.runtime.atn.PredictionContextCache();
+		Class<?>[] clsSig = new Class<?>[]{StaticParserDfaBuilder.TaintedState.class, org.antlr.v4.runtime.atn.PredictionContextCache.class};
+		// hasPredicates == true -> EDGE_BAIL (-1)
+		assertEquals((short) -1, ((Short) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyState", clsSig,
+			new StaticParserDfaBuilder.TaintedState(ex1, wi1, true, false, false), pcc)).shortValue());
+		// card == 0 -> EDGE_BAIL (-1)
+		assertEquals((short) -1, ((Short) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyState", clsSig,
+			new StaticParserDfaBuilder.TaintedState(new ATNConfigSet(), new ATNConfigSet(), false, false, false), pcc)).shortValue());
+		// minAlt > MAX_DIRECT_ALT (20000) -> EDGE_BAIL (-1)
+		ATNConfigSet bigAlt = new ATNConfigSet();
+		bigAlt.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 20000, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL));
+		assertEquals((short) -1, ((Short) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyState", clsSig,
+			new StaticParserDfaBuilder.TaintedState(bigAlt, new ATNConfigSet(), false, false, false), pcc)).shortValue());
+		// classifyConflict with empty minCtxByState -> CONFLICT_NONE (0)
+		java.util.BitSet allAlts = new java.util.BitSet();
+		allAlts.set(1);
+		allAlts.set(2);
+		assertEquals(0, ((Integer) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyConflict",
+			new Class<?>[]{StaticParserDfaBuilder.TaintedState.class, java.util.BitSet.class, int.class,
+				org.antlr.v4.runtime.atn.PredictionContextCache.class},
+			new StaticParserDfaBuilder.TaintedState(wi2, new ATNConfigSet(), false, false, false),
+			allAlts, Integer.valueOf(1), pcc)).intValue());
+
+		// verifyOtherAltsSubsumed: minCtx == EMPTY_FULL vs cCtx == EMPTY_LOCAL vs joined != minCtx
+		org.antlr.v4.runtime.atn.PredictionContext ctxA =
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL.appendContext(5, pcc);
+		org.antlr.v4.runtime.atn.PredictionContext ctxB =
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL.appendContext(6, pcc);
+		ATNConfigSet subSet1 = new ATNConfigSet();
+		subSet1.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL));
+		subSet1.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 2, ctxA));
+		assertEquals((short) 0, ((Short) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyState", clsSig,
+			new StaticParserDfaBuilder.TaintedState(subSet1, new ATNConfigSet(), false, false, false), pcc)).shortValue());
+
+		ATNConfigSet subSet2 = new ATNConfigSet();
+		subSet2.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, ctxA));
+		subSet2.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL));
+		assertEquals((short) 0, ((Short) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyState", clsSig,
+			new StaticParserDfaBuilder.TaintedState(subSet2, new ATNConfigSet(), false, false, false), pcc)).shortValue());
+
+		// minCtx = join(ctxA, ctxB), alt 2 has ctxA -> subsumed (joined.equals(minCtx)), but minCtx != altCtx -> CONFLICT_SLL
+		ATNConfigSet subSet3 = new ATNConfigSet();
+		subSet3.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, ctxA));
+		subSet3.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, ctxB));
+		subSet3.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 2, ctxA));
+		short sllRes = ((Short) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaBuilder.class, "classifyState", clsSig,
+			new StaticParserDfaBuilder.TaintedState(subSet3, new ATNConfigSet(), false, false, false), pcc)).shortValue();
+		assertTrue("Expected SLL conflict encoding (< -16384), got " + sllRes, sllRes < -16384);
+
+		// compressAndPack colHash collision: 2 nodes, sym 0 = [-1, 1] -> 31*(31-1)+1 = 931; sym 1 = [0, -30] -> 31*31-30 = 931!
+		StaticParserDfaBuilder.BuildNode bn0 = new StaticParserDfaBuilder.BuildNode(1, 0, baseTs, 3);
+		StaticParserDfaBuilder.BuildNode bn1 = new StaticParserDfaBuilder.BuildNode(2, 1, baseTs, 3);
+		bn0.edges[0] = -1; bn1.edges[0] = 1;
+		bn0.edges[1] = 0;  bn1.edges[1] = -30;
+		bn0.edges[2] = -2; bn1.edges[2] = -2;
+		StaticParserDfaBuilder.EncodedFlatTable packedCol = (StaticParserDfaBuilder.EncodedFlatTable)
+			org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+				StaticParserDfaBuilder.class, "compressAndPack",
+				new Class<?>[]{List.class, int.class, boolean.class},
+				Arrays.asList(bn0, bn1), Integer.valueOf(3), Boolean.FALSE);
+		assertNotNull(packedCol);
+		assertNotEquals(packedCol.tokenClass[0], packedCol.tokenClass[1]);
+
+		// 3. StaticParserDfaClosure.VisitKey.equals all field branches & applyPrecedenceFilter ctx mismatch
+		Class<?> vkCls = Class.forName("org.antlr.v4.codegen.staticdfa.StaticParserDfaClosure$VisitKey");
+		Class<?>[] vkSig = new Class<?>[]{org.antlr.v4.runtime.atn.ATNConfig.class, int.class, boolean.class, boolean.class, boolean.class};
+		org.antlr.v4.runtime.atn.ATNConfig cfg1 = org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, ctxA);
+		org.antlr.v4.runtime.atn.ATNConfig cfg2 = org.antlr.v4.runtime.atn.ATNConfig.create(st1, 1, ctxA);
+		Object vk0 = org.antlr.v4.codegen.CodegenTestSupport.newInstance(vkCls, vkSig, cfg1, Integer.valueOf(0), Boolean.FALSE, Boolean.FALSE, Boolean.FALSE);
+		assertEquals(vk0, vk0);
+		assertNotEquals(vk0, "not-a-key");
+		int h0 = vk0.hashCode();
+		Object[] diffs = {
+			org.antlr.v4.codegen.CodegenTestSupport.newInstance(vkCls, vkSig, cfg1, Integer.valueOf(1), Boolean.FALSE, Boolean.FALSE, Boolean.FALSE),
+			org.antlr.v4.codegen.CodegenTestSupport.newInstance(vkCls, vkSig, cfg1, Integer.valueOf(0), Boolean.TRUE, Boolean.FALSE, Boolean.FALSE),
+			org.antlr.v4.codegen.CodegenTestSupport.newInstance(vkCls, vkSig, cfg1, Integer.valueOf(0), Boolean.FALSE, Boolean.TRUE, Boolean.FALSE),
+			org.antlr.v4.codegen.CodegenTestSupport.newInstance(vkCls, vkSig, cfg1, Integer.valueOf(0), Boolean.FALSE, Boolean.FALSE, Boolean.TRUE),
+			org.antlr.v4.codegen.CodegenTestSupport.newInstance(vkCls, vkSig, cfg2, Integer.valueOf(0), Boolean.FALSE, Boolean.FALSE, Boolean.FALSE)
+		};
+		for (Object d : diffs) {
+			assertNotEquals(vk0, d);
+			org.antlr.v4.codegen.CodegenTestSupport.setField(d, "hash", Integer.valueOf(h0));
+			assertNotEquals(vk0, d);
+		}
+
+		// applyPrecedenceFilter: alt 1 and alt 2 on same state with different contexts -> alt 2 preserved!
+		ATNConfigSet pfIn = new ATNConfigSet();
+		pfIn.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 1, ctxA));
+		pfIn.add(org.antlr.v4.runtime.atn.ATNConfig.create(st0, 2, ctxB));
+		ATNConfigSet pfOut = (ATNConfigSet) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			StaticParserDfaClosure.class, "applyPrecedenceFilter", new Class<?>[]{ATNConfigSet.class}, pfIn);
+		assertEquals(2, pfOut.size());
+
+		// 4. StaticPrecedenceDfaBuilder:
+		//    - >64 cutoffs rejected (L80)
+		//    - custom isEpsilon() non-EPSILON transition rejected (L175-176)
+		//    - widened s0 -> bucketToTable[b] = 0 (L117-119)
+		//    - 64 distinct cutoffs -> 65 unique buckets -> bucket 64 hits uniqueTables.size() >= MAX_CUTOFFS (L132-134)!
+		org.antlr.v4.runtime.atn.StarLoopEntryState tooManyCutoffs = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		tooManyCutoffs.precedenceRuleDecision = true;
+		for (int c = 1; c <= 65; c++) {
+			org.antlr.v4.runtime.atn.BasicState bs = new org.antlr.v4.runtime.atn.BasicState();
+			tooManyCutoffs.addTransition(new org.antlr.v4.runtime.atn.PrecedencePredicateTransition(bs, c));
+		}
+		assertNull(StaticPrecedenceDfaBuilder.buildPrecedenceDecision(pAtn, tooManyCutoffs, 10));
+
+		org.antlr.v4.runtime.atn.StarLoopEntryState weirdEps = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		weirdEps.precedenceRuleDecision = true;
+		weirdEps.addTransition(new org.antlr.v4.runtime.atn.Transition(new org.antlr.v4.runtime.atn.BasicState()) {
+			@Override public int getSerializationType() { return org.antlr.v4.runtime.atn.Transition.ATOM; }
+			@Override public boolean isEpsilon() { return true; }
+			@Override public boolean matches(int symbol, int minVocabSymbol, int maxVocabSymbol) { return false; }
+		});
+		assertNull(StaticPrecedenceDfaBuilder.buildPrecedenceDecision(pAtn, weirdEps, 10));
+
+		// Build synthetic ATN with 64 cutoffs (1..64) where every cutoff bucket produces a distinct table -> 65th bucket capped!
+		ATN cap64Atn = new ATN(ATNType.PARSER, 70);
+		org.antlr.v4.runtime.atn.RuleStartState rStart = new org.antlr.v4.runtime.atn.RuleStartState();
+		org.antlr.v4.runtime.atn.RuleStopState rStop = new org.antlr.v4.runtime.atn.RuleStopState();
+		rStart.stopState = rStop;
+		rStart.ruleIndex = 0;
+		rStop.ruleIndex = 0;
+		cap64Atn.addState(rStart);
+		cap64Atn.addState(rStop);
+		org.antlr.v4.runtime.atn.StarLoopEntryState sle64 = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		sle64.precedenceRuleDecision = true;
+		sle64.ruleIndex = 0;
+		cap64Atn.addState(sle64);
+		org.antlr.v4.runtime.atn.BasicState alt1Hub = new org.antlr.v4.runtime.atn.BasicState();
+		alt1Hub.ruleIndex = 0;
+		cap64Atn.addState(alt1Hub);
+		org.antlr.v4.runtime.atn.BasicState alt2End = new org.antlr.v4.runtime.atn.BasicState();
+		alt2End.ruleIndex = 0;
+		cap64Atn.addState(alt2End);
+		sle64.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(alt1Hub));
+		sle64.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(alt2End));
+		// alt 2 accepts token 66 (so even bucket 0 where no prec satisfies has an accept cell on tok 66!)
+		org.antlr.v4.runtime.atn.BasicState alt2After = new org.antlr.v4.runtime.atn.BasicState();
+		alt2After.ruleIndex = 0;
+		cap64Atn.addState(alt2After);
+		alt2End.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(alt2After, 66));
+		for (int c = 1; c <= 64; c++) {
+			org.antlr.v4.runtime.atn.BasicState pTarget = new org.antlr.v4.runtime.atn.BasicState();
+			org.antlr.v4.runtime.atn.BasicState afterTok = new org.antlr.v4.runtime.atn.BasicState();
+			pTarget.ruleIndex = 0;
+			afterTok.ruleIndex = 0;
+			cap64Atn.addState(pTarget);
+			cap64Atn.addState(afterTok);
+			alt1Hub.addTransition(new org.antlr.v4.runtime.atn.PrecedencePredicateTransition(pTarget, c));
+			pTarget.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(afterTok, c));
+		}
+		cap64Atn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[]{rStart};
+		cap64Atn.ruleToStopState = new org.antlr.v4.runtime.atn.RuleStopState[]{rStop};
+		StaticPrecedenceDfaBuilder.EncodedPrecedenceEntry capEntry =
+			StaticPrecedenceDfaBuilder.buildPrecedenceDecision(cap64Atn, sle64, 72);
+		assertNotNull(capEntry);
+		assertEquals(64, capEntry.tables.size());
+		assertEquals(0, capEntry.bucketToTable[64]);
+
+		// Precedence bucket whose start state fails computeStartState (returns null due to deep rule-call widening)
+		ATN widePrecAtn = compileParserAtn(
+			"grammar WidePrec;\n" +
+			"e : e '+' e | e '-' e | A ;\n" +
+			"r1 : r2 ; r2 : r3 ; r3 : r4 ; r4 : r5 ; r5 : r6 ; r6 : A ;\n" +
+			"A : 'a' ;\n");
+		// Connect a synthetic StarLoopEntryState -> PrecedencePredicateTransition(1) -> RuleTransition chain of depth 6
+		org.antlr.v4.runtime.atn.StarLoopEntryState wideSle = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		wideSle.precedenceRuleDecision = true;
+		wideSle.ruleIndex = 0;
+		org.antlr.v4.runtime.atn.BasicState p1 = new org.antlr.v4.runtime.atn.BasicState();
+		org.antlr.v4.runtime.atn.BasicState follow1 = new org.antlr.v4.runtime.atn.BasicState();
+		wideSle.addTransition(new org.antlr.v4.runtime.atn.PrecedencePredicateTransition(p1, 1));
+		// Use existing RuleStartState of r1 (index 1), which chains r1->r2->r3->r4->r5->r6 (> MAX_EXACT_DEPTH=4)!
+		p1.addTransition(new org.antlr.v4.runtime.atn.RuleTransition(widePrecAtn.ruleToStartState[1], 1, 0, follow1));
+		assertNull(StaticPrecedenceDfaBuilder.buildPrecedenceDecision(widePrecAtn, wideSle, widePrecAtn.maxTokenType + 2));
+	}
 }

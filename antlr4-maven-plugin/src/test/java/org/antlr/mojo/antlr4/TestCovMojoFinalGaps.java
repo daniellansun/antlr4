@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -246,7 +246,7 @@ public class TestCovMojoFinalGaps {
 				deps.getDependencyRecords().containsKey(dep1));
 			assertEquals(1, deps.getDependencyRecords().get(dep1).usages.size());
 
-			// Null outputDirectory guard in resolveOutputDirRealPath
+			// Null outputDirectory guard in resolveOutputDirRealPath (via both pruneDeletedGrammars & pruneStaleOutputs L307-308!)
 			GrammarDependencies nullOutDeps = new GrammarDependencies(
 				srcDir, libDir, null, Collections.<String>emptyList(), statusFile, "cfg-f", log);
 			Map<String, StaleOutputPruner.DeletedGrammarSnapshot> nonOutSnap =
@@ -254,6 +254,150 @@ public class TestCovMojoFinalGaps {
 					new StaleOutputPruner.DeletedGrammarSnapshot("sha",
 						new LinkedHashSet<String>(Arrays.asList("abs:/ignore", "out:X.java"))));
 			assertFalse(StaleOutputPruner.pruneDeletedGrammars(nullOutDeps, nonOutSnap, true).stateDirty);
+			assertTrue(StaleOutputPruner.pruneStaleOutputs(nullOutDeps, mainG, Collections.singleton("out:X.java")).isEmpty());
+
+			// GrammarDependencies: isSameSourceDirectory (null sourceDir / null loadedSourceDir),
+			// empty save with null statusFile, save with null parent, and save with null sourceDirectory
+			GrammarDependencies nullSrcDeps = new GrammarDependencies(
+				null, null, outDir, Collections.<String>emptyList(), null, "cfg-f", log);
+			assertFalse(nullSrcDeps.isSameSourceDirectory());
+			nullSrcDeps.save(); // empty records + null statusFile -> safe no-op
+			File nullSrcStatus = tmpDir.resolve("null-src-status.properties").toFile();
+			File nullParentStatus = new File(nullSrcStatus.getAbsolutePath()) {
+				@Override
+				public File getParentFile() {
+					return null;
+				}
+			};
+			GrammarDependencies nullSrcSave = new GrammarDependencies(
+				null, null, outDir, Collections.<String>emptyList(), nullParentStatus, "cfg-f", log);
+			nullSrcSave.getGrammarRecords().put("G.g4", new GrammarDependencies.GrammarRecord("sha-g"));
+			nullSrcSave.save();
+			assertTrue(nullSrcStatus.isFile());
+			GrammarDependencies reloadNoSrc = new GrammarDependencies(
+				srcDir, libDir, outDir, Collections.<String>emptyList(), nullSrcStatus, "cfg-f", log);
+			assertFalse("Status file saved without source.dir must report isSameSourceDirectory() == false",
+				reloadNoSrc.isSameSourceDirectory());
+
+			// StaleOutputPruner: isSafeExecutionId ASCII boundary chars, allowDiskDelete && rec == null,
+			// collectSurvivingOutputs with null record value, and outputDirExists && outputDirReal == null
+			for (String unsafe : new String[] { "bad/char", "bad:char", "bad{char", "bad@char" }) {
+				assertTrue(StaleOutputPruner.statusFileName(new MojoExecution(null, unsafe))
+					.startsWith("dependencies-h-"));
+			}
+			assertEquals("dependencies-az09-_.properties",
+				StaleOutputPruner.statusFileName(new MojoExecution(null, "az09-_")));
+
+			File matchedStatus = tmpDir.resolve("matched-status.properties").toFile();
+			GrammarDependencies seed = new GrammarDependencies(
+				srcDir, libDir, outDir, Collections.<String>emptyList(), matchedStatus, "cfg-m", log);
+			seed.getGrammarRecords().put("Keep.g4", new GrammarDependencies.GrammarRecord("sha-k"));
+			seed.save();
+			GrammarDependencies allowDeps = new GrammarDependencies(
+				srcDir, libDir, outDir, Collections.<String>emptyList(), matchedStatus, "cfg-m", log);
+			assertTrue(allowDeps.isSameOutputDirectory() && allowDeps.isSameSourceDirectory());
+			allowDeps.getGrammarRecords().put("NullDel.g4", null);
+			allowDeps.getGrammarRecords().put("NullSurvive.g4", null);
+			Map<String, StaleOutputPruner.DeletedGrammarSnapshot> allowSnaps =
+				StaleOutputPruner.snapshotDeletedGrammars(
+					allowDeps, Arrays.asList(new File(srcDir, "Keep.g4"), new File(srcDir, "NullSurvive.g4")));
+			assertTrue(allowSnaps.containsKey("NullDel.g4"));
+			assertTrue(allowSnaps.get("NullDel.g4").outRefs.isEmpty());
+			StaleOutputPruner.pruneDeletedGrammars(allowDeps, allowSnaps, false);
+
+			// Phantom outputDir (exists() == true while toRealPath() throws IOException) -> outputDirReal == null
+			// plus null snap.sha256 -> retry record uses RETRY_PLACEHOLDER_SHA256
+			File phantomOut = new File(tmpDir.toFile(), "phantom-missing-out") {
+				@Override
+				public boolean exists() {
+					return true;
+				}
+			};
+			GrammarDependencies phantomDeps = new GrammarDependencies(
+				srcDir, libDir, phantomOut, Collections.<String>emptyList(), matchedStatus, "cfg-m", log);
+			Map<String, StaleOutputPruner.DeletedGrammarSnapshot> phantomSnaps =
+				Collections.singletonMap("Ghost.g4",
+					new StaleOutputPruner.DeletedGrammarSnapshot(null, Collections.singleton("out:Ghost.java")));
+			StaleOutputPruner.PruneResult phantomRes =
+				StaleOutputPruner.pruneDeletedGrammars(phantomDeps, phantomSnaps, false);
+			assertTrue(phantomRes.stateDirty);
+			assertTrue(phantomRes.deletedFiles.isEmpty());
+			assertNotNull(phantomDeps.getGrammarRecords().get("Ghost.g4"));
+			assertFalse(phantomDeps.getGrammarRecords().get("Ghost.g4").sha256.isEmpty());
+		}
+		finally {
+			deleteTree(tmpDir);
+		}
+	}
+
+	@Test
+	public void testPrunerSymlinkEscapeAndBrokenLinkFailClosed() throws Exception {
+		Path tmpDir = Files.createTempDirectory("mojo-sec-fin");
+		try {
+			File srcDir = tmpDir.resolve("src").toFile();
+			File libDir = tmpDir.resolve("lib").toFile();
+			File outDir = tmpDir.resolve("out").toFile();
+			File statusFile = tmpDir.resolve("status/matched-status.properties").toFile();
+			assertTrue(srcDir.mkdirs() && libDir.mkdirs() && outDir.mkdirs() && statusFile.getParentFile().mkdirs());
+			SilentLog log = new SilentLog();
+
+			File mainG = new File(srcDir, "Main.g4");
+			Files.write(mainG.toPath(), "grammar Main; r : 'a' ;\n".getBytes(StandardCharsets.UTF_8));
+			GrammarDependencies seed = new GrammarDependencies(
+				srcDir, libDir, outDir, Collections.<String>emptyList(), statusFile, "cfg-s", log);
+			seed.getGrammarRecords().put("Main.g4", new GrammarDependencies.GrammarRecord("sha-m"));
+			seed.save();
+			GrammarDependencies allowDeps = new GrammarDependencies(
+				srcDir, libDir, outDir, Collections.<String>emptyList(), statusFile, "cfg-s", log);
+			assertTrue(allowDeps.isSameOutputDirectory() && allowDeps.isSameSourceDirectory());
+
+			// Symlinked subdirectory inside outDir pointing outside outDir with matching src/out dirs ->
+			// pruneSingleStaleOutput refuses delete (!realCandidate.startsWith(outputDirReal))
+			Path outsideDir = Files.createTempDirectory("mojo-prune-outside");
+			try {
+				Path outsideFile = outsideDir.resolve("Escape.java");
+				Files.write(outsideFile, "// outside\n".getBytes(StandardCharsets.UTF_8));
+				Path linkDir = outDir.toPath().resolve("linked");
+				boolean linkCreated = false;
+				try {
+					Files.createSymbolicLink(linkDir, outsideDir);
+					linkCreated = true;
+				}
+				catch (UnsupportedOperationException | IOException ignored) {
+					// Non-privileged Windows environments may disallow symlinks
+				}
+				if (linkCreated) {
+					List<File> pruned = StaleOutputPruner.pruneStaleOutputs(
+						allowDeps, mainG, Collections.singleton("out:linked/Escape.java"));
+					assertTrue("Must refuse to delete file escaping outputDirectory via symlinked parent", pruned.isEmpty());
+					assertTrue("Outside file must remain intact", Files.exists(outsideFile));
+				}
+			}
+			finally {
+				deleteTree(outsideDir);
+			}
+
+			// GrammarFileScanner broken symlink re-stat fail-closed path
+			Path scanDir = tmpDir.resolve("scan-broken");
+			Files.createDirectories(scanDir);
+			Path brokenLink = scanDir.resolve("Broken.g4");
+			boolean brokenCreated = false;
+			try {
+				Files.createSymbolicLink(brokenLink, scanDir.resolve("DoesNotExist.g4"));
+				brokenCreated = true;
+			}
+			catch (UnsupportedOperationException | IOException ignored) {
+				// Non-privileged Windows environments may disallow symlinks
+			}
+			if (brokenCreated) {
+				try {
+					GrammarFileScanner.scan(scanDir.toFile(), Collections.singleton("**/*.g4"), Collections.<String>emptySet());
+					fail("Expected IOException for broken symbolic link");
+				}
+				catch (IOException expected) {
+					assertNotNull(expected);
+				}
+			}
 		}
 		finally {
 			deleteTree(tmpDir);

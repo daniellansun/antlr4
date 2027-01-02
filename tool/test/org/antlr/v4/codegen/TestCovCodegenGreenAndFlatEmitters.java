@@ -393,4 +393,164 @@ public class TestCovCodegenGreenAndFlatEmitters {
 		}
 		assertTrue("Expected outlined helper method rendered by FlatCstRuleEmitter", sawOutlined);
 	}
+
+	@Test
+	public void testIter4SurgicalFlatBroadEligibilityAndEmitterTailBranches() throws Exception {
+		// 1) FlatCstBroadEligibilityHelper L116-117 (null Rule in g.rules), L147 (name+Flat collision, args),
+		//    L244 (ctx-dep predicate), L361 (PredAST referencing parser ctx & reserved _fc),
+		//    L401 (island calling callee that inspects parent -> transitive rejection!)
+		String broadG =
+			"grammar BroadTail;\n" +
+			"start : okCall foo fooFlat ctxPredBad predDollar predDollarComment predRes islandOuter EOF ;\n" +
+			"okCall : ID ;\n" +
+			"foo : ID ;\n" +
+			"fooFlat : ID ;\n" +
+			"ctxPredBad : { _localctx != null }? ID ;\n" +
+			"predDollar : x=ID { $x != null }? ;\n" +
+			"predDollarComment : { true /* $ */ }? ID ;\n" +
+			"predRes : { _fc != null }? ID ;\n" +
+			"islandOuter returns [int v] : islandLeaf ;\n" +
+			"islandLeaf : ID { Object p = _ctx.getParent(); } ;\n" +
+			"ID : [a-z]+ ;\n";
+		BuiltModel bm = buildModel(broadG, "-flat-cst");
+		// Set empty outlinedAltHelpers on okCall -> hits FlatCstBroadEligibilityHelper L268 isEmpty()==true!
+		for (RuleFunction rf : bm.file.parser.funcs) {
+			if ("okCall".equals(rf.name)) {
+				rf.outlinedAltHelpers = Collections.<OutlinedAltHelper>emptyList();
+			}
+		}
+		FlatCstBroadEligibilityHelper.Plan plan =
+			FlatCstBroadEligibilityHelper.analyze(bm.g, bm.file.parser.funcs);
+		assertTrue(plan.entryEligible.contains("okCall"));
+		assertFalse("foo collides with fooFlat -> excluded from entryEligible (L147)",
+			plan.entryEligible.contains("foo"));
+		assertFalse("ctxPredBad must be rejected (L244)", plan.directEligible.contains("ctxPredBad"));
+		assertFalse("predDollar must be rejected (L361)", plan.directEligible.contains("predDollar"));
+		assertFalse("predDollarComment must be rejected by $ scan (L361)", plan.directEligible.contains("predDollarComment"));
+		assertFalse("predRes must be rejected (L361)", plan.directEligible.contains("predRes"));
+		assertFalse("islandOuter calling parent-inspecting leaf must be rejected (L401)",
+			plan.bridgeableIslands.contains("islandOuter"));
+
+		// 2) FlatCstEligibilityAnalyzer L119 (empty g.rules), L164 (0-child ast), L212 (ruleRefsInActions only)
+		Grammar ruleRefG = loadOnly(
+			"grammar RuleRefActOnly;\n" +
+			"start : sub { String t = $sub.text; } ;\n" +
+			"sub : ID ;\n" +
+			"ID : [a-z]+ ;\n");
+		FlatCstEligibilityAnalyzer.Result rrRes = FlatCstEligibilityAnalyzer.analyze(ruleRefG);
+		assertFalse(rrRes.eligible);
+		assertTrue(rrRes.reasons.get(0).detail.contains("embedded action"));
+
+		Rule subRule = ruleRefG.getRule("sub");
+		org.antlr.v4.tool.ast.RuleAST savedSubAst = subRule.ast;
+		try {
+			subRule.ast = new org.antlr.v4.tool.ast.RuleAST(
+				new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.RULE, "RULE"));
+			assertFalse(FlatCstEligibilityAnalyzer.analyze(ruleRefG).eligible);
+		}
+		finally {
+			subRule.ast = savedSubAst;
+		}
+		java.util.LinkedHashMap<String, Rule> savedRules = new java.util.LinkedHashMap<String, Rule>(ruleRefG.rules);
+		try {
+			ruleRefG.rules.clear();
+			assertFalse(FlatCstEligibilityAnalyzer.analyze(ruleRefG).eligible);
+		}
+		finally {
+			ruleRefG.rules.putAll(savedRules);
+		}
+
+		// 3) FlatCstOpEmitter L434 (MatchSet with setContainsEOF==true, both normal and inverted)
+		//    & FlatCstChoiceEmitter L390 (force_atn==true) & L446 (MatchSet does NOT contain all verifiedLook)
+		//    & FlatCstRuleEmitter L341 (broad-mode rule with non-empty catch exceptions)
+		BuiltModel flatM = buildModel(
+			"grammar FlatOpTail;\n" +
+			"start : setRule broadCatch EOF ;\n" +
+			"setRule : (A | B) | C ;\n" +
+			"broadCatch locals [int x] : A ; catch [RecognitionException re] { x = 1; }\n" +
+			"A:'a'; B:'b'; C:'c';\n", "-flat-cst");
+		RuleFunction setRf = flatM.file.parser.funcs.get(1);
+		EmitContext ctx = new EmitContext(flatM.file.parser, flatM.g, setRf, false);
+		org.antlr.v4.tool.ast.GrammarAST eofSetAst = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.SET, "SET"));
+		org.antlr.v4.runtime.atn.BasicState eofSetState = new org.antlr.v4.runtime.atn.BasicState();
+		eofSetState.stateNumber = 99;
+		IntervalSet eofIv = IntervalSet.of(org.antlr.v4.runtime.Token.EOF);
+		eofIv.add(1);
+		eofSetState.addTransition(new org.antlr.v4.runtime.atn.SetTransition(eofSetState, eofIv));
+		eofSetAst.atnState = eofSetState;
+		MatchSet eofMs;
+		org.antlr.v4.codegen.model.MatchNotSet eofNotMs;
+		flatM.factory.getController().pushCurrentRule(setRf);
+		try {
+			eofMs = new MatchSet(flatM.factory, eofSetAst);
+			eofNotMs = new org.antlr.v4.codegen.model.MatchNotSet(flatM.factory, eofSetAst);
+		}
+		finally {
+			flatM.factory.getController().popCurrentRule();
+		}
+		StringWriter msSw = new StringWriter();
+		DirectJavaWriter msDw = new DirectJavaWriter(msSw, "\n", -1);
+		FlatCstOpEmitter.emitSrcOp(msDw, ctx, eofMs);
+		msDw.nl();
+		FlatCstOpEmitter.emitSrcOp(msDw, ctx, eofNotMs);
+		assertTrue(msSw.toString().contains("matchSetEOF("));
+		assertTrue(msSw.toString().contains("matchSet("));
+
+		// FlatCstChoiceEmitter L446: MatchSet whose transition set {A} does NOT contain verifiedLook {A, B}
+		LL1AltBlock realLl1 = null;
+		for (SrcOp op : setRf.code) {
+			if (op instanceof LL1AltBlock) realLl1 = (LL1AltBlock) op;
+		}
+		assertNotNull(realLl1);
+		org.antlr.v4.tool.ast.GrammarAST narrowSetAst = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.SET, "SET"));
+		org.antlr.v4.runtime.atn.BasicState narrowState = new org.antlr.v4.runtime.atn.BasicState();
+		narrowState.stateNumber = 100;
+		narrowState.addTransition(new org.antlr.v4.runtime.atn.SetTransition(narrowState, IntervalSet.of(1)));
+		narrowSetAst.atnState = narrowState;
+		MatchSet narrowMs;
+		flatM.factory.getController().pushCurrentRule(setRf);
+		try {
+			narrowMs = new MatchSet(flatM.factory, narrowSetAst);
+		}
+		finally {
+			flatM.factory.getController().popCurrentRule();
+		}
+		CodeBlockForAlt narrowArm = new CodeBlockForAlt(flatM.factory);
+		narrowArm.ops = Collections.<SrcOp>singletonList(narrowMs);
+		CodeBlockForAlt cArm = new CodeBlockForAlt(flatM.factory);
+		cArm.ops = Collections.<SrcOp>emptyList();
+		LL1AltBlock narrowLl1 = new LL1AltBlock(flatM.factory, realLl1.ast, Arrays.asList(narrowArm, cArm));
+		narrowLl1.decision = realLl1.decision;
+		narrowLl1.altLook = Arrays.asList(new String[] { "A", "B" }, new String[] { "C" });
+		StringWriter nSw = new StringWriter();
+		FlatCstChoiceEmitter.emitLL1AltBlock(new DirectJavaWriter(nSw, "\n", -1), ctx, narrowLl1);
+		assertFalse("Narrow MatchSet must not be marked verified consume", nSw.toString().contains(".consume(100)"));
+
+		// FlatCstChoiceEmitter L390: force_atn == true
+		boolean savedForceAtn = flatM.g.tool.force_atn;
+		try {
+			flatM.g.tool.force_atn = true;
+			FlatCstChoiceEmitter.emitLL1AltBlock(new DirectJavaWriter(new StringWriter(), "\n", -1), ctx, narrowLl1);
+		}
+		finally {
+			flatM.g.tool.force_atn = savedForceAtn;
+		}
+
+		// FlatCstRuleEmitter L341 (broad plan with rf.exceptions == null)
+		RuleFunction broadCatchRf = flatM.file.parser.funcs.get(2);
+		FlatCstBroadEligibilityHelper.Plan broadPlan =
+			FlatCstBroadEligibilityHelper.analyze(flatM.g, flatM.file.parser.funcs);
+		List<org.antlr.v4.codegen.model.ExceptionClause> savedEx = broadCatchRf.exceptions;
+		try {
+			broadCatchRf.exceptions = null;
+			List<String> broadOut = new ArrayList<String>();
+			FlatCstRuleEmitter.emitRule(flatM.file.parser, flatM.g, broadCatchRf, broadPlan, broadOut);
+			assertFalse(broadOut.isEmpty());
+		}
+		finally {
+			broadCatchRf.exceptions = savedEx;
+		}
+	}
 }

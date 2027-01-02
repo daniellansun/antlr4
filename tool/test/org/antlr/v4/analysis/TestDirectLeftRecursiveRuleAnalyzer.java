@@ -249,6 +249,120 @@ public class TestDirectLeftRecursiveRuleAnalyzer {
 			ATNSerializationCache.getSerializedChars(null, g.atn, Collections.<String>emptyList()));
 	}
 
+	@Test
+	public void testIter4DirectLeftRecMatcherAndAnalyzerBranchClosures() throws Exception {
+		// 1. DirectLeftRecursiveAstMatcher L63 (isRecurse ASSIGN with bad lhs/rhs),
+		//    L178 (TOKEN_REF with 2 children / non-ELEMENT_OPTIONS child),
+		//    L180-181 (DOT with 1 child, non-ID lhs, invalid rhs, valid rhs),
+		//    L231 (BLOCK containing null child and non-ALT child)
+		GrammarAST assignNonIdLhs = new GrammarAST(new CommonToken(ANTLRParser.ASSIGN, "="));
+		assignNonIdLhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.INT, "1")));
+		assignNonIdLhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "e")));
+		assertFalse(DirectLeftRecursiveAstMatcher.isRecurse(assignNonIdLhs, "e"));
+
+		GrammarAST assignNullRhs = new GrammarAST(new CommonToken(ANTLRParser.ASSIGN, "="));
+		assignNullRhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "x")));
+		assignNullRhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "e")));
+		assignNullRhs.getChildren().set(1, null);
+		assertFalse(DirectLeftRecursiveAstMatcher.isRecurse(assignNullRhs, "e"));
+
+		GrammarAST tokTwoKids = new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		tokTwoKids.addChild(new GrammarAST(new CommonToken(ANTLRParser.ELEMENT_OPTIONS, "ELEMENT_OPTIONS")));
+		tokTwoKids.addChild(new GrammarAST(new CommonToken(ANTLRParser.ELEMENT_OPTIONS, "ELEMENT_OPTIONS")));
+		GrammarAST tokBadOpt = new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		tokBadOpt.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "notOpts")));
+		GrammarAST tokValidOpt = new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		GrammarAST validOpts = new GrammarAST(new CommonToken(ANTLRParser.ELEMENT_OPTIONS, "ELEMENT_OPTIONS"));
+		validOpts.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "assoc")));
+		tokValidOpt.addChild(validOpts);
+		GrammarAST dot1 = new GrammarAST(new CommonToken(ANTLRParser.DOT, "."));
+		dot1.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "g")));
+		GrammarAST dotBadLhs = new GrammarAST(new CommonToken(ANTLRParser.DOT, "."));
+		dotBadLhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.INT, "1")));
+		dotBadLhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "A")));
+		GrammarAST dotBadRhs = new GrammarAST(new CommonToken(ANTLRParser.DOT, "."));
+		dotBadRhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "g")));
+		dotBadRhs.addChild(new GrammarAST(new CommonToken(ANTLRParser.SEMI, ";")));
+		GrammarAST dotValid = new GrammarAST(new CommonToken(ANTLRParser.DOT, "."));
+		dotValid.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "g")));
+		dotValid.addChild(new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "A")));
+		// Wrap in RANGE to exercise DirectLeftRecursiveAstMatcher.isAtom() (L178, L180-181)
+		GrammarAST okLit = new GrammarAST(new CommonToken(ANTLRParser.STRING_LITERAL, "'a'"));
+		for (GrammarAST badAtom : new GrammarAST[] { tokTwoKids, tokBadOpt, dot1, dotBadLhs, dotBadRhs }) {
+			GrammarAST rng = new GrammarAST(new CommonToken(ANTLRParser.RANGE, ".."));
+			rng.addChild(badAtom);
+			rng.addChild(okLit);
+			assertFalse(DirectLeftRecursiveAstMatcher.isElement(rng));
+		}
+		for (GrammarAST okAtom : new GrammarAST[] { tokValidOpt, dotValid }) {
+			GrammarAST rng = new GrammarAST(new CommonToken(ANTLRParser.RANGE, ".."));
+			rng.addChild(okAtom);
+			rng.addChild(okLit);
+			assertTrue(DirectLeftRecursiveAstMatcher.isElement(rng));
+		}
+
+		BlockAST blkWithNull = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		blkWithNull.addChild(new AltAST(new CommonToken(ANTLRParser.ALT, "ALT")));
+		blkWithNull.getChildren().set(0, null);
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(blkWithNull));
+
+		BlockAST blkWithNonAlt = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		blkWithNonAlt.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "x")));
+		assertFalse(DirectLeftRecursiveAstMatcher.isElement(blkWithNonAlt));
+
+		// 2. DirectLeftRecursiveRuleAnalyzer:
+		//    - L156: RuleAST with only 1 child (idx == n == 1)
+		//    - L421: stripLeftRecursion with labeled non-self rule ref a=other
+		//    - L462: text() with span > 4096 (uses byTokenMap) and span <= 0
+		//    - L536: indexAltSubtree on GrammarAST with null token
+		Tool tool = new Tool();
+		GrammarRootAST root = tool.parseGrammarFromString("grammar LrSpan;\ne : e '+' e | a=other | 'x' ;\nother : 'y' ;\n");
+		GrammarAST eRule = findRuleAst(root, "e");
+		eRule.g = new Grammar(tool, root);
+		DirectLeftRecursiveRuleAnalyzer analyzer = new DirectLeftRecursiveRuleAnalyzer(eRule, tool, "e");
+
+		RuleAST oneChildRule = new RuleAST(ANTLRParser.RULE);
+		oneChildRule.addChild(new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "e")));
+		assertFalse(analyzer.analyzeRule(oneChildRule));
+
+		RuleAST modOnlyRule = new RuleAST(ANTLRParser.RULE);
+		modOnlyRule.addChild(new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "e")));
+		modOnlyRule.addChild(new GrammarAST(new CommonToken(ANTLRParser.RULEMODIFIERS, "RULEMODIFIERS")));
+		assertFalse(analyzer.analyzeRule(modOnlyRule));
+
+		AltAST nonSelfLabeled = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		GrammarAST assignOther = new GrammarAST(new CommonToken(ANTLRParser.ASSIGN, "="));
+		assignOther.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "a")));
+		assignOther.addChild(new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "other")));
+		nonSelfLabeled.addChild(assignOther);
+		assertEquals(null, analyzer.stripLeftRecursion(nonSelfLabeled));
+		AltAST nonSelfPlain = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		nonSelfPlain.addChild(new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "other")));
+		assertEquals(null, analyzer.stripLeftRecursion(nonSelfPlain));
+
+		// Build a grammar with > 4096 tokens between alt start and stop to exercise byTokenMap (L462)
+		// and attach a null-token child node to exercise indexAltSubtree tok == null (L536)
+		StringBuilder wideSrc = new StringBuilder("grammar WideLr;\ne : e '+' ");
+		for (int i = 0; i < 4200; i++) {
+			wideSrc.append("'a' ");
+		}
+		wideSrc.append("e | 'z' ;\n");
+		GrammarRootAST wideRoot = tool.parseGrammarFromString(wideSrc.toString());
+		wideRoot.setUnknownTokenBoundaries();
+		GrammarAST wideRule = findRuleAst(wideRoot, "e");
+		wideRule.g = new Grammar(tool, wideRoot);
+		DirectLeftRecursiveRuleAnalyzer wideAnalyzer = new DirectLeftRecursiveRuleAnalyzer(wideRule, tool, "e");
+		GrammarAST wideBlk = (GrammarAST) wideRule.getFirstChildWithType(ANTLRParser.BLOCK);
+		AltAST wideAlt = (AltAST) wideBlk.getChild(0);
+		wideAlt.addChild(new GrammarAST((CommonToken) null));
+		assertTrue(wideAnalyzer.text(wideAlt).contains("+"));
+		// span <= 0 (tokenStopIndex < tokenStartIndex while tokenStartIndex >= 0)
+		AltAST reversedSpan = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		reversedSpan.setTokenStartIndex(5);
+		reversedSpan.setTokenStopIndex(2);
+		assertEquals("", wideAnalyzer.text(reversedSpan));
+	}
+
 	private static GrammarAST findRuleAst(GrammarRootAST root, String name) {
 		GrammarAST rules = (GrammarAST) root.getFirstChildWithType(ANTLRParser.RULES);
 		for (int i = 0; i < rules.getChildCount(); i++) {

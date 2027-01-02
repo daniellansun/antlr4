@@ -13,6 +13,9 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -360,5 +363,407 @@ public class TestCovAtnEvictorAndFlatParserBuilder {
 		FlatParserDfaTable truncTbl = FlatParserDfaBuilder.build(truncAtn, truncDfa, tRoot, 16);
 		assertNotNull(truncTbl);
 		assertEquals(FlatParserDfaBuilder.MAX_FLAT_STATES, truncTbl.numNonTerminal);
+	}
+
+	@Test(timeout = 15000)
+	public void testEvictorByteOnlyMixedProtectedAndFlatBuilderEpochRace() throws Exception {
+		// 1. DfaEvictor: byte-only budget (maxDfaStates == 0, maxDfaBytes > 0), heap.size == 0 byteOver-only & stateOver-only,
+		//    protected lexer DFA inside parser ATN, trackBytes == false victim eviction, and trimContextCache byte-only formula!
+		ATN pAtn = buildParserAtn(2, 8);
+		// Populate contextCache past byte-only threshold (max(1024, maxDfaBytes/64))
+		ConcurrentContextInterner cc = pAtn.getContextCache();
+		for (int i = 1; i <= 1100; i++) {
+			cc.intern(new SingletonPredictionContext(PredictionContext.EMPTY_FULL, i));
+		}
+		DfaEvictor byteOnlyEv = new DfaEvictor(0, 64L, new DfaEvictionPolicy(false, 20, 0.5f), 2, 0);
+		for (int i = 0; i < 4; i++) {
+			addDummyState(pAtn.decisionToDFA[0], 7000 + i);
+		}
+		// heap.size == 0 with byteOver == true, stateOver == false -> trims contextCache & backs off byte threshold!
+		assertFalse(byteOnlyEv.tryEvict(pAtn, null));
+		assertEquals(0, cc.size());
+
+		// stateOver == true, byteOver == false with heap.size == 0 (trackBytes == false)
+		DfaEvictor stateOnlyBackoff = new DfaEvictor(2, 0L, new DfaEvictionPolicy(false, 20, 0.5f), 2, 0);
+		assertFalse(stateOnlyBackoff.tryEvict(pAtn, null));
+		// Empty ATN with byte-only evictor (maxDfaStates == 0 -> L366 false branch)
+		assertFalse(byteOnlyEv.tryEvict(new ATN(ATNType.PARSER, 4), null));
+
+		// Parser ATN carrying a lexer-owned DFA slot with protectLexer == true hits L463!
+		ATNTestHelpers.AtnBuilder lb = ATNTestHelpers.AtnBuilder.lexer(8);
+		lb.mode("M0");
+		ATN lexAtn = lb.build();
+		DFA lexOwnedDfa = lexAtn.modeToDFA[0];
+		for (int i = 0; i < 4; i++) {
+			addDummyState(lexOwnedDfa, 7100 + i);
+		}
+		ATN mixedAtn = buildParserAtn(1, 8);
+		mixedAtn.decisionToDFA[0] = lexOwnedDfa;
+		DfaEvictor protMixed = new DfaEvictor(1, 0L, new DfaEvictionPolicy(true, 0, 0.5f), 1, 0);
+		assertFalse(protMixed.tryEvict(mixedAtn, null));
+
+		// Unprotected lexer ATN with mode index >= initial mGrowth/mTouch arrays hits L491 & L575!
+		ATNTestHelpers.AtnBuilder lb3 = ATNTestHelpers.AtnBuilder.lexer(8);
+		lb3.mode("M0"); lb3.mode("M1"); lb3.mode("M2");
+		ATN lex3 = lb3.build();
+		for (int i = 0; i < 4; i++) {
+			addDummyState(lex3.modeToDFA[2], 7200 + i);
+		}
+		DfaEvictor smallModeArrEv = new DfaEvictor(1, 0L, new DfaEvictionPolicy(false, 0, 0.5f), 0, 1);
+		assertTrue(smallModeArrEv.tryEvict(lex3, null));
+
+		// Byte-only recordStateAdded threshold crossing (sumCheckMask == 0 vs non-zero)
+		DfaEvictor byteTickEv = new DfaEvictor(0, 64L, new DfaEvictionPolicy(false, 0, 0.5f), 2, 0);
+		byteTickEv.recordStateAdded(pAtn, 0, null);
+		byteTickEv.recordStateAdded(pAtn, 0, null);
+
+		// 2. FlatParserDfaBuilder: encodeTarget with configs == null, pred <= 0 / > MAX_DIRECT_ALT,
+		//    and buildWithGuards with nonGreedy / sll / stale summary / ruleIndex < 0!
+		ATN ngAtn = buildParserAtn(1, 16);
+		DFA ngDfa = ngAtn.decisionToDFA[0];
+		((DecisionState) ngDfa.atnStartState).nonGreedy = true;
+		DFAState r0 = addDummyState(ngDfa, 8000);
+		DFAState r1 = addDummyState(ngDfa, 8001);
+		r0.setTarget(1, r1);
+		DFAState nullCfgAcc = new DFAState(ngDfa.getEmptyEdgeMap(), ngDfa.getEmptyContextEdgeMap(), null);
+		nullCfgAcc.setAcceptState(new AcceptStateInfo(1));
+		r1.setTarget(2, nullCfgAcc);
+		// Accept state with conflictInfo != null and prediction == 0 (<= 0) and prediction > MAX_DIRECT_ALT!
+		ATNConfigSet confSet = new ATNConfigSet();
+		BasicState bs = new BasicState(); bs.stateNumber = 8050;
+		confSet.add(ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL));
+		BitSet cbs = new BitSet(); cbs.set(1); cbs.set(2);
+		confSet.setConflictInfo(new ConflictInfo(cbs, false));
+		DFAState predZeroAcc = new DFAState(ngDfa.getEmptyEdgeMap(), ngDfa.getEmptyContextEdgeMap(), confSet.clone(true));
+		predZeroAcc.setAcceptState(new AcceptStateInfo(0));
+		DFAState predHugeAcc = new DFAState(ngDfa.getEmptyEdgeMap(), ngDfa.getEmptyContextEdgeMap(), confSet.clone(true));
+		predHugeAcc.setAcceptState(new AcceptStateInfo(FlatParserDfaTable.MAX_DIRECT_ALT + 5));
+		r1.setTarget(3, predZeroAcc);
+		r1.setTarget(4, predHugeAcc);
+		assertNotNull(FlatParserDfaBuilder.build(ngAtn, ngDfa, r0, 1));
+		((DecisionState) ngDfa.atnStartState).nonGreedy = false;
+		((DecisionState) ngDfa.atnStartState).sll = true;
+		assertNotNull(FlatParserDfaBuilder.build(ngAtn, ngDfa, r0, 1));
+		((DecisionState) ngDfa.atnStartState).sll = false;
+		ngAtn.buildAndPublishStaticSummary();
+		ngAtn.bumpStructuralEpoch(); // stale summary!
+		assertNotNull(FlatParserDfaBuilder.build(ngAtn, ngDfa, r0, 1));
+
+		// 3. Concurrent FlatParserDfaBuilder.onWarmMultiHit + dfa.clear() / bumpStructuralEpoch() race (hits L223-224!)
+		//    and concurrent DfaEvictor.configureMaxDfaStates + bumpStructuralEpoch() race (hits L154/L174)!
+		final ATN raceAtn = buildParserAtn(1, 16);
+		final DFA raceDfa = raceAtn.decisionToDFA[0];
+		final DFAState[] chain = new DFAState[18];
+		for (int i = 0; i < chain.length; i++) {
+			chain[i] = addDummyState(raceDfa, 9000 + i);
+		}
+		for (int i = 0; i < chain.length - 1; i++) {
+			chain[i].setTarget(1, chain[i + 1]);
+		}
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final CyclicBarrier bar = new CyclicBarrier(2);
+		Thread clearer = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < 64; i++) {
+						bar.await(15, TimeUnit.SECONDS);
+						raceDfa.clear();
+						raceAtn.bumpStructuralEpoch();
+						bar.await(15, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) { err.set(t); }
+			}
+		});
+		clearer.start();
+		boolean cHung = false;
+		try {
+			for (int i = 0; i < 64; i++) {
+				raceDfa.s0.set(chain[0]);
+				AtnOptRegistry reg = raceAtn.getOptRegistry();
+				reg.flatAtnQuiescent = true;
+				FlatParserDfaTable.DecisionSlot sl = reg.getOrCreateFlatParserState().getOrCreateSlot(0);
+				sl.warmHits = FlatParserDfaBuilder.QUIESCENCE_HITS - 1;
+				bar.await(15, TimeUnit.SECONDS);
+				FlatParserDfaBuilder.onWarmMultiHit(raceAtn, raceDfa);
+				DfaEvictor.configureMaxDfaStates(raceAtn, 32, DfaEvictionPolicy.DEFAULT);
+				bar.await(15, TimeUnit.SECONDS);
+			}
+			clearer.join(15_000L);
+		}
+		finally {
+			cHung = clearer.isAlive();
+			if (cHung) clearer.interrupt();
+		}
+		assertFalse("flat builder race clearer hung", cHung);
+		if (err.get() != null) throw new AssertionError(err.get());
+	}
+
+	@Test
+	public void flatParserBuilderDirectGuardsTruncationMaxClassesAndEncodeNull() throws Exception {
+		ATN atn = buildParserAtn(1, 300);
+		DFA dfa = atn.decisionToDFA[0];
+		AtnOptRegistry reg = atn.getOptRegistry();
+		FlatParserDfaTable.DecisionSlot slot = reg.getOrCreateFlatParserState().getOrCreateSlot(0);
+
+		// 1. wakeDeferred false branches (L120): buildState != STATE_DEFERRED and curTick == observedEdgeTick
+		Class<?>[] wdSig = new Class<?>[] { FlatParserDfaTable.DecisionSlot.class };
+		slot.buildState = 0; // STATE_WARMING != STATE_DEFERRED
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "wakeDeferred", wdSig, slot);
+		slot.buildState = 2; // STATE_DEFERRED
+		slot.edgeTick = 5;
+		slot.observedEdgeTick = 5; // curTick == observedEdgeTick
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "wakeDeferred", wdSig, slot);
+		assertEquals(2, slot.buildState);
+
+		// 2. tryBuildAndPublish guard branches (L199-200, L210, L216, L218, L227)
+		Class<?>[] tbpSig = new Class<?>[] {
+			AtnOptRegistry.class, FlatParserDfaTable.DecisionSlot.class, DFA.class, int.class, int.class
+		};
+		slot.buildState = 2; // != STATE_WARMING (L199)
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish", tbpSig, reg, slot, dfa, 0, 5);
+		slot.buildState = 0; // STATE_WARMING, wrong expectedTick (L200)
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish", tbpSig, reg, slot, dfa, 0, 999);
+		// s0 == null (L210) -> built == null -> STATE_DEFERRED
+		dfa.s0.set(null);
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish", tbpSig, reg, slot, dfa, 0, 5);
+		assertEquals(2, slot.buildState);
+		// s0 is accept state (L210) -> built == null -> STATE_DEFERRED
+		reg.publishFlatTable(0, null);
+		slot.buildState = 0;
+		DFAState accS0 = addDummyState(dfa, 9500);
+		accS0.setAcceptState(new AcceptStateInfo(1));
+		dfa.s0.set(accS0);
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish", tbpSig, reg, slot, dfa, 0, 5);
+		assertEquals(2, slot.buildState);
+		// Precedence DFA (L210)
+		ATN pAtn = new ATN(ATNType.PARSER, 8);
+		StarLoopEntryState loop = new StarLoopEntryState();
+		loop.precedenceRuleDecision = true;
+		pAtn.addState(loop);
+		pAtn.defineDecisionState(loop);
+		pAtn.clearDFA();
+		DFA precDfa = pAtn.decisionToDFA[0];
+		AtnOptRegistry pReg = pAtn.getOptRegistry();
+		FlatParserDfaTable.DecisionSlot pSlot = pReg.getOrCreateFlatParserState().getOrCreateSlot(0);
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish", tbpSig, pReg, pSlot, precDfa, 0, 0);
+		// !reg.isCurrent() (L200)
+		reg.publishFlatTable(0, null);
+		slot.buildState = 0;
+		atn.bumpStructuralEpoch();
+		ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish", tbpSig, reg, slot, dfa, 0, 5);
+
+		// 3. encodeTarget(null, ...) -> EDGE_MISS (L465)
+		short miss = (Short) ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "encodeTarget",
+			new Class<?>[] { DFAState.class, java.util.IdentityHashMap.class, java.util.IdentityHashMap.class },
+			null, new java.util.IdentityHashMap<DFAState, Integer>(), null);
+		assertEquals(FlatParserDfaTable.EDGE_MISS, miss);
+
+		// 4. buildWithGuards: BFS truncation (> 512 non-terminal states -> L322), ds.ruleIndex < 0 / >= ruleCount (L325),
+		//    sllAlt > MAX_GUARD_SLL_ALT (L338), and 256 equivalence classes hitting classSize.length == MAX_CLASSES (L395)!
+		ATN bigAtn = buildParserAtn(1, 260);
+		bigAtn.buildAndPublishStaticSummary();
+		DFA bigDfa = bigAtn.decisionToDFA[0];
+		DFAState[] bigChain = new DFAState[520];
+		for (int i = 0; i < bigChain.length; i++) {
+			bigChain[i] = addDummyState(bigDfa, 10000 + i);
+		}
+		for (int i = 0; i < bigChain.length - 1; i++) {
+			bigChain[i].setTarget(1, bigChain[i + 1]);
+		}
+		assertNotNull(FlatParserDfaBuilder.buildWithGuards(bigAtn, bigDfa, bigChain[0], 1)); // bfsTruncated == true (L322)
+
+		// Untruncated with 256 distinct classes (hits classSize.length == MAX_CLASSES at L395)
+		DFAState clsRoot = addDummyState(bigDfa, 11000);
+		DFAState clsMid = addDummyState(bigDfa, 11001);
+		clsRoot.setTarget(1, clsMid);
+		for (int tok = 2; tok <= 255; tok++) {
+			DFAState acc = addDummyState(bigDfa, 11100 + tok);
+			acc.setAcceptState(new AcceptStateInfo((tok % 200) + 1));
+			clsMid.setTarget(tok, acc);
+		}
+		// SLL-conflict accept with alt = 130 > MAX_GUARD_SLL_ALT (127) at depth 2 -> L338!
+		ATNConfigSet hiConf = new ATNConfigSet();
+		BasicState hbs = new BasicState(); hbs.stateNumber = 11900;
+		hiConf.add(ATNConfig.create(hbs, 130, PredictionContext.EMPTY_LOCAL));
+		BitSet hcb = new BitSet(); hcb.set(130); hcb.set(131);
+		hiConf.setConflictInfo(new ConflictInfo(hcb, false));
+		DFAState hiConflictAcc = new DFAState(bigDfa.getEmptyEdgeMap(), bigDfa.getEmptyContextEdgeMap(), hiConf.clone(true));
+		hiConflictAcc.setAcceptState(new AcceptStateInfo(130));
+		clsMid.setTarget(256, hiConflictAcc);
+		FlatParserDfaBuilder.buildWithGuards(bigAtn, bigDfa, clsRoot, 1);
+
+		// ds.ruleIndex < 0 and >= ruleCount (L325)
+		DecisionState ds = (DecisionState) bigDfa.atnStartState;
+		int origRule = ds.ruleIndex;
+		ds.ruleIndex = -1;
+		FlatParserDfaBuilder.buildWithGuards(bigAtn, bigDfa, clsRoot, 1);
+		ds.ruleIndex = 99;
+		FlatParserDfaBuilder.buildWithGuards(bigAtn, bigDfa, clsRoot, 1);
+		ds.ruleIndex = origRule;
+	}
+
+	@Test(timeout = 30000)
+	public void flatParserBuilderContendedEpochRollbackAndEdgeMissBranches() throws Exception {
+		// 1. Deterministic closure of FlatParserDfaBuilder L223 (both halves) & L224 (compareAndClearFlatTable)
+		//    by holding synchronized(reg) while worker blocks inside reg.publishFlatTableWithGuards(...)!
+		final Class<?>[] tbpSig = new Class<?>[] {
+			AtnOptRegistry.class, FlatParserDfaTable.DecisionSlot.class, DFA.class, int.class, int.class
+		};
+		for (final boolean bumpClearEpoch : new boolean[] { false, true }) {
+			final ATN atn = buildParserAtn(1, 8);
+			final DFA dfa = atn.decisionToDFA[0];
+			final AtnOptRegistry reg = atn.getOptRegistry();
+			final FlatParserDfaTable.DecisionSlot slot = reg.getOrCreateFlatParserState().getOrCreateSlot(0);
+			// Chain of 18 non-terminal states (>= MIN_FLAT_STATES = 16) so buildWithGuards returns non-null
+			// and worker blocks inside synchronized reg.publishFlatTableWithGuards(...) before L223-224!
+			DFAState[] chain = new DFAState[FlatParserDfaBuilder.MIN_FLAT_STATES + 2];
+			for (int i = 0; i < chain.length; i++) {
+				chain[i] = addDummyState(dfa, 20001 + i);
+			}
+			DFAState acc = addDummyState(dfa, 20100);
+			acc.setAcceptState(new AcceptStateInfo(1));
+			for (int i = 0; i < chain.length - 1; i++) {
+				chain[i].setTarget(1, chain[i + 1]);
+			}
+			chain[chain.length - 1].setTarget(2, acc);
+			dfa.s0.set(chain[0]);
+			slot.buildState = 0; // STATE_WARMING
+			final int expectedTick = slot.edgeTick;
+			final int origEpoch = dfa.getClearEpoch();
+			final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+			Thread worker = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						ReflectTestSupport.invokeStatic(FlatParserDfaBuilder.class, "tryBuildAndPublish",
+							tbpSig, reg, slot, dfa, 0, expectedTick);
+					}
+					catch (Throwable t) {
+						err.compareAndSet(null, t);
+					}
+				}
+			});
+			boolean blockedOnReg = false;
+			synchronized (reg) {
+				worker.start();
+				long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+				while (worker.getState() != Thread.State.BLOCKED && worker.isAlive() && System.nanoTime() - dl < 0L) {
+					Thread.yield();
+				}
+				blockedOnReg = worker.getState() == Thread.State.BLOCKED;
+				if (bumpClearEpoch) {
+					ReflectTestSupport.setField(dfa, "clearEpoch", Integer.valueOf(origEpoch + 1));
+				}
+				else {
+					atn.bumpStructuralEpoch();
+				}
+			}
+			boolean hung = false;
+			try {
+				worker.join(15_000L);
+			}
+			finally {
+				hung = worker.isAlive();
+				if (hung) {
+					worker.interrupt();
+					try {
+						worker.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						Thread.currentThread().interrupt();
+					}
+				}
+			}
+			assertTrue("Worker must block on reg monitor before rollback trigger", blockedOnReg);
+			assertFalse("Worker thread hung", hung);
+			if (err.get() != null) {
+				throw new AssertionError(err.get());
+			}
+			assertNull("Stale flat table must be rolled back via compareAndClearFlatTable (L224)",
+				reg.getFlatParserDfa(0));
+		}
+
+		// 2. FlatParserDfaBuilder L388, L393, L421: state whose ONLY outgoing edge targets a predicated accept state (enc == EDGE_MISS -> m == 0)!
+		ATN missAtn = buildParserAtn(1, 8);
+		DFA missDfa = missAtn.decisionToDFA[0];
+		DFAState ms0 = addDummyState(missDfa, 21001);
+		DFAState ms1 = addDummyState(missDfa, 21002);
+		DFAState predAcc = addDummyState(missDfa, 21003);
+		predAcc.setAcceptState(new AcceptStateInfo(1));
+		predAcc.predicates = new DFAState.PredPrediction[0]; // encodeTarget -> EDGE_MISS!
+		ms0.setTarget(1, ms1);
+		ms1.setTarget(2, predAcc); // sole edge on ms1 is EDGE_MISS -> hits L388 continue, L393 m==0, L421 enc==EDGE_MISS!
+		FlatParserDfaTable missTbl = FlatParserDfaBuilder.build(missAtn, missDfa, ms0, 1);
+		assertNotNull(missTbl);
+
+		// 3. FlatParserDfaBuilder L428-429 (cft == null vs cft != null when guardCount > 0)
+		//    AND AtnOptRegistry L545 (compareAndClearFlatTable with matching & non-matching guardSet ownerToken)!
+		ATNTestHelpers.AtnBuilder gb = ATNTestHelpers.AtnBuilder.parser(8);
+		RuleStartState r0 = gb.rule(0), r1 = gb.rule(1), r2 = gb.rule(2), r3 = gb.rule(3);
+		BasicBlockStartState d0 = gb.block(0);
+		BasicState a1 = gb.basic(0), a2 = gb.basic(0), a1mid = gb.basic(0);
+		ATNTestHelpers.eps(r0, d0);
+		ATNTestHelpers.eps(d0, a1); ATNTestHelpers.eps(d0, a2);
+		ATNTestHelpers.atom(a1, a1mid, 1); ATNTestHelpers.atom(a1mid, d0.endState, 2);
+		ATNTestHelpers.atom(a2, d0.endState, 1);
+		ATNTestHelpers.eps(d0.endState, r0.stopState);
+		// r1 passes through r0 to stop; r2 calls r1 followed by 3 (safe); r3 calls r0 followed by 2 (danger)
+		BasicState c1 = gb.basic(1), f1 = gb.basic(1);
+		ATNTestHelpers.eps(r1, c1); c1.addTransition(new RuleTransition(r0, 0, 0, f1));
+		ATNTestHelpers.eps(r0.stopState, f1); ATNTestHelpers.eps(f1, r1.stopState);
+		BasicState c2 = gb.basic(2), f2 = gb.basic(2);
+		ATNTestHelpers.eps(r2, c2); c2.addTransition(new RuleTransition(r1, 1, 0, f2));
+		ATNTestHelpers.eps(r1.stopState, f2); ATNTestHelpers.atom(f2, r2.stopState, 3);
+		BasicState c3 = gb.basic(3), f3 = gb.basic(3);
+		ATNTestHelpers.eps(r3, c3); c3.addTransition(new RuleTransition(r0, 0, 0, f3));
+		ATNTestHelpers.eps(r0.stopState, f3); ATNTestHelpers.atom(f3, r3.stopState, 2);
+		ATN gAtn = gb.build();
+		ATNDeserializationOptimizer.freezeAndFinalize(gAtn);
+		gAtn.clearDFA();
+		DFA gDfa = gAtn.decisionToDFA[0];
+		// Warm real depth-2 DFA via ParserATNSimulator on [1, 2] in danger caller r3 -> builds real s0 --1--> s1 --2--> conflictAcc!
+		ParserATNSimulator gSim = new ParserATNSimulator(gAtn);
+		gSim.setPredictionMode(PredictionMode.SLL);
+		org.antlr.v4.runtime.CommonTokenStream gIn = new org.antlr.v4.runtime.CommonTokenStream(
+			new org.antlr.v4.runtime.ListTokenSource(Arrays.<org.antlr.v4.runtime.Token>asList(
+				new org.antlr.v4.runtime.CommonToken(1, "a"),
+				new org.antlr.v4.runtime.CommonToken(2, "b"))));
+		org.antlr.v4.runtime.ParserRuleContext gOuter = new org.antlr.v4.runtime.ParserRuleContext(
+			org.antlr.v4.runtime.ParserRuleContext.emptyContext(), c3.stateNumber);
+		assertEquals(1, gSim.adaptivePredict(gIn, 0, gOuter));
+		DFAState gs0 = gDfa.s0.get();
+		assertNotNull(gs0);
+		// Build BEFORE contextFollowTable is created (L429 cft == null!)
+		assertNull(gAtn.staticSummary.contextFollowTable);
+		FlatParserDfaBuilder.BuildOutput outNoCft = FlatParserDfaBuilder.buildWithGuards(gAtn, gDfa, gs0, 1);
+		assertNotNull(outNoCft);
+		assertNotNull(outNoCft.guards);
+		// Now create contextFollowTable and build again (L429 cft != null!)
+		gAtn.staticSummary.getOrCreateContextFollowTable(gAtn);
+		assertNotNull(gAtn.staticSummary.contextFollowTable);
+		FlatParserDfaBuilder.BuildOutput outWithCft = FlatParserDfaBuilder.buildWithGuards(gAtn, gDfa, gs0, 1);
+		assertNotNull(outWithCft);
+		assertNotNull(outWithCft.guards);
+
+		// AtnOptRegistry L545: compareAndClearFlatTable with matching guard ownerToken vs mismatched ownerToken
+		AtnOptRegistry gReg = gAtn.getOptRegistry();
+		gReg.publishFlatTableWithGuards(0, outWithCft.table, outWithCft.toGuardSet());
+		assertNotNull(gReg.getFlatParserGuardSet(0));
+		gReg.compareAndClearFlatTable(0, outWithCft.table); // matching ownerToken -> clears both table & guardSet
+		assertNull(gReg.getFlatParserGuardSet(0));
+		gReg.publishFlatTableWithGuards(0, outWithCft.table, outNoCft.toGuardSet()); // guard ownerToken != table!
+		gReg.compareAndClearFlatTable(0, outWithCft.table); // clears table, leaves non-matching guardSet
+		assertNotNull(gReg.getFlatParserGuardSet(0));
+		// Also compareAndClearFlatTable when flatParserGuards == null (fresh registry) & when decision >= curG.length!
+		ATN twoDecAtn = buildParserAtn(2, 8);
+		AtnOptRegistry twoReg = twoDecAtn.getOptRegistry();
+		twoReg.publishFlatTable(1, outWithCft.table);
+		twoReg.compareAndClearFlatTable(1, outWithCft.table); // flatParserGuards == null
+		assertNull(twoReg.getFlatParserDfa(1));
+		ReflectTestSupport.setField(twoReg, "flatParserGuards", new MultiHopContextGuard.FlatGuardSet[1]);
+		twoReg.publishFlatTable(1, outWithCft.table);
+		twoReg.compareAndClearFlatTable(1, outWithCft.table); // decision (1) >= curG.length (1)
+		assertNull(twoReg.getFlatParserDfa(1));
 	}
 }

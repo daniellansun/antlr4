@@ -182,6 +182,105 @@ public class TestTargetProviderDiscovery {
 		assertFalse(TargetProviderDiscovery.isStandardAppLoaderName("com.example.CustomClassLoader"));
 		Map<String, WeakReference<Class<? extends TargetProvider>>> viaFallback = TargetProviderDiscovery.discover(customCl);
 		assertSame(JavaTargetProvider.class, viaFallback.get(CodeGenerator.DEFAULT_LANGUAGE).get());
+
+		// 10. ServiceLoaderFallback stops cleanly after MAX_CONSECUTIVE_SPI_ERRORS broken entries
+		File brokenDir = tmp.newFolder("cp_broken_spi");
+		File brokenSvc = new File(brokenDir, TargetProviderDiscovery.SERVICE_RESOURCE);
+		assertTrue(brokenSvc.getParentFile().mkdirs());
+		StringBuilder badLines = new StringBuilder();
+		for (int i = 0; i < 20; i++) {
+			badLines.append("com.example.nonexistent.BrokenProvider").append(i).append('\n');
+		}
+		Files.write(brokenSvc.toPath(), badLines.toString().getBytes(StandardCharsets.UTF_8));
+		try (URLClassLoader brokenCl = new URLClassLoader(new URL[] { brokenDir.toURI().toURL() }, null)) {
+			assertTrue(TargetProviderDiscovery.discover(brokenCl).isEmpty());
+		}
+	}
+
+	@Test
+	public void testCodeGeneratorJavaTargetAndTargetSupportEdgeGuards() throws Exception {
+		List<org.antlr.v4.tool.ANTLRMessage> errors = new ArrayList<org.antlr.v4.tool.ANTLRMessage>();
+		Map<String, String> written = new java.util.LinkedHashMap<String, String>();
+		Tool memTool = CodegenTestSupport.memoryTool(written, errors);
+		Grammar g = CodegenTestSupport.parseAndProcess(memTool, "grammar CgEdge; s : A 'x' ; A : 'a' ;");
+
+		// CodeGenerator: unknown language -> target == null -> UnsupportedOperationException in walk & writeVocabFile
+		CodeGenerator noTargetGen = new CodeGenerator(memTool, g, "NoSuchLanguage");
+		assertNull(noTargetGen.getTarget());
+		org.junit.Assert.assertThrows(UnsupportedOperationException.class, () -> noTargetGen.generateParser());
+		org.junit.Assert.assertThrows(UnsupportedOperationException.class, () -> noTargetGen.writeVocabFile());
+		try {
+			CodegenTestSupport.invoke(noTargetGen, "walk",
+				new Class<?>[]{org.antlr.v4.codegen.model.OutputModelObject.class, boolean.class},
+				new org.antlr.v4.codegen.model.OutputModelObject(null) { }, Boolean.FALSE);
+			org.junit.Assert.fail("Expected UnsupportedOperationException from walk() with null target");
+		}
+		catch (java.lang.reflect.InvocationTargetException expected) {
+			assertTrue(expected.getCause() instanceof UnsupportedOperationException);
+		}
+
+		// CodeGenerator: writeVocabFile via direct path & subclass path with non-user token type in stringLiteralToTypeMap
+		g.stringLiteralToTypeMap.put("'<EOF>'", Integer.valueOf(org.antlr.v4.runtime.Token.EOF));
+		new CodeGenerator(g).writeVocabFile();
+		assertNotNull(written.get("CgEdge.tokens"));
+		assertFalse(written.get("CgEdge.tokens").contains("<EOF>"));
+		written.clear();
+		CodeGenerator subGen = new CodeGenerator(g) { };
+		subGen.writeVocabFile();
+		assertNotNull(written.get("CgEdge.tokens"));
+		assertFalse(written.get("CgEdge.tokens").contains("<EOF>"));
+		g.stringLiteralToTypeMap.remove("'<EOF>'");
+
+		// JavaTarget: encodeIntAsCharEscape & appendIntAsCharEscape out-of-range, unclosed/invalid unicode escapes, null g.tool feature flags
+		org.antlr.v4.codegen.target.JavaTarget jt = new org.antlr.v4.codegen.target.JavaTarget(new CodeGenerator(g));
+		org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> jt.encodeIntAsCharEscape(-1));
+		org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> jt.encodeIntAsCharEscape(0x10000));
+		org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> jt.appendIntAsCharEscape(new StringBuilder(), -1));
+		org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> jt.appendIntAsCharEscape(new StringBuilder(), 0x10000));
+		assertNotNull(jt.getTargetStringLiteralFromANTLRStringLiteral(null, "'\\u{1234'", true));
+		assertNotNull(jt.getTargetStringLiteralFromANTLRStringLiteral(null, "'\\u{110000}'", true));
+		assertNotNull(jt.getTargetStringLiteralFromANTLRStringLiteral(null, "'\\u{ZZZZ}'", true));
+		assertNotNull(jt.getTargetStringLiteralFromANTLRStringLiteral(null, "'\\u12'", true));
+		assertTrue(jt.shouldUseUnicodeEscapeForCodePointInDoubleQuotedString(0x01));
+		assertFalse(jt.shouldUseUnicodeEscapeForCodePointInDoubleQuotedString('A'));
+
+		Tool savedTool = g.tool;
+		try {
+			CodegenTestSupport.setField(g, "tool", null);
+			assertFalse(jt.supportsFlatCst());
+			assertFalse(jt.supportsStaticLexerDfa());
+			assertFalse(jt.supportsStaticParserDfa());
+		}
+		finally {
+			CodegenTestSupport.setField(g, "tool", savedTool);
+		}
+
+		// JavaTargetSupport.reportInvalidAccessLevel: null g, null tool, grammar option vs cmdLine option vs missing token
+		Class<?> supportCls = Class.forName("org.antlr.v4.codegen.target.JavaTargetSupport");
+		Class<?>[] sig = new Class<?>[] { org.antlr.v4.codegen.target.JavaTarget.class, Grammar.class, String.class };
+		CodegenTestSupport.invokeStatic(supportCls, "reportInvalidAccessLevel", sig, jt, null, "bad");
+		try {
+			CodegenTestSupport.setField(g, "tool", null);
+			CodegenTestSupport.invokeStatic(supportCls, "reportInvalidAccessLevel", sig, jt, g, "bad");
+		}
+		finally {
+			CodegenTestSupport.setField(g, "tool", savedTool);
+		}
+		errors.clear();
+		CodegenTestSupport.invokeStatic(supportCls, "reportInvalidAccessLevel", sig, jt, g, "bad");
+		assertEquals(1, errors.size());
+		errors.clear();
+		g.ast.cmdLineOptions = Collections.singletonMap("accessLevel", "bad");
+		CodegenTestSupport.invokeStatic(supportCls, "reportInvalidAccessLevel", sig, jt, g, "bad");
+		assertEquals(1, errors.size());
+		g.ast.cmdLineOptions = null;
+
+		Grammar optG = CodegenTestSupport.parseAndProcess(memTool,
+			"grammar AccessOpt; options { accessLevel = private; } s : A ; A : 'a' ;");
+		errors.clear();
+		CodegenTestSupport.invokeStatic(supportCls, "reportInvalidAccessLevel", sig,
+			new org.antlr.v4.codegen.target.JavaTarget(new CodeGenerator(optG)), optG, "private");
+		assertEquals(1, errors.size());
 	}
 
 	@Test

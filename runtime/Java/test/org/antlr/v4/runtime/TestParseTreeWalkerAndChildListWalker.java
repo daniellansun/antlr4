@@ -19,6 +19,7 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.junit.Test;
 
+import java.lang.ref.SoftReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -30,10 +31,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static org.antlr.v4.runtime.ParserTestSupport.RecordingParseListener;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -617,6 +620,58 @@ public class TestParseTreeWalkerAndChildListWalker {
 		}
 		finally {
 			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	public void testSmallChildListWalkerStripeCasRetriesAndNullOwnerLazyToken() {
+		// 1. Deterministic CAS-failure retry in borrowFromStripes (no threads/races):
+		// custom SoftReference mutates the stripe slot inside get() right before CAS runs.
+		final AtomicReferenceArray<SoftReference<Object[]>> borrowPool =
+			new AtomicReferenceArray<SoftReference<Object[]>>(8);
+		final Object[] decoyBundle = new Object[7];
+		final SoftReference<Object[]> replacement = new SoftReference<Object[]>(new Object[7]);
+		for (int i = 0; i < borrowPool.length(); i++) {
+			final int slotIdx = i;
+			borrowPool.set(i, new SoftReference<Object[]>(decoyBundle) {
+				@Override
+				public Object[] get() {
+					borrowPool.set(slotIdx, replacement);
+					return super.get();
+				}
+			});
+		}
+		Object[] borrowed = SmallChildListWalker.borrowFromStripes(borrowPool, 1, 0);
+		assertNotNull(borrowed);
+		assertTrue("borrowFromStripes must allocate fresh bundle after CAS retries", borrowed != decoyBundle);
+
+		// 2. Deterministic live-slot skip + CAS-failure retry in releaseToStripes:
+		final AtomicReferenceArray<SoftReference<Object[]>> releasePool =
+			new AtomicReferenceArray<SoftReference<Object[]>>(8);
+		final Object[] liveBundle = new Object[7];
+		final SoftReference<Object[]> liveRef = new SoftReference<Object[]>(liveBundle);
+		// Fill half with live refs (hits existing != null && existing.get() != null)
+		// and half with custom SoftReference returning null after replacing slot (hits CAS fail).
+		for (int i = 0; i < releasePool.length(); i++) {
+			if ((i & 1) == 0) {
+				releasePool.set(i, liveRef);
+			}
+			else {
+				final int slotIdx = i;
+				releasePool.set(i, new SoftReference<Object[]>(null) {
+					@Override
+					public Object[] get() {
+						releasePool.set(slotIdx, liveRef);
+						return null;
+					}
+				});
+			}
+		}
+		Object[] toRelease = new Object[7];
+		toRelease[6] = new SoftReference<Object[]>(toRelease);
+		SmallChildListWalker.releaseToStripes(releasePool, toRelease, 1, 0);
+		for (int i = 0; i < releasePool.length(); i++) {
+			assertTrue("released ref must not win contended stripe slot", releasePool.get(i) != toRelease[6]);
 		}
 	}
 }

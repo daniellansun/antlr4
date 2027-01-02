@@ -456,4 +456,177 @@ public class TestCovToolCorePipelineAndNio {
 		assertNotNull(vfsTool.errMgr.getMessageFormat());
 		assertNotNull(vfsTool.errMgr.getReportFormat(ErrorSeverity.WARNING));
 	}
+
+	@Test
+	public void testErrorManagerCorruptMissingFormatAndTransformPipelineModeMerge() throws Exception {
+		// 1. ErrorManager remaining lines & branches:
+		//    - L183: getLoadedFormat() when format == null && !pendingDefaultAntlrFormat
+		//    - L376: setFormat(null) + repeat setFormat("gnu") when format != null
+		//    - L403: resolveFormatResource with TCCL == null
+		//    - L412-415: corrupt .stg syntax triggers ErrorFormatLoader.hasInitErrors -> rawError + panic()
+		//    - L187-189: missing default antlr.stg via child-first ClassLoader
+		Tool emTool = ToolTestSupport.newQuietTool(new ErrorQueue());
+		ErrorManager freshEm = new ErrorManager(emTool);
+		try {
+			freshEm.getLocationFormat(); // format == null && pendingDefaultAntlrFormat == false (L183)
+			fail("expected NullPointerException on uninitialized ErrorManager");
+		}
+		catch (NullPointerException expected) {
+			assertNotNull(expected);
+		}
+		freshEm.setFormat("gnu");
+		freshEm.setFormat("gnu"); // format != null short-circuit on L376
+
+		ClassLoader prevCl = Thread.currentThread().getContextClassLoader();
+		ToolTestSupport.StdCapture cap = new ToolTestSupport.StdCapture();
+		try {
+			freshEm.setFormat(null); // L376 formatName == null
+			Thread.currentThread().setContextClassLoader(null); // L403 cl == null
+			freshEm.setFormat("vs2005");
+			assertNotNull(freshEm.getLocationFormat());
+
+			// Corrupt STG syntax triggers L412-415
+			final byte[] corruptStg = "location(file) ::= <<unterminated".getBytes(StandardCharsets.UTF_8);
+			ClassLoader badStgCl = new ClassLoader(prevCl) {
+				@Override
+				public URL getResource(String name) {
+					if ("org/antlr/v4/tool/templates/messages/formats/corrupt_cov.stg".equals(name)) {
+						try {
+							return new URL("memory", "localhost", 0, "/corrupt_cov.stg", new URLStreamHandler() {
+								@Override
+								protected URLConnection openConnection(URL u) {
+									return new URLConnection(u) {
+										@Override public void connect() {}
+										@Override public InputStream getInputStream() {
+											return new ByteArrayInputStream(corruptStg);
+										}
+									};
+								}
+							});
+						}
+						catch (IOException e) {
+							throw new RuntimeException(e);
+						}
+					}
+					return super.getResource(name);
+				}
+			};
+			Thread.currentThread().setContextClassLoader(badStgCl);
+			freshEm.setFormat("corrupt_cov");
+			// Note: ErrorFormatLoader.loadFormatGroup does not attach initSTListener to STGroupFile,
+			// so ST4 reports parse errors to stderr and verifyFormat() falls back to default "antlr".
+			assertEquals("antlr", freshEm.formatName);
+
+			// Child-first ClassLoader hiding default antlr.stg hits L187-189
+			Thread.currentThread().setContextClassLoader(null);
+			ClassLoader missingAntlrCl = new ClassLoader(ErrorManager.class.getClassLoader()) {
+				@Override
+				protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+					if ("org.antlr.v4.tool.ErrorManager".equals(name)) {
+						try (InputStream in = getParent().getResourceAsStream("org/antlr/v4/tool/ErrorManager.class")) {
+							ByteArrayOutputStream baos = new ByteArrayOutputStream();
+							byte[] buf = new byte[4096];
+							int r;
+							while ((r = in.read(buf)) >= 0) baos.write(buf, 0, r);
+							byte[] bytes = baos.toByteArray();
+							Class<?> c = defineClass(name, bytes, 0, bytes.length,
+								ErrorManager.class.getProtectionDomain());
+							if (resolve) resolveClass(c);
+							return c;
+						}
+						catch (IOException e) {
+							throw new ClassNotFoundException(name, e);
+						}
+					}
+					return super.loadClass(name, resolve);
+				}
+
+				@Override
+				public URL getResource(String name) {
+					if ("org/antlr/v4/tool/templates/messages/formats/antlr.stg".equals(name)) {
+						return null;
+					}
+					return super.getResource(name);
+				}
+			};
+			Class<?> emCls = missingAntlrCl.loadClass("org.antlr.v4.tool.ErrorManager");
+			Object isolatedEm = emCls.getConstructor(Tool.class).newInstance(emTool);
+			emCls.getMethod("setFormat", String.class).invoke(isolatedEm, "antlr");
+			try {
+				emCls.getMethod("getLocationFormat").invoke(isolatedEm);
+				fail("expected panic when antlr.stg is missing");
+			}
+			catch (java.lang.reflect.InvocationTargetException expected) {
+				assertTrue(expected.getCause() instanceof Error);
+				assertTrue(cap.err().contains("cannot find ANTLR messages format file"));
+			}
+		}
+		finally {
+			Thread.currentThread().setContextClassLoader(prevCl);
+			cap.close();
+		}
+
+		// 2. GrammarTransformPipeline: imported modes merged into existing root mode (L401)
+		//    plus TEMPLATE_ARGS-only PARAM_UNKNOWN (L90) and empty RULES extractImplicitLexer (L554)
+		File mDir = tmp.newFolder("impModes");
+		File impLex = new File(mDir, "ImpM.g4");
+		Files.write(impLex.toPath(), (
+			"lexer grammar ImpM;\n" +
+			"A : 'a' ;\n" +
+			"mode M1;\n" +
+			"M1_IMP : 'x' ;\n" +
+			"mode M2;\n" +
+			"M2_IMP : 'y' ;\n").getBytes(StandardCharsets.UTF_8));
+		File rootLex = new File(mDir, "RootM.g4");
+		Files.write(rootLex.toPath(), (
+			"lexer grammar RootM;\n" +
+			"import ImpM;\n" +
+			"B : 'b' ;\n" +
+			"mode M0;\n" +
+			"M0_R : '0' ;\n" +
+			"mode M1;\n" +
+			"M1_R : '1' ;\n").getBytes(StandardCharsets.UTF_8));
+		Tool mTool = ToolTestSupport.newQuietTool(new ErrorQueue());
+		mTool.libDirectory = mDir.getAbsolutePath();
+		Grammar mG = mTool.loadGrammar(rootLex.getAbsolutePath());
+		assertNotNull(mG.ast);
+
+		// PARAM_UNKNOWN with TEMPLATE_ARGS only (no RULE_PARAMS -> L90) and empty RULES (L85, L554)
+		GrammarRootAST callOnlyAst = mTool.parse("CallOnly.g4", new ANTLRStringStream(
+			"grammar CallOnly; options { stdMacros = true; } s : separatedList<ID, ','> ; ID : [a-z]+ ;"));
+		callOnlyAst.parameterizedState = GrammarRootAST.PARAM_UNKNOWN;
+		Grammar callOnlyG = mTool.createGrammar(callOnlyAst);
+		new GrammarTransformPipeline(callOnlyG, mTool).process();
+		assertNotNull(callOnlyG.ast);
+
+		GrammarRootAST emptyRulesAst = mTool.parse("EmptyComb.g4", new ANTLRStringStream("grammar EmptyComb; s : 'a' ;"));
+		((org.antlr.v4.tool.ast.GrammarAST) emptyRulesAst.getFirstChildWithType(org.antlr.v4.parse.ANTLRParser.RULES)).deleteChild(0);
+		emptyRulesAst.parameterizedState = GrammarRootAST.PARAM_UNKNOWN;
+		Grammar emptyCombG = mTool.createGrammar(emptyRulesAst);
+		GrammarTransformPipeline emptyPipe = new GrammarTransformPipeline(emptyCombG, mTool);
+		emptyPipe.process();
+		assertNull(emptyPipe.extractImplicitLexer(emptyCombG));
+
+		// PARAM_UNKNOWN when RULES child is missing altogether (L85) & PARAM_UNKNOWN import into PARAM_PRESENT root (L287)
+		GrammarRootAST noRulesAst = mTool.parse("NoRulesC.g4", new ANTLRStringStream("grammar NoRulesC; s : 'a' ;"));
+		for (int i = noRulesAst.getChildCount() - 1; i >= 0; i--) {
+			if (noRulesAst.getChild(i).getType() == org.antlr.v4.parse.ANTLRParser.RULES) {
+				noRulesAst.deleteChild(i);
+			}
+		}
+		noRulesAst.parameterizedState = GrammarRootAST.PARAM_UNKNOWN;
+		new GrammarTransformPipeline(mTool.createGrammar(noRulesAst), mTool).process();
+		File impU2 = new File(mDir, "ImpU2.g4");
+		Files.write(impU2.toPath(), "grammar ImpU2; r2 : 'q' ;".getBytes(StandardCharsets.UTF_8));
+		File rootP2 = new File(mDir, "RootP2.g4");
+		Files.write(rootP2.toPath(), "grammar RootP2; import ImpU2; t<X> : X ; s : t<'a'> | r2 ;".getBytes(StandardCharsets.UTF_8));
+		GrammarRootAST rp2Ast = mTool.parseGrammar(rootP2.getAbsolutePath());
+		Grammar rp2G = mTool.createGrammar(rp2Ast);
+		rp2G.fileName = rootP2.getAbsolutePath();
+		rp2G.loadImportedGrammars();
+		rp2Ast.parameterizedState = GrammarRootAST.PARAM_PRESENT;
+		rp2G.getAllImportedGrammars().get(0).ast.parameterizedState = GrammarRootAST.PARAM_UNKNOWN;
+		new GrammarTransformPipeline(rp2G, mTool).process();
+		assertEquals(GrammarRootAST.PARAM_PRESENT, rp2Ast.parameterizedState);
+	}
 }

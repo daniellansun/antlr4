@@ -10,13 +10,20 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.Parser;
+import org.antlr.v4.runtime.dfa.AbstractEdgeMap;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
+import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
@@ -34,6 +41,20 @@ import static org.junit.Assert.fail;
  * {@link ColdEdgeSingleFlight}.
  */
 public class TestCovAtnColdDfaAndSingleFlight {
+
+	private static boolean recordHungAndInterrupt(Thread t) {
+		boolean hung = t.isAlive();
+		if (hung) {
+			t.interrupt();
+			try {
+				t.join(5_000L);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
+		}
+		return hung;
+	}
 
 	private static void freezeAtn(ATN atn) {
 		for (ATNState st : atn.states) {
@@ -459,5 +480,454 @@ public class TestCovAtnColdDfaAndSingleFlight {
 		ColdEdgeSingleFlight.InFlight openFlight = (ColdEdgeSingleFlight.InFlight) sf.enterOrJoin(dfa, null, 9, 0);
 		assertFalse(ColdEdgeSingleFlight.spinAwait(openFlight, System.nanoTime() - 1L));
 		sf.complete(openFlight, null);
+	}
+
+	private static final class ThrowingEdgeMap extends AbstractEdgeMap<DFAState> {
+		ThrowingEdgeMap() {
+			super(0, 8);
+		}
+		@Override public int size() { return 0; }
+		@Override public boolean isEmpty() { return true; }
+		@Override public boolean containsKey(int key) { return false; }
+		@Override public DFAState get(int key) { throw new IllegalStateException("synth target boom"); }
+		@Override public AbstractEdgeMap<DFAState> put(int key, DFAState value) { return this; }
+		@Override public AbstractEdgeMap<DFAState> remove(int key) { return this; }
+		@Override public AbstractEdgeMap<DFAState> clear() { return this; }
+		@Override public Map<Integer, DFAState> toMap() { return Collections.emptyMap(); }
+		@Override public Set<Map.Entry<Integer, DFAState>> entrySet() { return Collections.emptySet(); }
+	}
+
+	@Test(timeout = 30000)
+	public void testColdDfaSupportEdgeBranchesSingleFlightExceptionsAndRaces() throws Exception {
+		// 1. tryEnterParserStartSingleFlight catch(Throwable) completes flight and rethrows
+		ATNTestHelpers.AtnBuilder pb = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState r0 = pb.rule(0);
+		StarLoopEntryState precDec = new StarLoopEntryState();
+		precDec.ruleIndex = 0;
+		precDec.precedenceRuleDecision = true;
+		BasicState lb = pb.basic(0);
+		LoopEndState le = new LoopEndState();
+		le.ruleIndex = 0;
+		StarLoopbackState back = new StarLoopbackState();
+		back.ruleIndex = 0;
+		precDec.loopBackState = back;
+		le.loopBackState = back;
+		pb.atn.addState(precDec);
+		pb.atn.addState(le);
+		pb.atn.addState(back);
+		pb.atn.defineDecisionState(precDec);
+		ATNTestHelpers.eps(r0, precDec);
+		ATNTestHelpers.eps(precDec, lb);
+		ATNTestHelpers.atom(lb, back, 1);
+		ATNTestHelpers.eps(precDec, le);
+		ATNTestHelpers.eps(le, r0.stopState);
+		ATNTestHelpers.eps(back, precDec);
+		ATN pAtn = pb.build();
+		freezeAtn(pAtn);
+		DFA precDfa = pAtn.decisionToDFA[0];
+		CommonTokenStream ts = TestF20FlatParserDfaTable.tokensOf(1);
+		ParserATNSimulator sim = new ParserATNSimulator(TestF20FlatParserDfaTable.dummyParser(pAtn, ts), pAtn);
+
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(10_000_000_000L);
+		sf.enterOrJoin(precDfa, null, -1, precDfa.getClearEpoch());
+		final AtomicReference<Throwable> actErr = new AtomicReference<Throwable>();
+		Thread act = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					Object tk = sf.enterOrJoin(precDfa, null, -2, precDfa.getClearEpoch());
+					if (tk instanceof ColdEdgeSingleFlight.InFlight) {
+						sf.complete((ColdEdgeSingleFlight.InFlight) tk, null);
+					}
+				}
+				catch (Throwable t) {
+					actErr.compareAndSet(null, t);
+				}
+			}
+		});
+		act.start();
+		boolean actHung = false;
+		try {
+			act.join(15_000L);
+		}
+		finally {
+			actHung = recordHungAndInterrupt(act);
+		}
+		assertFalse("activator thread hung", actHung);
+		if (actErr.get() != null) throw new AssertionError(actErr.get());
+
+		DFAState throwingSynth = new DFAState(precDfa.getEmptyEdgeMap(), precDfa.getEmptyContextEdgeMap(), new ATNConfigSet());
+		Field edgesField = DFAState.class.getDeclaredField("edges");
+		edgesField.setAccessible(true);
+		edgesField.set(throwingSynth, new ThrowingEdgeMap());
+		Field fastEdgesField = DFAState.class.getDeclaredField("fastEdges");
+		fastEdgesField.setAccessible(true);
+		fastEdgesField.set(throwingSynth, null);
+		try {
+			ColdDfaSupport.tryEnterParserStartSingleFlight(sim, sf, precDfa, true, 0, precDfa.getClearEpoch(), throwingSynth);
+			fail("Expected IllegalStateException");
+		}
+		catch (IllegalStateException expected) {
+			assertEquals("synth target boom", expected.getMessage());
+		}
+
+		// 2. computeLexerModePredFree with out-of-bounds target, visited cycles, null followState, and all-modes custom action kinds
+		ATNTestHelpers.AtnBuilder lb2 = ATNTestHelpers.AtnBuilder.lexer(8)
+			.lexerActions(
+				new LexerIndexedCustomAction(0, new LexerCustomAction(0, 0)),
+				new LexerAction() {
+					@Override public LexerActionType getActionType() { return LexerActionType.CUSTOM; }
+					@Override public boolean isPositionDependent() { return false; }
+					@Override public void execute(Lexer lexer) { }
+				});
+		TokensStartState m0 = lb2.mode("M0");
+		RuleStartState rA = lb2.lexerRule(0, 1);
+		RuleStartState rB = lb2.lexerRule(1, 0);
+		ATNTestHelpers.eps(m0, rA);
+		BasicState outOfRange = new BasicState();
+		outOfRange.stateNumber = 9999;
+		rA.addTransition(new EpsilonTransition(outOfRange));
+		rA.addTransition(new RuleTransition(rB, 1, 0, null)); // null followState
+		rA.addTransition(new RuleTransition(rB, 1, 0, outOfRange)); // out-of-bounds followState
+		rA.addTransition(new RuleTransition(rB, 1, 0, rA)); // already-visited followState
+		ATNTestHelpers.atom(rB, rB.stopState, 'a');
+		ATN lexAtn2 = lb2.build();
+		freezeAtn(lexAtn2);
+		assertTrue(ColdDfaSupport.computeLexerModePredFree(lexAtn2, 0));
+		// IndexedCustomAction in lexerActions rejects computeLexerAllModesLineFree
+		assertFalse(ColdDfaSupport.computeLexerAllModesLineFree(lexAtn2));
+		// Custom LexerAction (isPositionDependent() == false, type == CUSTOM) also rejects computeLexerAllModesLineFree
+		ATN lexCustomType = new ATN(ATNType.LEXER, 8);
+		TokensStartState mCustom = new TokensStartState();
+		lexCustomType.addState(mCustom);
+		lexCustomType.modeToStartState.add(mCustom);
+		lexCustomType.lexerActions = new LexerAction[] {
+			null,
+			new LexerAction() {
+				@Override public LexerActionType getActionType() { return LexerActionType.CUSTOM; }
+				@Override public boolean isPositionDependent() { return false; }
+				@Override public void execute(Lexer lexer) { }
+			}
+		};
+		assertFalse(ColdDfaSupport.computeLexerAllModesLineFree(lexCustomType));
+
+		// 3. isBmpNonAsciiSelfLoop: null atn, cleared-flag semantic context config, duplicate split points, empty/null SetTransition,
+		//    and computeStaticReachNoPred returning false (predicate transition reachable via epsilon)
+		BasicState detachedSt = new BasicState();
+		detachedSt.atn = pAtn;
+		DFA detachedDfa = new DFA(detachedSt, 0);
+		detachedSt.atn = null;
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(detachedDfa, stateWith(detachedDfa, true)));
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(precDfa,
+			new DFAState(precDfa.getEmptyEdgeMap(), precDfa.getEmptyContextEdgeMap(), null)));
+
+		ATNTestHelpers.AtnBuilder bmpB = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState bm = bmpB.mode("BM");
+		RuleStartState br = bmpB.lexerRule(0, 1);
+		ATNTestHelpers.eps(bm, br);
+		BasicState dup1 = bmpB.basic(0);
+		ATNTestHelpers.atom(dup1, dup1, '\u00E9');
+		ATNTestHelpers.atom(dup1, dup1, '\u00E9'); // duplicate split points!
+		dup1.addTransition(new SetTransition(dup1, new IntervalSet())); // empty IntervalSet (isNil == true)
+		BasicState epsPred = bmpB.basic(0);
+		BasicState predHolder = bmpB.basic(0);
+		ATNTestHelpers.atom(epsPred, predHolder, '\u00E9');
+		predHolder.addTransition(new PredicateTransition(predHolder, 0, 0, false)); // makes computeStaticReachNoPred return false!
+		ATNTestHelpers.eps(br, br.stopState);
+		ATN bmpAtn = bmpB.build();
+		freezeAtn(bmpAtn);
+		DFA bmpDfa = bmpAtn.modeToDFA[0];
+
+		// Config with semantic context after clearExplicitSemanticContext() hits L316-317 directly!
+		ATNConfigSet stealthPred = new ATNConfigSet();
+		stealthPred.add(ATNConfig.create(dup1, 1, PredictionContext.EMPTY_LOCAL, new SemanticContext.Predicate(0, 0, false)));
+		stealthPred.clearExplicitSemanticContext();
+		stealthPred = stealthPred.clone(true);
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(bmpDfa,
+			new DFAState(bmpDfa.getEmptyEdgeMap(), bmpDfa.getEmptyContextEdgeMap(), stealthPred)));
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(bmpDfa,
+			stateWith(bmpDfa, true, ATNConfig.create(dup1, 1, PredictionContext.EMPTY_LOCAL))));
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(bmpDfa,
+			stateWith(bmpDfa, true, ATNConfig.create(epsPred, 1, PredictionContext.EMPTY_LOCAL))));
+
+		// 4. Deterministic concurrent races for ColdDfaSupport.publishStartState clear-rollback
+		//    and ColdEdgeSingleFlight 1ns timeout + concurrent complete() + concurrent slot-claim join!
+		runPublishAndSingleFlightRaces(r0, sf, stateWith(precDfa, true, ATNConfig.create(r0, 1, PredictionContext.EMPTY_LOCAL)));
+	}
+
+	private static void runPublishAndSingleFlightRaces(RuleStartState r0,
+													   final ColdEdgeSingleFlight sf,
+													   final DFAState cand) throws Exception
+	{
+		final DFA raceDfa = new DFA(r0, 0);
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final CyclicBarrier pubBar = new CyclicBarrier(2);
+		Thread pubT = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < 64; i++) {
+						pubBar.await(15, TimeUnit.SECONDS);
+						int ep = raceDfa.getClearEpoch();
+						ColdDfaSupport.publishStartState(raceDfa, false, cand, ep);
+						pubBar.await(15, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) { err.compareAndSet(null, t); }
+			}
+		});
+		pubT.start();
+		boolean pubHung = false;
+		try {
+			for (int i = 0; i < 64; i++) {
+				pubBar.await(15, TimeUnit.SECONDS);
+				raceDfa.clear();
+				pubBar.await(15, TimeUnit.SECONDS);
+			}
+			pubT.join(15_000L);
+		}
+		finally {
+			pubHung = recordHungAndInterrupt(pubT);
+		}
+		assertFalse("publishStartState race thread hung", pubHung);
+		if (err.get() != null) throw new AssertionError(err.get());
+
+		// ColdEdgeSingleFlight: 1 ns waitNanos hits deadline <= 0 immediately after spinAwait;
+		final ColdEdgeSingleFlight tinySf = new ColdEdgeSingleFlight(1L);
+		tinySf.enterOrJoin(raceDfa, null, 1, 0);
+		final AtomicReference<Throwable> tActErr = new AtomicReference<Throwable>();
+		Thread tAct = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					Object tk = tinySf.enterOrJoin(raceDfa, null, 2, 0);
+					if (tk instanceof ColdEdgeSingleFlight.InFlight) {
+						tinySf.complete((ColdEdgeSingleFlight.InFlight) tk, null);
+					}
+				}
+				catch (Throwable t) {
+					tActErr.compareAndSet(null, t);
+				}
+			}
+		});
+		tAct.start();
+		boolean tActHung = false;
+		try {
+			tAct.join(15_000L);
+		}
+		finally {
+			tActHung = recordHungAndInterrupt(tAct);
+		}
+		assertFalse("tinySf activator hung", tActHung);
+		if (tActErr.get() != null) throw new AssertionError(tActErr.get());
+
+		Object held = tinySf.enterOrJoin(raceDfa, null, 3, 0);
+		assertTrue(held instanceof ColdEdgeSingleFlight.InFlight);
+		final AtomicReference<Object> tinyRes = new AtomicReference<Object>(new Object());
+		final AtomicReference<Throwable> tTinyErr = new AtomicReference<Throwable>();
+		Thread tTiny = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					tinyRes.set(tinySf.enterOrJoin(raceDfa, null, 3, 0));
+				}
+				catch (Throwable t) {
+					tTinyErr.compareAndSet(null, t);
+				}
+			}
+		});
+		boolean tTinyHung = false;
+		try {
+			tTiny.start();
+			tTiny.join(15_000L);
+		}
+		finally {
+			tinySf.complete((ColdEdgeSingleFlight.InFlight) held, null);
+			tTinyHung = recordHungAndInterrupt(tTiny);
+		}
+		assertFalse("tinySf waiter hung", tTinyHung);
+		if (tTinyErr.get() != null) throw new AssertionError(tTinyErr.get());
+		assertNull(tinyRes.get());
+
+		// 2-thread barrier race on complete() and enterOrJoin() on identical key
+		final CyclicBarrier sfBar = new CyclicBarrier(2);
+		for (int round = 0; round < 32; round++) {
+			final int sym = 100 + round;
+			Object tkObj = sf.enterOrJoin(raceDfa, null, sym, 0);
+			assertTrue(tkObj instanceof ColdEdgeSingleFlight.InFlight);
+			final ColdEdgeSingleFlight.InFlight fl = (ColdEdgeSingleFlight.InFlight) tkObj;
+			Thread completer = new Thread(new Runnable() {
+				@Override public void run() {
+					try {
+						sfBar.await(15, TimeUnit.SECONDS);
+						sf.complete(fl, cand);
+					}
+					catch (Throwable t) { err.compareAndSet(null, t); }
+				}
+			});
+			completer.start();
+			boolean compHung = false;
+			try {
+				sfBar.await(15, TimeUnit.SECONDS);
+				sf.complete(fl, cand);
+				completer.join(15_000L);
+			}
+			finally {
+				sf.complete(fl, cand);
+				compHung = recordHungAndInterrupt(completer);
+			}
+			assertFalse("completer hung", compHung);
+			if (err.get() != null) throw new AssertionError(err.get());
+		}
+
+		// 2-thread simultaneous enterOrJoin on identical empty slot hits lost-CAS join + fast spinAwait hit!
+		for (int round = 0; round < 32; round++) {
+			final int sym = 200 + round;
+			final CyclicBarrier claimBar = new CyclicBarrier(2);
+			Thread racer = new Thread(new Runnable() {
+				@Override public void run() {
+					try {
+						claimBar.await(15, TimeUnit.SECONDS);
+						Object r = sf.enterOrJoin(raceDfa, null, sym, 0);
+						if (r instanceof ColdEdgeSingleFlight.InFlight) {
+							sf.complete((ColdEdgeSingleFlight.InFlight) r, cand);
+						}
+					}
+					catch (Throwable t) { err.compareAndSet(null, t); }
+				}
+			});
+			racer.start();
+			boolean racerHung = false;
+			try {
+				claimBar.await(15, TimeUnit.SECONDS);
+				Object r = sf.enterOrJoin(raceDfa, null, sym, 0);
+				if (r instanceof ColdEdgeSingleFlight.InFlight) {
+					sf.complete((ColdEdgeSingleFlight.InFlight) r, cand);
+				}
+				racer.join(15_000L);
+			}
+			finally {
+				racerHung = recordHungAndInterrupt(racer);
+			}
+			assertFalse("racer hung", racerHung);
+			if (err.get() != null) throw new AssertionError(err.get());
+		}
+	}
+
+	@Test(timeout = 30000)
+	public void deterministicPublishStartStatePrecedenceEpochAndBmpNilSet() throws Exception {
+		// 1. ColdDfaSupport.publishStartState: clear() concurrently racing publishStartState (L51-52, L57)
+		final ATN atn = ATNTestHelpers.buildParserAorB();
+		final DFA dfa = atn.decisionToDFA[0];
+		final DFAState cand = new DFAState(dfa, new ATNConfigSet().clone(true));
+		final java.util.concurrent.atomic.AtomicInteger step = new java.util.concurrent.atomic.AtomicInteger(-1);
+		final java.util.concurrent.atomic.AtomicInteger ready = new java.util.concurrent.atomic.AtomicInteger(0);
+		final AtomicBoolean stop = new AtomicBoolean(false);
+		final AtomicReference<Throwable> rErr = new AtomicReference<Throwable>();
+		Thread clearer = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int r = 0; r < 256; r++) {
+						ready.incrementAndGet();
+						while (step.get() < r && !stop.get() && rErr.get() == null
+								&& !Thread.currentThread().isInterrupted()) {
+							Thread.yield();
+						}
+						if (stop.get() || rErr.get() != null || Thread.currentThread().isInterrupted()) {
+							return;
+						}
+						dfa.clear();
+					}
+				}
+				catch (Throwable t) {
+					rErr.compareAndSet(null, t);
+				}
+			}
+		});
+		clearer.start();
+		boolean cHung = false;
+		try {
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			for (int r = 0; r < 256; r++) {
+				int ep = dfa.getClearEpoch();
+				while (ready.get() < r + 1 && System.nanoTime() - dl < 0L && rErr.get() == null) {
+					Thread.yield();
+				}
+				if (ready.get() < r + 1) {
+					fail("timed out waiting for clearer at round " + r + " (err=" + rErr.get() + ")");
+				}
+				step.set(r);
+				assertNotNull(ColdDfaSupport.publishStartState(dfa, false, cand, ep));
+			}
+			clearer.join(15_000L);
+		}
+		finally {
+			stop.set(true);
+			cHung = recordHungAndInterrupt(clearer);
+		}
+		assertFalse("publishStartState clearer hung", cHung);
+		if (rErr.get() != null) throw new AssertionError(rErr.get());
+
+		// 2. ColdDfaSupport.publishPrecedenceStartState: deterministic monitor-contended epoch & synth change (L83)
+		ATN precAtn = new ATN(ATNType.PARSER, 4);
+		StarLoopEntryState loop = new StarLoopEntryState();
+		loop.precedenceRuleDecision = true;
+		precAtn.addState(loop);
+		precAtn.defineDecisionState(loop);
+		precAtn.clearDFA();
+		final DFA pDfa = precAtn.decisionToDFA[0];
+		final DFAState next = new DFAState(pDfa, new ATNConfigSet().clone(true));
+		for (int mode = 0; mode < 2; mode++) {
+			final int ep = pDfa.getClearEpoch();
+			final DFAState synth = pDfa.s0.get();
+			final AtomicReference<DFAState> lockRef = pDfa.s0;
+			final int curMode = mode;
+			final AtomicReference<Throwable> wErr = new AtomicReference<Throwable>();
+			Thread waiter = new Thread(new Runnable() {
+				@Override public void run() {
+					try {
+						ColdDfaSupport.publishPrecedenceStartState(pDfa, false, curMode, next, ep, synth);
+					}
+					catch (Throwable t) {
+						wErr.compareAndSet(null, t);
+					}
+				}
+			});
+			boolean blocked = false;
+			synchronized (lockRef) {
+				waiter.start();
+				long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+				while (waiter.getState() != Thread.State.BLOCKED && waiter.isAlive()
+						&& System.nanoTime() - dl < 0L) {
+					Thread.yield();
+				}
+				blocked = waiter.getState() == Thread.State.BLOCKED;
+				if (curMode == 0) {
+					pDfa.clear();
+				}
+				else {
+					lockRef.set(new DFAState(pDfa, new ATNConfigSet().clone(true)));
+				}
+			}
+			boolean wHung = false;
+			try {
+				waiter.join(15_000L);
+			}
+			finally {
+				wHung = recordHungAndInterrupt(waiter);
+			}
+			assertTrue("waiter must reach BLOCKED on pDfa.s0 monitor", blocked);
+			assertFalse("publishPrecedenceStartState waiter hung", wHung);
+			if (wErr.get() != null) throw new AssertionError(wErr.get());
+			if (curMode == 1) {
+				pDfa.clear();
+			}
+		}
+
+		// 3. ColdDfaSupport.collectBmpSplitPoints with null and nil SetTransition (L375)
+		BasicState b0 = new BasicState(); b0.ruleIndex = 0;
+		SetTransition nilSet = new SetTransition(b0, new org.antlr.v4.runtime.misc.IntervalSet());
+		SetTransition nullSet = new SetTransition(b0, org.antlr.v4.runtime.misc.IntervalSet.of('a'));
+		ReflectTestSupport.setField(nullSet, "set", null);
+		int[] pts = new int[16];
+		Class<?>[] bmpSig = new Class<?>[] { Transition.class, int[].class, int.class };
+		assertEquals(2, ((Integer) ReflectTestSupport.invokeStatic(ColdDfaSupport.class, "collectBmpSplitPoints", bmpSig, nilSet, pts, 2)).intValue());
+		assertEquals(2, ((Integer) ReflectTestSupport.invokeStatic(ColdDfaSupport.class, "collectBmpSplitPoints", bmpSig, nullSet, pts, 2)).intValue());
 	}
 }

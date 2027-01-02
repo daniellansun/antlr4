@@ -49,6 +49,7 @@ import static org.antlr.v4.codegen.CodegenTestSupport.withSt4DebugFlags;
 import static org.antlr.v4.codegen.CodegenTestSupport.writeUtf8;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -259,6 +260,133 @@ public class TestPrecompiledSTGroupAndFastAdaptor {
 		assertCorruptStreamRejected(headerBytes(0x53543442, 1, new int[]{0}));
 		assertCorruptStreamRejected(headerBytes(0x53543442, 1, new int[]{4, -5}));
 		assertCorruptStreamRejected(badRegionBytes());
+
+		// loadResource on existing non-binary text resource -> IllegalStateException (L122-123)
+		assertThrows(IllegalStateException.class, () -> PrecompiledSTGroup.loadResource(
+			CodeGenerator.TEMPLATE_ROOT + "/Java/Java" + STGroup.GROUP_FILE_EXTENSION));
+
+		// reload failure paths in PrecompiledSTGroup.load(): missing resource (L195) & corrupt resource (L207-208)
+		PrecompiledSTGroup reloadMissing = PrecompiledSTGroup.loadResource(JAVA_BIN);
+		CodegenTestSupport.setField(reloadMissing, "resourcePath", "org/antlr/v4/tool/templates/missing-reload.stg.bin");
+		reloadMissing.unload();
+		assertThrows(IllegalStateException.class, reloadMissing::load);
+
+		PrecompiledSTGroup reloadCorrupt = PrecompiledSTGroup.loadResource(JAVA_BIN);
+		CodegenTestSupport.setField(reloadCorrupt, "resourcePath",
+			CodeGenerator.TEMPLATE_ROOT + "/Java/Java" + STGroup.GROUP_FILE_EXTENSION);
+		reloadCorrupt.unload();
+		assertThrows(IllegalStateException.class, reloadCorrupt::load);
+
+		// Empty imports list in PrecompiledSTGroup
+		PrecompiledSTGroup pgEmptyImp = PrecompiledSTGroup.loadResource(JAVA_BIN);
+		CodegenTestSupport.setField(pgEmptyImp, "imports", Collections.<STGroup>emptyList());
+		assertNull(pgEmptyImp.getInstanceOf("NoSuchTemplateXYZ"));
+	}
+
+	@Test
+	public void testCodeGenPipelineErrorGuardsStVizBridgeAndOutputModelWalkerNullSourceType() throws Throwable {
+		// OutputModelWalker.walk(omo, (SourceType) null)
+		Grammar walkG = buildGrammar("grammar WalkNull; s : A ; A : 'a' ;", false, false, false);
+		CodeGenerator walkGen = new CodeGenerator(walkG);
+		OutputModelWalker walker = new OutputModelWalker(walkG.tool, walkGen.getTarget().getTemplates());
+		OutputModelObject model = createController(walkGen, false).buildParserOutputModel(false);
+		assertTrue(walker.walk(model, (SourceType) null).render().contains("class WalkNullParser"));
+
+		// CodeGenPipeline header/listener/visitor error short-circuits via HdrTarget failing on each write stage
+		for (final int failCall : new int[]{1, 2, 3, 4, 5, 6}) {
+			final int[] calls = new int[1];
+			final List<org.antlr.v4.tool.ANTLRMessage> hdrErrs = new ArrayList<org.antlr.v4.tool.ANTLRMessage>();
+			Tool hdrFailTool = new Tool() {
+				@Override public java.io.Writer getOutputFileWriter(Grammar g, String fileName) throws IOException {
+					if (++calls[0] == failCall) throw new IOException("fail call " + failCall + ": " + fileName);
+					return new StringWriter();
+				}
+			};
+			CodegenTestSupport.installQuietListener(hdrFailTool, hdrErrs, null);
+			hdrFailTool.gen_listener = true;
+			hdrFailTool.gen_visitor = true;
+			hdrFailTool.gen_ast = true;
+			Grammar hdrG = CodegenTestSupport.parseAndProcess(hdrFailTool,
+				"grammar PipeHdr; options { language = Hdr; } s : A ; A : 'a' ;");
+			new CodeGenPipeline(hdrG).process();
+			assertFalse("Expected error for call " + failCall, hdrErrs.isEmpty());
+		}
+
+		// Headless-safe StVizBridge & CodeGenPipeline.writeRecognizer launch_ST_inspector paths (no AWT window opened)
+		List<org.antlr.v4.tool.ANTLRMessage> vizErrs = new ArrayList<org.antlr.v4.tool.ANTLRMessage>();
+		Map<String, String> vizOut = new LinkedHashMap<String, String>();
+		Tool vizTool = CodegenTestSupport.memoryTool(vizOut, vizErrs);
+		vizTool.launch_ST_inspector = true;
+		Grammar vg = CodegenTestSupport.parseAndProcess(vizTool, "grammar VizG; s : A ; A : 'a' ;");
+		CodeGenerator vGen = new CodeGenerator(vg);
+		CodeGenPipeline vPipe = new CodeGenPipeline(vg);
+
+		// Build a real EvalTemplateEvent + Interpreter purely in memory (zero AWT/Swing instantiation)
+		ST probeSt = new ST("ok");
+		org.stringtemplate.v4.Interpreter interp = new org.stringtemplate.v4.Interpreter(
+			probeSt.groupThatCreatedThisInstance, probeSt.groupThatCreatedThisInstance.errMgr, true);
+		org.stringtemplate.v4.InstanceScope rootScope = new org.stringtemplate.v4.InstanceScope(null, probeSt);
+		org.stringtemplate.v4.debug.EvalTemplateEvent rootEv = new org.stringtemplate.v4.debug.EvalTemplateEvent(rootScope, 0, 2);
+
+		// 1. waitForClose = false -> StVizBridge normal return & CodeGenPipeline L196 covered
+		vizTool.ST_inspector_wait_for_close = false;
+		ST noWaitSt = new ST("class VizG {}") {
+			@Override public org.stringtemplate.v4.gui.STViz inspect() { return null; }
+		};
+		vPipe.writeRecognizer(noWaitSt, vGen, SourceType.SOURCE);
+		assertTrue(vizOut.containsKey("VizGParser.java"));
+
+		// 2. waitForClose = true -> normal waitForClose() return
+		vizTool.ST_inspector_wait_for_close = true;
+		final org.stringtemplate.v4.gui.STViz noopViz = new org.stringtemplate.v4.gui.STViz(
+			probeSt.groupThatCreatedThisInstance.errMgr, rootEv, "ok", interp, Collections.<String>emptyList(), Collections.<org.stringtemplate.v4.misc.STMessage>emptyList()) {
+			@Override public void waitForClose() { }
+		};
+		ST waitOkSt = new ST("class VizG {}") {
+			@Override public org.stringtemplate.v4.gui.STViz inspect() { return noopViz; }
+		};
+		vPipe.writeRecognizer(waitOkSt, vGen, SourceType.SOURCE);
+		assertTrue(vizErrs.isEmpty());
+
+		// 3. waitForClose = true -> InterruptedException caught, interrupt restored, toolError recorded
+		final org.stringtemplate.v4.gui.STViz interruptViz = new org.stringtemplate.v4.gui.STViz(
+			probeSt.groupThatCreatedThisInstance.errMgr, rootEv, "ok", interp, Collections.<String>emptyList(), Collections.<org.stringtemplate.v4.misc.STMessage>emptyList()) {
+			@Override public void waitForClose() throws InterruptedException {
+				throw new InterruptedException("synthetic interrupt");
+			}
+		};
+		ST waitIntSt = new ST("class VizG {}") {
+			@Override public org.stringtemplate.v4.gui.STViz inspect() { return interruptViz; }
+		};
+		try {
+			vPipe.writeRecognizer(waitIntSt, vGen, SourceType.SOURCE);
+			assertTrue("StVizBridge must restore thread interrupt status", Thread.currentThread().isInterrupted());
+			assertEquals(1, vizErrs.size());
+		}
+		finally {
+			Thread.interrupted(); // clear interrupt flag cleanly
+		}
+
+		// 4. InvocationTargetException wrapping Error -> rethrown; wrapping checked Exception -> toolError
+		ST errorSt = new ST("class VizG {}") {
+			@Override public org.stringtemplate.v4.gui.STViz inspect() { throw new AssertionError("synthetic error"); }
+		};
+		assertThrows(AssertionError.class, () -> vPipe.writeRecognizer(errorSt, vGen, SourceType.SOURCE));
+
+		vizErrs.clear();
+		ST checkedSt = new ST("class VizG {}") {
+			@Override public org.stringtemplate.v4.gui.STViz inspect() {
+				sneakyThrow(new IOException("checked inspect failure"));
+				return null;
+			}
+		};
+		vPipe.writeRecognizer(checkedSt, vGen, SourceType.SOURCE);
+		assertEquals(1, vizErrs.size());
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T extends Throwable> void sneakyThrow(Throwable t) throws T {
+		throw (T) t;
 	}
 
 	@Test
@@ -466,6 +594,51 @@ public class TestPrecompiledSTGroupAndFastAdaptor {
 	private static final class PrivateStandaloneBean {
 		public final String raw = "privField";
 		public String getToken() { return "secret"; }
+	}
+	private static final class SecurityBlockedPrivateBean {
+		public final String blockedField = "nope";
+		public String getBlockedProp() { return "nope"; }
+	}
+	@Test
+	public void testFastObjectModelAdaptorHandlesBlockedSetAccessibleCleanly() {
+		// On Java 8, deny ReflectPermission("suppressAccessChecks") temporarily so
+		// FastObjectModelAdaptor's catch(RuntimeException) paths (L 108-109, 143-144, 201-203, 268-270)
+		// gracefully skip inaccessible non-public fields & methods without crashing.
+		// Gate to Java 8 to avoid JDK 17 deprecation stderr warnings and JDK 24+ SecurityManager removal.
+		if (!System.getProperty("java.specification.version", "").startsWith("1.8")) {
+			return;
+		}
+		SecurityManager prev = System.getSecurityManager();
+		SecurityManager denySuppress = new SecurityManager() {
+			@Override
+			public void checkPermission(java.security.Permission perm) {
+				if (perm instanceof java.lang.reflect.ReflectPermission
+						&& "suppressAccessChecks".equals(perm.getName())) {
+					throw new SecurityException("synthetic suppressAccessChecks denial");
+				}
+			}
+		};
+		System.setSecurityManager(denySuppress);
+		try {
+			SecurityBlockedPrivateBean bean = new SecurityBlockedPrivateBean();
+			try {
+				FastObjectModelAdaptor.INSTANCE.getProperty(null, null, bean, "blockedField", "blockedField");
+				org.junit.Assert.fail("Expected STNoSuchPropertyException when field setAccessible is denied");
+			}
+			catch (STNoSuchPropertyException expected) {
+				assertTrue(expected.getMessage().contains("blockedField"));
+			}
+			try {
+				FastObjectModelAdaptor.INSTANCE.getProperty(null, null, bean, "blockedProp", "blockedProp");
+				org.junit.Assert.fail("Expected STNoSuchPropertyException when method setAccessible is denied");
+			}
+			catch (STNoSuchPropertyException expected) {
+				assertTrue(expected.getMessage().contains("blockedProp"));
+			}
+		}
+		finally {
+			System.setSecurityManager(prev);
+		}
 	}
 	public static class StaticAndFieldBean {
 		public String staticProp = "field";

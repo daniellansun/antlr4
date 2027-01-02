@@ -531,4 +531,52 @@ public class TestATNDeserializerAndLegacyUuids {
 		fail("Missing StarLoopEntryState");
 		return null;
 	}
+
+	@Test
+	public void deserializerGuardsVerifyAtnNonGreedyStarAndInvalidLexerActionIndex() throws Exception {
+		// L595: resolveLexerActionType negative & >= length
+		assertThrows(IllegalArgumentException.class, () -> ATNDeserializer.resolveLexerActionType(-1));
+		assertThrows(IllegalArgumentException.class, () -> ATNDeserializer.resolveLexerActionType(999));
+
+		// L602: requireCountRemaining count < 0, p < 0, p > dataLen
+		assertThrows(IllegalArgumentException.class, () -> ATNDeserializer.requireCountRemaining(10, 0, -1, 1, "x"));
+		assertThrows(IllegalArgumentException.class, () -> ATNDeserializer.requireCountRemaining(10, -1, 1, 1, "x"));
+		assertThrows(IllegalArgumentException.class, () -> ATNDeserializer.requireCountRemaining(10, 11, 0, 1, "x"));
+
+		// L609: requireRemaining count < 0, p < 0
+		Class<?>[] rrSig = new Class<?>[] { char[].class, int.class, int.class };
+		assertThrows(IllegalArgumentException.class, () -> ReflectTestSupport.invokeStatic(
+			ATNDeserializer.class, "requireRemaining", rrSig, new char[4], 0, -1));
+		assertThrows(IllegalArgumentException.class, () -> ReflectTestSupport.invokeStatic(
+			ATNDeserializer.class, "requireRemaining", rrSig, new char[4], -1, 1));
+
+		// L691: verifyATN on LEXER with lexerActions == null; L711: nonGreedy StarLoopEntryState with StarBlockStartState first;
+		// L763: ActionTransition with actionIndex < 0 and >= lexerActionCount
+		ATNDeserializer des = new ATNDeserializer();
+		ATN lex = buildLexerMatchA();
+		lex.lexerActions = null;
+		des.verifyATN(lex); // L691 false branch
+
+		lex.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		BasicState actState = new BasicState();
+		actState.ruleIndex = 0;
+		lex.addState(actState);
+		actState.addTransition(new ActionTransition(lex.states.get(1), 0, -1, false));
+		assertThrows(IllegalStateException.class, () -> des.verifyATN(lex)); // L763 actionIndex < 0
+		actState.setTransition(0, new ActionTransition(lex.states.get(1), 0, 5, false));
+		assertThrows(IllegalStateException.class, () -> des.verifyATN(lex)); // L763 actionIndex >= count
+
+		ATN ngStarAtn = new ATN(ATNType.PARSER, 4);
+		StarLoopEntryState sle = new StarLoopEntryState(); sle.ruleIndex = 0; sle.decision = 0; sle.nonGreedy = true;
+		StarBlockStartState sbs = new StarBlockStartState(); sbs.ruleIndex = 0;
+		BlockEndState bes = new BlockEndState(); bes.ruleIndex = 0; sbs.endState = bes; bes.startState = sbs;
+		LoopEndState les = new LoopEndState(); les.ruleIndex = 0;
+		StarLoopbackState slb = new StarLoopbackState(); slb.ruleIndex = 0;
+		sle.loopBackState = slb; les.loopBackState = slb;
+		ngStarAtn.addState(sle); ngStarAtn.addState(sbs); ngStarAtn.addState(bes); ngStarAtn.addState(les); ngStarAtn.addState(slb);
+		sle.addTransition(new EpsilonTransition(sbs));
+		sle.addTransition(new EpsilonTransition(les));
+		slb.addTransition(new EpsilonTransition(sle));
+		assertThrows(IllegalStateException.class, () -> des.verifyATN(ngStarAtn)); // L711 !nonGreedy fails!
+	}
 }

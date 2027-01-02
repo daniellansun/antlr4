@@ -6,11 +6,13 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.BufferedTokenStream;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonToken;
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.Lexer;
+import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenSource;
 import org.antlr.v4.runtime.TokenStream;
@@ -22,6 +24,10 @@ import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.Interval;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -495,6 +501,52 @@ public class TestCovAtnAllowListAndHooks {
 		static void resetStatic() { }
 	}
 
+	private static final class CseTestParser extends Parser {
+		private final ATN atn;
+		CseTestParser(ATN atn, TokenStream input) {
+			super(input);
+			this.atn = atn;
+		}
+		@Override @SuppressWarnings("deprecation") public String[] getTokenNames() { return new String[0]; }
+		@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+		@Override public String getGrammarFileName() { return "CseTest.g4"; }
+		@Override public ATN getATN() { return atn; }
+		@Override public boolean sempred(RuleContext _localctx, int ruleIndex, int predIndex) { return true; }
+		@Override public String getSempredText(int ruleIndex, int predIndex) { return "_input.LA(1) == 1"; }
+	}
+
+	/** Builds a minimal valid Java 8 classfile extending LexerATNSimulator with one custom-flag method. */
+	private static byte[] buildSyntheticSimClassBytes(String internalName, String methodName,
+													  String methodDesc, int methodAccess) throws Exception
+	{
+		String superName = "org/antlr/v4/runtime/atn/LexerATNSimulator";
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		DataOutputStream out = new DataOutputStream(baos);
+		out.writeInt(0xCAFEBABE);
+		out.writeShort(0);
+		out.writeShort(52); // Java 8 classfile
+		out.writeShort(7);
+		out.writeByte(1); out.writeUTF(internalName);
+		out.writeByte(7); out.writeShort(1);
+		out.writeByte(1); out.writeUTF(superName);
+		out.writeByte(7); out.writeShort(3);
+		out.writeByte(1); out.writeUTF(methodName);
+		out.writeByte(1); out.writeUTF(methodDesc);
+		out.writeShort(0x0021); // ACC_PUBLIC | ACC_SUPER
+		out.writeShort(2);
+		out.writeShort(4);
+		out.writeShort(0);
+		out.writeShort(0);
+		out.writeShort(1);
+		out.writeShort(methodAccess);
+		out.writeShort(5);
+		out.writeShort(6);
+		out.writeShort(0);
+		out.writeShort(0);
+		out.flush();
+		return baos.toByteArray();
+	}
+
 	private static class PkgOverrideSim extends LexerATNSimulator {
 		PkgOverrideSim(ATN atn) { super(atn); }
 		@Override
@@ -661,5 +713,72 @@ public class TestCovAtnAllowListAndHooks {
 		assertEquals(1, evalSim.line);
 		assertEquals(0, evalSim.charPositionInLine);
 		assertEquals(3, evalLex.predCalls);
+	}
+
+	@Test
+	public void testHooksLinkageErrorLineEndAndPredicateCseNonFastStream() throws Exception {
+		ATN atn = newMinimalLexerAtn();
+		// 1. syncLazyLinePosFromString where LF ends right at pos (lastStart == pos -> nextLf = -1 branch at L120!)
+		assertStringSync(atn, "a\r\nb\n", 5, 3, 0);
+
+		// 2. Private/static methods matching hook name, foreign package/loader, and LinkageError subclass in custom ClassLoader!
+		assertTrue(LexerSimulatorHooks.hasNoHookOverrides(NoOverrideSim.class));
+		final byte[] privResetBytes = buildSyntheticSimClassBytes(
+			"org/antlr/v4/runtime/otherpkg/PrivResetSim", "reset", "()V", 0x0102); // ACC_PRIVATE | ACC_NATIVE
+		final byte[] staticResetBytes = buildSyntheticSimClassBytes(
+			"org/antlr/v4/runtime/otherpkg/StaticResetSim", "reset", "()V", 0x0109); // ACC_PUBLIC | ACC_STATIC | ACC_NATIVE
+		final byte[] badBytes = buildSyntheticSimClassBytes(
+			"org/antlr/v4/runtime/atn/BrokenLinkageSim", "reset", "(Lnonexistent/MissingType;)V", 0x0101);
+		ClassLoader childLoader = new ClassLoader(LexerATNSimulator.class.getClassLoader()) {
+			@Override
+			protected Class<?> findClass(String name) throws ClassNotFoundException {
+				if ("org.antlr.v4.runtime.otherpkg.PrivResetSim".equals(name)) {
+					return defineClass(name, privResetBytes, 0, privResetBytes.length);
+				}
+				if ("org.antlr.v4.runtime.otherpkg.StaticResetSim".equals(name)) {
+					return defineClass(name, staticResetBytes, 0, staticResetBytes.length);
+				}
+				if ("org.antlr.v4.runtime.atn.BrokenLinkageSim".equals(name)) {
+					return defineClass(name, badBytes, 0, badBytes.length);
+				}
+				return super.findClass(name);
+			}
+		};
+		assertTrue(LexerSimulatorHooks.hasNoHookOverrides(childLoader.loadClass("org.antlr.v4.runtime.otherpkg.PrivResetSim")));
+		assertTrue(LexerSimulatorHooks.hasNoHookOverrides(childLoader.loadClass("org.antlr.v4.runtime.otherpkg.StaticResetSim")));
+		assertFalse(LexerSimulatorHooks.hasNoHookOverrides(childLoader.loadClass("org.antlr.v4.runtime.atn.BrokenLinkageSim")));
+
+		// 3. PredicateCseSupport.prepareCrossCache rejects CommonTokenStream whose tokens list was replaced (!_isFastBufferedTokens())!
+		ATNTestHelpers.AtnBuilder pb = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState r0 = pb.rule(0);
+		BasicBlockStartState blk = pb.block(0);
+		BasicState mid = pb.basic(0);
+		ATNTestHelpers.eps(r0, blk);
+		blk.addTransition(new PredicateTransition(mid, 0, 0, false));
+		ATNTestHelpers.atom(mid, blk.endState, 1);
+		ATNTestHelpers.eps(blk.endState, r0.stopState);
+		ATN pAtn = pb.build();
+
+		CommonToken tok1 = new CommonToken(1, "a");
+		CommonTokenStream nonFastStream = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(tok1)));
+		nonFastStream.LA(1);
+		Field tokensField = BufferedTokenStream.class.getDeclaredField("tokens");
+		tokensField.setAccessible(true);
+		tokensField.set(nonFastStream, new ArrayList<Token>(Collections.<Token>singletonList(tok1)));
+		assertFalse(nonFastStream._isFastBufferedTokens());
+
+		CseTestParser cseParser = new CseTestParser(pAtn, nonFastStream);
+		ParserATNSimulator pSim = new ParserATNSimulator(cseParser, pAtn);
+		PredicateCseSupport.PredicateCseTable cse = PredicateCseSupport.resolveForSimulator(pSim, nonFastStream);
+		assertTrue(cse.hasPurePreds);
+		assertNull(PredicateCseSupport.prepareCrossCache(pSim, nonFastStream, cse));
+
+		// Valid fast CommonTokenStream with null tokenSource exercises source == null branch in prepareCrossCache!
+		CommonTokenStream nullSrcStream = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(tok1)));
+		nullSrcStream.LA(1);
+		Field srcField = BufferedTokenStream.class.getDeclaredField("tokenSource");
+		srcField.setAccessible(true);
+		srcField.set(nullSrcStream, null);
+		assertNotNull(PredicateCseSupport.prepareCrossCache(pSim, nullSrcStream, cse));
 	}
 }

@@ -29,6 +29,7 @@ import static org.antlr.v4.codegen.CodegenTestSupport.newInstance;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -358,5 +359,149 @@ public class TestFrequenciesAndCounterMap {
 		@SuppressWarnings("unchecked")
 		FrequencySet<String> sentinel = (FrequencySet<String>) getField(efv, "SENTINEL");
 		assertEquals(3, ElementFrequenciesVisitor.combineMin(a, sentinel).count("x"));
+	}
+
+	public static final class CustomTokPropRef extends org.antlr.v4.codegen.model.chunk.TokenPropertyRef {
+		public CustomTokPropRef(org.antlr.v4.codegen.model.decl.StructDecl ctx, String label) { super(ctx, label); }
+	}
+
+	public static final class CustomRulePropRef extends org.antlr.v4.codegen.model.chunk.RulePropertyRef {
+		public CustomRulePropRef(org.antlr.v4.codegen.model.decl.StructDecl ctx, String label) { super(ctx, label); }
+	}
+
+	@Test
+	public void testRuleFunctionFallbackActionTranslatorControllerParserFactoryAndSerializedAtnEdges() throws Exception {
+		// 1. StringIntCounterMap.addAndClipInPlace with hasNullKey && nullCount <= clip vs > clip
+		StringIntCounterMap mNull = new StringIntCounterMap();
+		mNull.increment(null);
+		mNull.addAndClipInPlace(new StringIntCounterMap(), 2);
+		assertEquals(1, mNull.count(null));
+
+		// 2. RuleFunction: collectNonPredRefsBfs with PredAST parent & null child + LegacyElementFrequenciesFallback normal return
+		Grammar rfG = buildGrammar("grammar RfFallback; s : x=A { int k = $x.text.length(); } ; r : A ; A : 'a' ;");
+		org.antlr.v4.codegen.CodeGenerator rfGen = new org.antlr.v4.codegen.CodeGenerator(rfG);
+		org.antlr.v4.codegen.OutputModelController rfCtrl = org.antlr.v4.codegen.CodegenTestSupport.createController(rfGen, false);
+		org.antlr.v4.codegen.ParserFactory rfPf = (org.antlr.v4.codegen.ParserFactory) rfCtrl.delegate;
+		org.antlr.v4.tool.Rule sRule = rfG.getRule("s");
+		RuleFunction rf = new RuleFunction(rfPf, sRule);
+
+		// PredAST ancestor in collectNonPredRefsBfs -> returns immediately without collecting refs
+		AltAST predChildAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		predChildAlt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "A")));
+		org.antlr.v4.tool.ast.PredAST predParent = new org.antlr.v4.tool.ast.PredAST(new CommonToken(ANTLRParser.SEMPRED, "{true}?"));
+		predParent.addChild(predChildAlt);
+		assertTrue(rf.getDeclsForAllElements(java.util.Collections.singletonList(predChildAlt)).isEmpty());
+
+		// Null child in AltAST inside collectNonPredRefsBfs -> safely skipped
+		AltAST nullChildAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		java.util.List<Object> rawKids = new java.util.ArrayList<Object>();
+		rawKids.add(null);
+		rawKids.add(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "A")));
+		org.antlr.v4.codegen.CodegenTestSupport.setField(nullChildAlt, "children", rawKids);
+		java.util.List<GrammarAST> collected = new java.util.ArrayList<GrammarAST>();
+		org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(RuleFunction.class, "collectNonPredRefsBfs",
+			new Class<?>[]{AltAST.class, java.util.Deque.class, java.util.List.class},
+			nullChildAlt, new java.util.ArrayDeque<GrammarAST>(), collected);
+		assertEquals(1, collected.size());
+
+		// RANGE with non-TerminalAST STRING_LITERAL triggers DirectGrammarAstWalker.UnsupportedAstShape,
+		// falling back to LegacyElementFrequenciesFallback which succeeds normally (RuleFunction L649)
+		AltAST fallbackAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		fallbackAlt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "A")));
+		fallbackAlt.addChild(ast(ANTLRParser.RANGE, "..",
+			ast(ANTLRParser.STRING_LITERAL, "'a'"), ast(ANTLRParser.STRING_LITERAL, "'z'")));
+		Tuple2<FrequencySet<String>, FrequencySet<String>> fbRes = rf.getElementFrequenciesForAlt(fallbackAlt);
+		assertEquals(1, fbRes.getItem1().count("A"));
+		assertEquals(1, fbRes.getItem2().count("A"));
+
+		// 3. ActionTranslator: unclosed '{' (L171) + reflective custom property fallback (L374-375, L411-412, L436-437)
+		org.antlr.v4.tool.ast.ActionAST actNode = new org.antlr.v4.tool.ast.ActionAST(new CommonToken(ANTLRParser.ACTION, "{ unclosed"));
+		actNode.resolver = sRule.alt[1];
+		java.util.List<org.antlr.v4.codegen.model.chunk.ActionChunk> unclosed =
+			org.antlr.v4.codegen.ActionTranslator.translateAction(rfPf, rf, new CommonToken(ANTLRParser.ACTION, "{ unclosed"), actNode);
+		assertFalse(unclosed.isEmpty());
+
+		Grammar trG = buildGrammar(
+			"grammar TrCust; s : x=A y=sub { $x.text; $text; $y.text; } ; sub : A ; A : 'a' ;");
+		Class<? extends org.antlr.v4.codegen.model.chunk.TokenPropertyRef> origTokText =
+			org.antlr.v4.codegen.ActionTranslator.tokenPropToModelMap.put("text", CustomTokPropRef.class);
+		Class<? extends org.antlr.v4.codegen.model.chunk.RulePropertyRef> origThisText =
+			org.antlr.v4.codegen.ActionTranslator.thisRulePropToModelMap.put("text", CustomRulePropRef.class);
+		Class<? extends org.antlr.v4.codegen.model.chunk.RulePropertyRef> origRuleText =
+			org.antlr.v4.codegen.ActionTranslator.rulePropToModelMap.put("text", CustomRulePropRef.class);
+		try {
+			org.antlr.v4.codegen.OutputModelController trCtrl =
+				org.antlr.v4.codegen.CodegenTestSupport.createController(new org.antlr.v4.codegen.CodeGenerator(trG), false);
+			ParserFile trModel = (ParserFile) trCtrl.buildParserOutputModel(false);
+			org.antlr.v4.codegen.ParserFactory trPf = (org.antlr.v4.codegen.ParserFactory) trCtrl.delegate;
+			RuleFunction trRf = trModel.parser.funcs.get(0);
+			org.antlr.v4.tool.ast.ActionAST a = trG.getRule("s").actions.get(0);
+			java.util.List<org.antlr.v4.codegen.model.chunk.ActionChunk> chunks =
+				org.antlr.v4.codegen.ActionTranslator.translateAction(trPf, trRf, a.token, a);
+			int customCount = 0;
+			for (org.antlr.v4.codegen.model.chunk.ActionChunk ch : chunks) {
+				if (ch instanceof CustomTokPropRef || ch instanceof CustomRulePropRef) customCount++;
+			}
+			assertEquals(3, customCount);
+		}
+		finally {
+			org.antlr.v4.codegen.ActionTranslator.tokenPropToModelMap.put("text", origTokText);
+			org.antlr.v4.codegen.ActionTranslator.thisRulePropToModelMap.put("text", origThisText);
+			org.antlr.v4.codegen.ActionTranslator.rulePropToModelMap.put("text", origRuleText);
+		}
+
+		// 4. ParserFactory: null/non-quantifier ebnfRoot & needsImplicitLabel edges
+		assertNull(rfPf.getLL1EBNFBlock(null, java.util.Collections.<CodeBlockForAlt>emptyList()));
+		assertNull(rfPf.getLL1EBNFBlock(ast(ANTLRParser.ID, "x"), java.util.Collections.<CodeBlockForAlt>emptyList()));
+		assertNull(rfPf.getComplexEBNFBlock(null, java.util.Collections.<CodeBlockForAlt>emptyList()));
+		assertNull(rfPf.getComplexEBNFBlock(ast(ANTLRParser.ID, "x"), java.util.Collections.<CodeBlockForAlt>emptyList()));
+
+		// 5. SerializedATN: non-compact target encoding -1 + empty raw array edge
+		org.antlr.v4.codegen.CodeGenerator nonCompactGen = new org.antlr.v4.codegen.CodeGenerator(rfG) {
+			@Override public org.antlr.v4.codegen.Target getTarget() {
+				return new org.antlr.v4.codegen.CodegenTestSupport.ConfigurableJavaTarget(this)
+					.set(org.antlr.v4.codegen.CodegenTestSupport.TargetFlag.EXACT_UTF8_ATN_SEGMENTS, false);
+			}
+		};
+		org.antlr.v4.codegen.ParserFactory ncPf = new org.antlr.v4.codegen.ParserFactory(nonCompactGen);
+		org.antlr.v4.runtime.atn.ATN smallAtn = new org.antlr.v4.runtime.atn.ATN(
+			org.antlr.v4.runtime.atn.ATNType.PARSER, 1);
+		org.antlr.v4.runtime.atn.RuleStartState rs = new org.antlr.v4.runtime.atn.RuleStartState();
+		org.antlr.v4.runtime.atn.RuleStopState re = new org.antlr.v4.runtime.atn.RuleStopState();
+		rs.stopState = re;
+		rs.ruleIndex = 0;
+		re.ruleIndex = 0;
+		rs.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(re, org.antlr.v4.runtime.Token.EOF));
+		smallAtn.addState(rs);
+		smallAtn.addState(re);
+		smallAtn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[] { rs };
+		smallAtn.ruleToStopState = new org.antlr.v4.runtime.atn.RuleStopState[] { re };
+		SerializedATN ncSatn = new SerializedATN(ncPf, smallAtn, java.util.Collections.singletonList("s"));
+		assertFalse(ncSatn.serialized.isEmpty());
+		SerializedATN cSatn = new SerializedATN(rfPf, smallAtn, java.util.Collections.singletonList("s"));
+		for (int i = 0; i < cSatn.serialized.size(); i++) {
+			assertNotNull(cSatn.serialized.get(i));
+		}
+		// Direct buildExactUtf8Segments on empty raw array
+		@SuppressWarnings("unchecked")
+		java.util.List<String[]> emptySegs = (java.util.List<String[]>) org.antlr.v4.codegen.CodegenTestSupport.invokeStatic(
+			SerializedATN.class, "buildExactUtf8Segments",
+			new Class<?>[]{int[].class, org.antlr.v4.codegen.Target.class},
+			new int[0], rfGen.getTarget());
+		assertEquals(1, emptySegs.size());
+
+		// 6. DefaultOutputModelFactory @after & @finally, OutputModelController left-rec & lexer action/sempred branches
+		Grammar hooksG = buildGrammar(
+			"grammar HooksG;\n" +
+			"a @after { int x = 1; } : A ;\n" +
+			"b : A ; finally { int y = 2; }\n" +
+			"c : A ; catch [RecognitionException e] { }\n" +
+			"e @init { int z = 0; } : e '+' e # Add | A # Atom ;\n" +
+			"eFin : eFin '+' eFin # AddF | A # AtomF ; finally { int q = 0; }\n" +
+			"A : 'a' ;");
+		org.antlr.v4.codegen.OutputModelController hooksCtrl =
+			org.antlr.v4.codegen.CodegenTestSupport.createController(new org.antlr.v4.codegen.CodeGenerator(hooksG), false);
+		ParserFile hooksPf = (ParserFile) hooksCtrl.buildParserOutputModel(false);
+		assertEquals(5, hooksPf.parser.funcs.size());
 	}
 }

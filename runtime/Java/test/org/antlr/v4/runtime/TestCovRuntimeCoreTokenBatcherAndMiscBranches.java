@@ -48,6 +48,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -592,5 +593,296 @@ public class TestCovRuntimeCoreTokenBatcherAndMiscBranches {
 			v >>>= 7;
 		}
 		out.write(v);
+	}
+
+	@Test
+	public void testBatcherFlatClearFallbackLineFreeMutationsAndStreamEdgeBranches() throws Exception {
+		// 1. CodePointTokenBatcher L311-313 & L369-371: scanFlatStringPage & scanFlatBytePage return -1L
+		// when DFA is cleared between page 1 and page 2 inside the batch loop!
+		ATN flatAtn = new LexerTestSupport.AtnBuilder()
+			.actions(LexerSkipAction.INSTANCE)
+			.plus(1, IntervalSet.of('a', 'z'))
+			.plus(2, IntervalSet.of(' ').or(IntervalSet.of('\n')), 0)
+			.atom(3, ';')
+			.atom(4, '=')
+			.plus(5, IntervalSet.of('0', '9'))
+			.build();
+		StringBuilder bigSrc = new StringBuilder();
+		for (int i = 0; i < 120; i++) {
+			bigSrc.append("a = 1;\n");
+		}
+		String bigStr = bigSrc.toString();
+
+		for (boolean useBytes : new boolean[] { false, true }) {
+			CharStream cs = useBytes
+				? CharStreams.fromStream(
+					new java.io.ByteArrayInputStream(bigStr.getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8)
+				: CharStreams.fromString(bigStr);
+			final DFA dfa0 = flatAtn.modeToDFA[0];
+			dfa0.clear();
+			LexerTestSupport.warmFlat(flatAtn, "a = 1;\n ");
+			assertTrue(dfa0.ensureFlatLexerReady(4096));
+
+			final int[] lineCalls = { 0 };
+			LexerTestSupport.TestLexer clearingLex = new LexerTestSupport.TestLexer(flatAtn, cs);
+			clearingLex.removeErrorListeners();
+			LexerATNSimulator clearingSim = new LexerATNSimulator(clearingLex, flatAtn) {
+				@Override protected Class<? extends LexerATNSimulator> fastDfaEligibleClass() { return getClass(); }
+				@Override public int getLine() {
+					// Call #1 is resolveFlatModeBits; Call #2 is inside scanPage for page 1 -> clear DFA so page 2 returns -1L!
+					if (++lineCalls[0] == 2) {
+						dfa0.clear();
+					}
+					return super.getLine();
+				}
+			};
+			clearingLex.setInterpreter(clearingSim);
+			clearingSim.setLine(2);
+			CommonTokenStream cts = new CommonTokenStream(clearingLex);
+			cts.fastTokens.lineFreeState = -1;
+			CodePointTokenBatcher.appendPackedBatch(cts, 400, clearingLex, cts.fastTokens, false, 0);
+			assertTrue("expected scanPage page 1 to clear DFA and continue via fallback", lineCalls[0] >= 2 && cts.fastTokens.size >= 400);
+		}
+
+		// 2. CodePointTokenBatcher line-free mutations (L174-175, L182, L198, L208, L234, L256, L434, L499, L554)
+		ATN actAtn = new LexerTestSupport.AtnBuilder()
+			.actions(LexerSkipAction.INSTANCE, new LexerChannelAction(Token.HIDDEN_CHANNEL),
+				new org.antlr.v4.runtime.atn.LexerCustomAction(2, 0),
+				new org.antlr.v4.runtime.atn.LexerCustomAction(3, 1),
+				new org.antlr.v4.runtime.atn.LexerCustomAction(4, 2))
+			.plus(1, IntervalSet.of('a', 'z'))
+			.plus(2, IntervalSet.of(' '), 0)
+			.atom(3, '@', 2)
+			.atom(4, '$', 3)
+			.atom(5, '#', 4)
+			.build();
+		// Custom lexer overriding getLine() -> isDefaultLinePosEligible() == false with keepChannel=2 (L175, L256)
+		Lexer nonDefaultLineLex = new LexerTestSupport.TestLexer(actAtn, CharStreams.fromString("@ abc")) {
+			@Override public int getLine() { return super.getLine(); }
+		};
+		CommonTokenStream ctsNdl = new CommonTokenStream(nonDefaultLineLex);
+		ctsNdl.fastTokens.lineFreeState = 1;
+		CodePointTokenBatcher.appendPackedBatch(ctsNdl, 10, nonDefaultLineLex, ctsNdl.fastTokens, true, 2);
+		assertEquals(1, ctsNdl.fastTokens.size);
+		// canReenableFlat L208: lineFreeState <= 0 with col >= (1 << 10)
+		LexerTestSupport.TestLexer hiColLex = new LexerTestSupport.TestLexer(flatAtn, CharStreams.fromString("a b"));
+		hiColLex.getInterpreter().setCharPositionInLine(2000);
+		CommonTokenStream ctsHiCol = new CommonTokenStream(hiColLex);
+		ctsHiCol.fastTokens.lineFreeState = -1;
+		CodePointTokenBatcher.appendPackedBatch(ctsHiCol, 10, hiColLex, ctsHiCol.fastTokens, false, 0);
+		assertEquals(3, ctsHiCol.fastTokens.size);
+
+		// Custom action mutating line, text, and slow-token factory swap (L174-175, L234, L499)
+		LexerTestSupport.TestLexer mutLex = new LexerTestSupport.TestLexer(actAtn, CharStreams.fromString("@ $ # a")) {
+			@Override public void action(RuleContext ctx, int ruleIndex, int actionIndex) {
+				if (actionIndex == 0) {
+					setText("CUSTOM");
+				}
+				else if (actionIndex == 1) {
+					getInterpreter().setLine(5);
+				}
+				else if (actionIndex == 2) {
+					emit(new CommonToken(5, "#"));
+					setTokenFactory(new CommonTokenFactory(true)); // handleBatchNonEmit L499!
+				}
+			}
+		};
+		CommonTokenStream ctsMut = new CommonTokenStream(mutLex);
+		CodePointTokenBatcher.appendPackedBatch(ctsMut, 10, mutLex, ctsMut.fastTokens, false, 0);
+		assertEquals("CUSTOM", ctsMut.fastTokens.get(0).getText());
+		assertEquals(5, ctsMut.fastTokens.size);
+
+		// !interp.isFastStringReady() inside tryAppendFlatStringPages (L256)
+		LexerTestSupport.TestLexer optOutLex = new LexerTestSupport.TestLexer(flatAtn, CharStreams.fromString("abc def"));
+		optOutLex.setInterpreter(new LexerTestSupport.ExplicitOptOutSim(optOutLex, flatAtn));
+		CommonTokenStream ctsOpt = new CommonTokenStream(optOutLex);
+		CodePointTokenBatcher.appendPackedBatch(ctsOpt, 10, optOutLex, ctsOpt.fastTokens, false, 0);
+		assertEquals(3, ctsOpt.fastTokens.size);
+
+		// emitMatchedPackedAfterFlat L182: overflow token (len >= 256, text == null) returning true AND false (mismatched sourcePair)
+		StringBuilder longTok = new StringBuilder(270);
+		for (int i = 0; i < 270; i++) {
+			longTok.append('a');
+		}
+		LexerTestSupport.TestLexer longLex = new LexerTestSupport.TestLexer(actAtn, CharStreams.fromString(longTok.toString()));
+		longLex.getInterpreter().setLine(20000);
+		CommonTokenStream ctsLong = new CommonTokenStream(longLex);
+		CodePointTokenBatcher.appendPackedBatch(ctsLong, 10, longLex, ctsLong.fastTokens, false, 0);
+		assertEquals(2, ctsLong.fastTokens.size);
+		LexerTestSupport.TestLexer longLex2 = new LexerTestSupport.TestLexer(actAtn, CharStreams.fromString(longTok.toString()));
+		longLex2.getInterpreter().setLine(20000);
+		CommonTokenStream ctsLong2 = new CommonTokenStream(longLex2);
+		ctsLong2.fastTokens.appendPacked(Tuple.<TokenSource, CharStream>create(null, CharStreams.fromString("x")), 1, 0, 0, 0, 1, 0, null);
+		CodePointTokenBatcher.appendPackedBatch(ctsLong2, 10, longLex2, ctsLong2.fastTokens, false, 0);
+		assertEquals(3, ctsLong2.fastTokens.size);
+
+		// appendPackedNextToken L554: swap _input, _interp, and _factory while discarding an off-channel token
+		for (final int swapKind : new int[] { 0, 1, 2 }) {
+			LexerTestSupport.TestLexer swapLex = new LexerTestSupport.TestLexer(actAtn, CharStreams.fromString("$ b")) {
+				@Override public void action(RuleContext ctx, int ruleIndex, int actionIndex) {
+					if (actionIndex == 1) {
+						if (swapKind == 0) {
+							setInputStream(CharStreams.fromString("b"));
+						}
+						else if (swapKind == 1) {
+							setInterpreter(new LexerATNSimulator(this, actAtn));
+						}
+						else {
+							setTokenFactory(new CommonTokenFactory(true));
+						}
+						setChannel(Token.HIDDEN_CHANNEL);
+					}
+				}
+			};
+			TokenList swapSink = new TokenList();
+			assertEquals(1, CodePointTokenBatcher.appendPackedNextToken(swapLex, swapSink, true, 0));
+		}
+	}
+
+	@Test
+	public void testAotFrontierScannerGuardsLineFreeWsOnlyAndStructuralTokens() {
+		// CodePointFrontierScanner L155/L157/L160: AOT single-string scanner guards and skip/hidden flag combinations
+		ATN flatAtn = new LexerTestSupport.AtnBuilder()
+			.actions(LexerSkipAction.INSTANCE)
+			.plus(1, IntervalSet.of('a', 'z'))
+			.plus(2, IntervalSet.of(' ').or(IntervalSet.of('\n')), 0)
+			.build();
+		LexerTestSupport.warmFlat(flatAtn, "a \n ");
+		ATN aotAtn = new LexerTestSupport.AtnBuilder()
+			.plus(1, IntervalSet.of('a', 'z'))
+			.build();
+		LexerMintermEdgeCache.registerAotLexerSource(
+			aotAtn,
+			new org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.BlobSource() {
+				@Override public int getSegmentCount() { return 1; }
+				@Override public String getSegment(int index) { return ""; }
+			});
+		CodePointCharStream.CodePointStringCharStream aotIn =
+			(CodePointCharStream.CodePointStringCharStream) CharStreams.fromString("a b");
+		LexerTestSupport.TestLexer aotHitEof = new LexerTestSupport.TestLexer(aotAtn, aotIn);
+		aotHitEof._hitEOF = true;
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotHitEof, aotIn, 0, true, 0, true));
+		LexerTestSupport.TestLexer aotHasTok = new LexerTestSupport.TestLexer(aotAtn, aotIn);
+		aotHasTok._token = new CommonToken(1, "x");
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotHasTok, aotIn, 0, true, 0, true));
+		LexerTestSupport.TestLexer aotHasTxt = new LexerTestSupport.TestLexer(aotAtn, aotIn);
+		aotHasTxt._text = "x";
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotHasTxt, aotIn, 0, true, 0, true));
+		LexerTestSupport.TestLexer aotOptOut = new LexerTestSupport.TestLexer(aotAtn, aotIn);
+		aotOptOut.setInterpreter(new LexerTestSupport.ExplicitOptOutSim(aotOptOut, aotAtn));
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotOptOut, aotIn, 0, true, 0, true));
+		LexerTestSupport.TestLexer aotCustomFlags = new LexerTestSupport.TestLexer(aotAtn, aotIn) {
+			@Override public void skip() { super.skip(); }
+			@Override public void setChannel(int channel) { super.setChannel(channel); }
+		};
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotCustomFlags, aotIn, 0, true, 0, true));
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotCustomFlags, aotIn, 0, false, 0, false));
+
+		// Line-free and eager-line flat scan ending on whitespace-only input (totalWritten == 0, stopReason == 0x11 vs 1 -> L434)
+		CommonTokenStream wsOnly = new CommonTokenStream(new LexerTestSupport.TestLexer(flatAtn, CharStreams.fromString("   ")));
+		wsOnly.fill();
+		assertEquals(Token.EOF, wsOnly.LA(1));
+		CommonTokenStream wsEager = new CommonTokenStream(new LexerTestSupport.TestLexer(flatAtn, CharStreams.fromString("   ")));
+		wsEager.fastTokens.lineFreeState = -1;
+		wsEager.fill();
+		assertEquals(Token.EOF, wsEager.LA(1));
+
+		// 3. StructuralTokens.getCached slot collision with same maxTok & different vocab, and same slot & different maxTok (L70)
+		Vocabulary baseVocab = new VocabularyImpl(new String[] { null, "'('" }, new String[] { null, "LP" });
+		StructuralTokens stBase = StructuralTokens.getCached(baseVocab, 2);
+		int targetSlot = (System.identityHashCode(baseVocab) ^ (2 * 0x9E3779B9));
+		targetSlot = (targetSlot ^ (targetSlot >>> 16)) & 63;
+		Vocabulary collider = null;
+		int diffMaxTok = -1;
+		for (int i = 0; i < 4096; i++) {
+			Vocabulary cand = new VocabularyImpl(new String[] { null, "'('" }, new String[] { null, "LP" });
+			int h = System.identityHashCode(cand) ^ (2 * 0x9E3779B9);
+			if (((h ^ (h >>> 16)) & 63) == targetSlot) {
+				collider = cand;
+				break;
+			}
+		}
+		for (int m = 3; m < 4096; m++) {
+			int h = System.identityHashCode(baseVocab) ^ (m * 0x9E3779B9);
+			if (((h ^ (h >>> 16)) & 63) == targetSlot) {
+				diffMaxTok = m;
+				break;
+			}
+		}
+		assertNotNull("pigeonhole must find slot-colliding Vocabulary", collider);
+		assertTrue("must find colliding maxTok != 2", diffMaxTok > 2);
+		assertNotNull(StructuralTokens.getCached(collider, 2));
+		assertNotNull(StructuralTokens.getCached(baseVocab, 2));
+		assertNotNull(StructuralTokens.getCached(baseVocab, diffMaxTok)); // entry.maxTok (2) != diffMaxTok!
+		assertNotNull(stBase);
+
+		// 4. CodePointUtf8ChunkDecoder L328: 4-byte UTF-8 sequences failing b1 low/high, b2, and b3 checks
+		byte[][] bad4 = new byte[][] {
+			new byte[] { (byte) 0xF0, (byte) 0x80, (byte) 0x80, (byte) 0x80 }, // b1 < 0x90
+			new byte[] { (byte) 0xF4, (byte) 0x90, (byte) 0x80, (byte) 0x80 }, // b1 > 0x8F
+			new byte[] { (byte) 0xF0, (byte) 0x90, (byte) 0x41, (byte) 0x80 }, // bad b2
+			new byte[] { (byte) 0xF0, (byte) 0x90, (byte) 0x80, (byte) 0x41 }, // bad b3
+		};
+		for (byte[] seq : bad4) {
+			CodePointBuffer.Builder b = CodePointBuffer.builder(8);
+			b.appendUtf8(ByteBuffer.wrap(seq));
+			assertTrue(b.build().remaining() >= 1);
+		}
+
+		// 5. UnbufferedCharStream L447 (\uFFFF at data[n-1] with hitEOF==false using bufferSize=1)
+		//    + BufferedTokenStream L647 & TokenStreamCursor L303/312/316/321 OOB/empty-EOF fallbacks
+		UnbufferedCharStream ucs = new UnbufferedCharStream(new java.io.StringReader("\uFFFFa"), 1);
+		assertEquals('\uFFFF', ucs.LA(1));
+		assertEquals("\uFFFF", ucs.getText(org.antlr.v4.runtime.misc.Interval.of(0, 0)));
+
+		BufferedTokenStream btsOob = new BufferedTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(1, "b"))));
+		btsOob.fill();
+		// nextTokenOnChannel starting past tokenCount with !startedInRange clamps to EOF index (size - 1 == 2)
+		assertEquals(2, btsOob.nextTokenOnChannel(10, 0));
+		assertTrue(btsOob.fetchedEOF);
+		// TokenStreamCursor L303 (k<0, idx >= list.size), L316 (idx < 0), L312 & L321 (empty list with fetchedEOF)
+		btsOob.p = 10;
+		btsOob.cachedLTMinus1 = null;
+		try {
+			TokenStreamCursor.laSlow(btsOob, -1);
+			fail("expected IndexOutOfBoundsException for lookback past buffer");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(10, btsOob.p);
+		}
+		btsOob.p = -5;
+		try {
+			TokenStreamCursor.laSlow(btsOob, 1);
+			fail("expected IndexOutOfBoundsException for negative cursor");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(-5, btsOob.p);
+		}
+		BufferedTokenStream emptyEof = new BufferedTokenStream(new ListTokenSource(java.util.Collections.<Token>emptyList()));
+		emptyEof.fetchedEOF = true;
+		emptyEof.p = 0;
+		try {
+			TokenStreamCursor.laSlow(emptyEof, Integer.MAX_VALUE);
+			fail("expected IndexOutOfBoundsException on empty EOF stream with k=MAX_VALUE");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(0, emptyEof.fastTokens.size);
+		}
+		try {
+			TokenStreamCursor.laSlow(emptyEof, 2);
+			fail("expected IndexOutOfBoundsException on empty EOF stream with k=2");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertEquals(0, emptyEof.fastTokens.size);
+		}
+
+		// 6. TokenList.growTokenChunks L533 (chunks==null && chunkPackedBase!=null)
+		TokenList tl = new TokenList();
+		Tuple2<TokenSource, CharStream> pair = Tuple.<TokenSource, CharStream>create(null, CharStreams.fromString("ab"));
+		tl.appendPacked(pair, 1, 0, 0, 0, 1, 0, null);
+		assertNull(tl.chunks);
+		assertNotNull(tl.chunkPackedBase);
+		assertEquals("a", tl.get(0).getText());
 	}
 }

@@ -575,4 +575,68 @@ public class TestUnicodeSupport {
 		assertEquals("(r:1 \u0002\u0000\u0001\u0007 \u00D0\u00D2\u00D2\u00D3\u00D3\u00D3 \u00D0\u00D3\u00D3\u00D1 \u00FF)",
 			Trees.toStringTree(bTree, new InterpreterTreeTextProvider(bg.getRuleNames())));
 	}
+
+	@Test
+	public void testUnicodeDataNonAsciiAndBinaryReaderResourceFailures() throws Exception {
+		// UnicodeData.normalizeAscii non-ASCII short-circuit (L135)
+		assertNull(UnicodeData.getPropertyCodePoints("\u00E9"));
+		assertNull(UnicodeData.getPropertyCodePoints("Latin\u00E9"));
+		assertNull(UnicodeData.getPropertyCodePoints(""));
+		assertNull(UnicodeData.getPropertyCodePoints(null));
+
+		// Child-first ClassLoader isolating UnicodeBinaryReader.loadSection(int)
+		// to cover missing resource (L70-71) and IOException during stream read (L75-76)
+		for (final boolean returnNull : new boolean[] { true, false }) {
+			ClassLoader cl = new ClassLoader(UnicodeBinaryReader.class.getClassLoader()) {
+				@Override
+				protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+					if ("org.antlr.v4.unicode.UnicodeBinaryReader".equals(name)) {
+						try (java.io.InputStream in = getParent().getResourceAsStream(
+								"org/antlr/v4/unicode/UnicodeBinaryReader.class")) {
+							java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+							byte[] buf = new byte[4096];
+							int r;
+							while ((r = in.read(buf)) >= 0) baos.write(buf, 0, r);
+							byte[] bytes = baos.toByteArray();
+							Class<?> c = defineClass(name, bytes, 0, bytes.length,
+								UnicodeBinaryReader.class.getProtectionDomain());
+							if (resolve) resolveClass(c);
+							return c;
+						}
+						catch (java.io.IOException e) {
+							throw new ClassNotFoundException(name, e);
+						}
+					}
+					return super.loadClass(name, resolve);
+				}
+
+				@Override
+				public java.io.InputStream getResourceAsStream(String name) {
+					if ("org/antlr/v4/unicode/unicodedata.bin".equals(name)) {
+						if (returnNull) {
+							return null;
+						}
+						return new java.io.InputStream() {
+							@Override
+							public int read() throws java.io.IOException {
+								throw new java.io.IOException("simulated bin read failure");
+							}
+						};
+					}
+					return super.getResourceAsStream(name);
+				}
+			};
+			Class<?> readerCls = cl.loadClass("org.antlr.v4.unicode.UnicodeBinaryReader");
+			Method loadSec = readerCls.getMethod("loadSection", int.class);
+			try {
+				loadSec.invoke(null, UnicodeBinaryReader.SECTION_PROPERTIES);
+				fail("expected IllegalStateException for " + (returnNull ? "missing resource" : "IO error"));
+			}
+			catch (java.lang.reflect.InvocationTargetException expected) {
+				assertTrue(expected.getCause() instanceof IllegalStateException);
+				assertTrue(expected.getCause().getMessage().contains(
+					returnNull ? "Missing classpath resource" : "Failed to read"));
+			}
+		}
+	}
 }

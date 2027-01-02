@@ -9,20 +9,15 @@ Thank you for your interest in contributing to **`daniellansun/antlr4`** (defaul
 ## Quick Contribution Workflow
 
 1. **[Fork](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/fork-a-repo)** [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) and create a topic branch from **`opt`**.
-2. **Configure [EditorConfig](https://editorconfig.org/)** in your editor or IDE. [`.editorconfig`](.editorconfig) enforces UTF-8 encoding, tab indentation (`tab_width = 4`), trimmed trailing whitespace, and a trailing newline for `*.java` and `*.stg` files.
+2. **Configure [EditorConfig](https://editorconfig.org/)** in your editor or IDE. [`.editorconfig`](.editorconfig) enforces UTF-8 encoding, tab indentation (`tab_width = 4`), trimmed trailing whitespace, and a trailing newline for `*.java` and `*.stg` files, while [`.gitattributes`](.gitattributes) enforces LF line endings (`*.java`, `*.g`, `*.g4`, `*.stg`, `*.xml`, `*.properties`, `*.json`, `*.sh`, `mvnw`) and binary attributes for cross-OS reproducibility.
 3. **Build and install locally on JDK 8** (see [doc/building-antlr.md](doc/building-antlr.md#installing-locally)):
-   * Requires **JDK 8** and **Apache Maven `3.9.2` or newer** (`MAVEN_OPTS="-Xmx1g"` recommended; enforced via `maven-enforcer-plugin:3.6.2`). During `verify`, `runtime/Java` runs `verify-runtime-jar` (pure Ant), `RuntimePackagingManifestIT` (Gate G1), and `RuntimeOsgiResolutionIT` (Gate G2, embedded Apache Felix `7.0.5`).
-   * Run `mvn clean install -DskipTests` in one single reactor invocation (zero bootstrap order and no `-Dgpg.skip=true` required; GPG signing runs only inside `-Prelease`).
+   * Requires **JDK 8** and **Apache Maven `3.9.2` or newer**—or use the bundled Maven Wrapper `./mvnw` / `mvnw.cmd` (Wrapper `3.3.4` pinned to Apache Maven **`3.9.16`** with SHA-256 verification; enforced via `maven-enforcer-plugin:3.6.2`). [`.mvn/jvm.config`](.mvn/jvm.config) automatically sets `-Xmx1g -Djava.awt.headless=true`. During `verify`, `runtime/Java` runs `verify-runtime-jar` (pure Ant), `RuntimePackagingManifestIT` (Gate G1), and `RuntimeOsgiResolutionIT` (Gate G2, embedded Apache Felix `7.0.5`), and `tool` runs `ToolPackagingIT` (verifying both modular `antlr4.jar` and shaded `antlr4-complete.jar`).
+   * Run `./mvnw clean install -DskipTests` (or `mvn clean install -DskipTests`) in one single reactor invocation (zero bootstrap order and no `-Dgpg.skip=true` required; GPG signing runs only inside `-Prelease`).
 4. **Run the full test suite and verify coverage** (see [doc/antlr-project-testing.md](doc/antlr-project-testing.md)):
    ```bash
-   MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn verify \
-     -DENABLE_JACOCO=true \
-     -Dantlr.testinprocess=true \
-     -Djava.awt.headless=true \
-     -DJDK_SOURCE_ROOT=../runtime/Java/src \
-     -Dperformance.package=
+   ./mvnw verify -DENABLE_JACOCO=true   # or: ./test.sh
    ```
-   *(Matches [`.github/workflows/build-test.yml`](.github/workflows/build-test.yml) on JDK 8 with JVM `-ea` assertions, Failsafe OSGi/packaging ITs, and JaCoCo coverage enabled; CI also builds with JDK 8 + Maven `3.9.16`, forks Surefire/Failsafe across JDK 11, 17, 21, and 25 via `-Djvm`, and verifies cross-timezone reproducible builds via `maven-artifact-plugin:3.7.0`.)*
+   *(Matches [`.github/workflows/build-test.yml`](.github/workflows/build-test.yml) on Linux JDK 8 with JVM `-ea` assertions, headless AWT, `antlr.testinprocess=true`, `JDK_SOURCE_ROOT`, and `performance.package=` forwarded automatically by root `pom.xml` / `tool/pom.xml` + `.mvn/jvm.config`, Failsafe OSGi/packaging ITs, and JaCoCo `0.8.16` per-fork merged coverage enabled; CI tests Linux `ubuntu-24.04` and Windows `windows-2025` across JDK 8, 11, 17, 21, and 25 via `-Djvm`, runs Gate G4 consumer AP/JPMS `--module-path` and Gate G5 cross-timezone reproducible builds via `maven-artifact-plugin:3.7.0`, and verifies GraalVM Community 25 JVM + Native Image CLI legs.)*
 5. **Sign [`contributors.txt`](contributors.txt)** if you have not done so previously (see [Contributor Certificate of Origin](#contributor-certificate-of-origin) below).
 6. **Open a [pull request](https://docs.github.com/en/pull-requests)** targeting the **`opt`** branch with a clear description of the motivation, behavioral impact, and verification performed.
 
@@ -32,7 +27,7 @@ Thank you for your interest in contributing to **`daniellansun/antlr4`** (defaul
 
 Contributions to this fork must uphold strict compatibility, encapsulation, and performance contracts (see [doc/optimized-fork.md](doc/optimized-fork.md#api-compatibility-and-subclass-contracts)):
 
-* **Java 8 bytecode, nullability & Javadoc contracts:** All shipped JARs target **Java 8+** (classfile major `52`), must compile cleanly under `-Xlint -Xlint:-serial` and `NullUsageProcessor` (`@NotNull` / `@Nullable` annotations owned directly by `runtime/Java`), and maintain complete, readable multi-line production Javadoc (`@param`/`@return`/`@since`, passing single-reactor `mvn compile javadoc:javadoc -DskipTests`).
+* **Java 8 bytecode, `-Werror`, nullability & Javadoc contracts:** All shipped JARs target **Java 8+** (classfile major `52`), must compile cleanly under `-Xlint -Xlint:-serial` with `<maven.compiler.failOnWarning>true</maven.compiler.failOnWarning>` (`-Werror` across all modules) and `NullUsageProcessor` (`@NotNull` / `@Nullable` annotations owned directly by `runtime/Java`), enforce LF line endings per `.gitattributes`, and maintain complete, readable multi-line production Javadoc (`@param`/`@return`/`@since`, enforced by `<maven.javadoc.failOnError>true</maven.javadoc.failOnError>`, `<maven.javadoc.failOnWarnings>true</maven.javadoc.failOnWarnings>`, and `<doclint>html,syntax,reference</doclint>`, passing single-reactor `./mvnw compile javadoc:javadoc -DskipTests`).
 * **Strict API compatibility & zero HPPC leakage:**
   * Preserve source and binary compatibility across `me.sunlan:4.13.2.x` (and strict public-type superset compatibility with `com.tunnelvisionlabs:4.9.0`).
   * **Never** expose `com.carrotsearch.hppc.*`, relocated `org.antlr.v4.runtime.shaded.*`, or fastutil types in any `public` or `protected` class, field, method, constructor, generic signature, or annotation—program against standard JDK interfaces on public/protected boundaries. `TestHppcApiBoundary` scans those signatures. `verify-runtime-jar` and `RuntimePackagingManifestIT` fail the build if the runtime JAR contains any such entry.

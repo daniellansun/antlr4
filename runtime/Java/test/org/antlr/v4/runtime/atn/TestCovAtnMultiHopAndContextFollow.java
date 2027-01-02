@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.IdentityHashMap;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -424,5 +425,392 @@ public class TestCovAtnMultiHopAndContextFollow {
 			ContextFollowAnalyzer.createLazyTable(ngAtn, ngSum);
 		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY,
 			ngCft.computeDecision(ngAtn, ngSum, 0));
+	}
+
+	@Test
+	public void testStaticLl1BudgetOverflowMultiHopStealthPredAndContextFollowEdges() {
+		// 1. StaticLL1Analyzer over-budget rejection (isWithinBudget false on large state count * maxTok)
+		//    + seed() boundary rejections (maxTok >= stride, nDecs == 0, dense too small) + pre-seeded dense cell!
+		ATN overBudgetAtn = new ATN(ATNType.PARSER, StaticLL1Analyzer.MAX_STATIC_SUMMARY_TOKEN_TYPE);
+		RuleStartState rs = new RuleStartState();
+		rs.ruleIndex = 0;
+		RuleStopState st = new RuleStopState();
+		st.ruleIndex = 0;
+		rs.stopState = st;
+		overBudgetAtn.addState(rs);
+		overBudgetAtn.addState(st);
+		for (int i = 0; i < 2050; i++) {
+			BasicState filler = new BasicState();
+			filler.ruleIndex = 0;
+			overBudgetAtn.addState(filler);
+		}
+		overBudgetAtn.ruleToStartState = new RuleStartState[] { rs };
+		overBudgetAtn.ruleToStopState = new RuleStopState[] { st };
+		assertFalse(StaticLL1Analyzer.isWithinBudget(overBudgetAtn));
+		assertNull(StaticLL1Analyzer.buildSummary(overBudgetAtn));
+		byte[] sparseDense = new byte[StaticLL1Analyzer.MAX_STATIC_SUMMARY_TOKEN_TYPE + 1];
+		StaticLL1Analyzer.seed(overBudgetAtn, sparseDense, sparseDense.length);
+		assertEquals(0, sparseDense[1]);
+
+		// StaticLL1Analyzer.seed boundary rejections (maxTok >= stride, nDecs == 0, dense too small) + pre-seeded dense cell
+		ATN tinyAtn = ATNTestHelpers.AtnBuilder.parser(4).build();
+		StaticLL1Analyzer.seed(tinyAtn, new byte[4], 4); // maxTok == 4 >= stride 4
+		ATN noDecAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState nr = new RuleStartState(); nr.ruleIndex = 0;
+		RuleStopState ns = new RuleStopState(); ns.ruleIndex = 0; nr.stopState = ns;
+		noDecAtn.addState(nr); noDecAtn.addState(ns);
+		noDecAtn.ruleToStartState = new RuleStartState[] { nr };
+		noDecAtn.ruleToStopState = new RuleStopState[] { ns };
+		StaticLL1Analyzer.seed(noDecAtn, new byte[10], 5); // nDecs == 0
+
+		// StaticLL1Analyzer.seedDecisions: RuleTransition with bad callee, null followState on nullable callee, pre-filled dense, empty SetTransition
+		ATNTestHelpers.AtnBuilder sb = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState sr0 = sb.rule(0);
+		RuleStartState srNull = sb.rule(1);
+		ATNTestHelpers.eps(srNull, srNull.stopState);
+		BasicBlockStartState sd = sb.block(0);
+		ATNTestHelpers.eps(sr0, sd);
+		sd.addTransition(new RuleTransition(srNull, 1, 0, null));  // nullable callee with null followState!
+		sd.addTransition(new RuleTransition(srNull, 99, 0, sd.endState)); // callee >= nRules!
+		BasicBlockStartState sdSet = sb.block(0);
+		sdSet.addTransition(new SetTransition(sdSet.endState, new org.antlr.v4.runtime.misc.IntervalSet()));
+		sdSet.addTransition(new AtomTransition(sdSet.endState, 1));
+		ATNTestHelpers.eps(sd.endState, sr0.stopState);
+		ATN sAtn = sb.build();
+		freezeAtn(sAtn);
+		byte[] preSeeded = new byte[2 * 5];
+		preSeeded[5 + 1] = 2; // pre-populated dense cell skips overwrite!
+		StaticLL1Analyzer.seed(sAtn, preSeeded, 5);
+		assertEquals(2, preSeeded[5 + 1]);
+
+		// 2. MultiHopContextGuard: cleared-flag semantic context config hits L384-385, null configs, out-of-range CallerIndex,
+		//    buildForToken with EOF / out-of-range token, and eval with MAX_GUARD_HOPS depth + null parent chain!
+		ATN mhAtn = buildDeepMultiHopAtn(false);
+		ATNStaticSummary mhSum = mhAtn.getStaticSummary();
+		assertNotNull(mhSum);
+		StaticLL1Analyzer mhAn = StaticLL1Analyzer.createForSummary(mhSum);
+		MultiHopContextGuard.CallerIndex mhCallers =
+			new MultiHopContextGuard.CallerIndex(mhSum.statesSnapshot, mhSum.ruleCount);
+
+		// buildForToken on EOF (rootDanger == true), tok == 0 (< MIN_USER_TOKEN_TYPE), tok == 999 (> maxTokenType)
+		MultiHopContextGuard.buildForToken(mhSum, mhAn, mhCallers, 0, 1, Token.EOF);
+		MultiHopContextGuard.buildForToken(mhSum, mhAn, mhCallers, 0, 1, Token.INVALID_TYPE);
+		MultiHopContextGuard.buildForToken(mhSum, mhAn, mhCallers, 0, 1, 999);
+
+		// tryBuildForFlatConflict: configs == null (L376) and stealth predicate after clearExplicitSemanticContext (L384-385)!
+		DFA mhDfa = mhAtn.decisionToDFA[0];
+		DFAState nullCfgTarget = new DFAState(mhDfa.getEmptyEdgeMap(), mhDfa.getEmptyContextEdgeMap(), null);
+		DFAState[] dummyNt = new DFAState[] { null, nullCfgTarget };
+		IdentityHashMap<DFAState, Integer> dummyMap = new IdentityHashMap<DFAState, Integer>();
+		dummyMap.put(nullCfgTarget, 1);
+		assertNull(MultiHopContextGuard.tryBuildForFlatConflict(mhSum, mhAn, mhCallers, 0, nullCfgTarget,
+			dummyNt, 1, dummyMap, new int[] { 0, 0, 0 }, new int[0], new DFAState[0]));
+
+		ATNConfigSet stealthPred = new ATNConfigSet();
+		stealthPred.add(ATNConfig.create(mhAtn.states.get(0), 1, PredictionContext.EMPTY_LOCAL,
+			new SemanticContext.Predicate(0, 0, false)));
+		stealthPred.clearExplicitSemanticContext();
+		DFAState stealthTarget = new DFAState(mhDfa.getEmptyEdgeMap(), mhDfa.getEmptyContextEdgeMap(), stealthPred.clone(true));
+		assertNull(MultiHopContextGuard.tryBuildForFlatConflict(mhSum, mhAn, mhCallers, 0, stealthTarget,
+			dummyNt, 1, dummyMap, new int[] { 0, 0, 0 }, new int[0], new DFAState[0]));
+
+		// CallerIndex with bad callee & null followState
+		ATNState[] badStates = new ATNState[2];
+		BasicState badCaller = new BasicState();
+		badCaller.stateNumber = 0;
+		badCaller.addTransition(new RuleTransition(srNull, 99, 0, null));
+		badStates[0] = badCaller;
+		MultiHopContextGuard.CallerIndex badCi = new MultiHopContextGuard.CallerIndex(badStates, 1);
+		assertEquals(-1, badCi.head[0]);
+
+		// 3. ContextFollowAnalyzer: sll decision, single-alt decision, precedence decision, and skipTailCallsSafe with null parent!
+		ATNTestHelpers.AtnBuilder cfB = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState cfR = cfB.rule(0);
+		BasicBlockStartState sllDec = cfB.block(0);
+		sllDec.sll = true;
+		ATNTestHelpers.atom(sllDec, sllDec.endState, 1);
+		ATNTestHelpers.atom(sllDec, sllDec.endState, 2);
+		BasicBlockStartState oneAltDec = cfB.block(0);
+		ATNTestHelpers.atom(oneAltDec, oneAltDec.endState, 1);
+		ATNTestHelpers.eps(cfR, sllDec);
+		ATNTestHelpers.eps(sllDec.endState, oneAltDec);
+		ATNTestHelpers.eps(oneAltDec.endState, cfR.stopState);
+		ATN cfAtn = cfB.build();
+		freezeAtn(cfAtn);
+		ATNStaticSummary cfSum = cfAtn.getStaticSummary();
+		ContextFollowAnalyzer.ContextFollowTable cfTbl = ContextFollowAnalyzer.createLazyTable(cfAtn, cfSum);
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, cfTbl.computeDecision(cfAtn, cfSum, 0));
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, cfTbl.computeDecision(cfAtn, cfSum, 1));
+		// ContextFollowAnalyzer.computeLocalAltSets with bad callee & null followState & null target
+		long[][] cLo = new long[2][cfSum.wordStride], cLu = new long[2][cfSum.wordStride];
+		boolean[] cSo = new boolean[2], cSu = new boolean[2];
+		ContextFollowAnalyzer.computeLocalAltSets(StaticLL1Analyzer.createForSummary(cfSum), sd, 2, cfSum.ruleCount,
+			cfSum.ruleFirstOver, cfSum.nullableRules, cfSum.ruleFirstOver, cfSum.nullableRules, cLo, cLu, cSo, cSu);
+
+		// 4. ContextFollowAnalyzer deep branches:
+		//    - skipTailCallsSafe reaching null parent (rem == null -> L102, L119!)
+		//    - summary.ll1SeedTemplate == null (L131!)
+		//    - ds == null (L151), StarLoopEntryState.precedenceRuleDecision (L154), decisionToDFA[d].isPrecedenceDfa() (L156), ruleIdx < 0 (L159)
+		//    - tail-call caller chain (L267), predicate-gated localUnder miss (L322, L367), and MultiHopContextGuard eval hitting rem == null & MAX_GUARD_HOPS!
+		ATNTestHelpers.AtnBuilder tcB = ATNTestHelpers.AtnBuilder.parser(6);
+		RuleStartState tcR0 = tcB.rule(0);
+		RuleStartState tcR1 = tcB.rule(1);
+		RuleStartState tcR2 = tcB.rule(2);
+		RuleStartState tcR3 = tcB.rule(3);
+		// r0: alt1 = {p}? TOK_A; alt2 = eps (nullable!) -> tok A is in localOver[0] & followOver[0], NOT in localUnder[0]!
+		BasicBlockStartState tcDec = tcB.block(0);
+		BasicState tcPred = tcB.basic(0);
+		BasicState tcAtom = tcB.basic(0);
+		ATNTestHelpers.eps(tcR0, tcDec);
+		ATNTestHelpers.eps(tcDec, tcPred);
+		tcPred.addTransition(new PredicateTransition(tcAtom, 0, 0, false));
+		ATNTestHelpers.atom(tcAtom, tcDec.endState, TOK_A);
+		ATNTestHelpers.eps(tcDec, tcDec.endState);
+		ATNTestHelpers.eps(tcDec.endState, tcR0.stopState);
+		// r1 tail-calls r0; r2 tail-calls r1 (and r3 calls r1 followed by TOK_C; another caller in r3 calls r0 followed by TOK_B)
+		BasicState invR1toR0 = tcB.basic(1);
+		ATNTestHelpers.eps(tcR1, invR1toR0);
+		RuleTransition rt10 = new RuleTransition(tcR0, 0, 0, tcR1.stopState);
+		rt10.tailCall = true;
+		rt10.optimizedTailCall = true;
+		invR1toR0.addTransition(rt10);
+
+		BasicState invR2toR1 = tcB.basic(2);
+		ATNTestHelpers.eps(tcR2, invR2toR1);
+		RuleTransition rt21 = new RuleTransition(tcR1, 1, 0, tcR2.stopState);
+		rt21.tailCall = true;
+		rt21.optimizedTailCall = true;
+		invR2toR1.addTransition(rt21);
+
+		BasicState invR3toR2 = tcB.basic(3);
+		BasicState afterR2 = tcB.basic(3);
+		ATNTestHelpers.eps(tcR3, invR3toR2);
+		invR3toR2.addTransition(new RuleTransition(tcR2, 2, 0, afterR2));
+		ATNTestHelpers.atom(afterR2, tcR3.stopState, TOK_C);
+
+		ATN tcAtn = tcB.build();
+		freezeAtn(tcAtn);
+		ATNStaticSummary tcSum = tcAtn.getStaticSummary();
+		assertNotNull(tcSum);
+		Parser tcParser = TestF20FlatParserDfaTable.dummyParser(tcAtn, TestF20FlatParserDfaTable.tokensOf(TOK_A));
+		ParserATNSimulator tcSim = new ParserATNSimulator(tcParser, tcAtn);
+		// Call lookup with a tail-call context whose parent is null -> skipTailCallsSafe loops until rem == null (L102, L119)!
+		ContextFollowAnalyzer.ContextFollowTable tcCft = ContextFollowAnalyzer.createLazyTable(tcAtn, tcSum);
+		ParserRuleContext nullParentTail = new ParserRuleContext(null, invR1toR0.stateNumber);
+		tcCft.lookup(tcSim, tcSum, 0, nullParentTail, TOK_A);
+
+		// MultiHopContextGuard.eval with null parent after tail skip (L195, L212) and > 16 FLAG_PASS hops (MAX_GUARD_HOPS)
+		MultiHopContextGuard mhGuard = MultiHopContextGuard.buildForToken(mhSum, mhAn, mhCallers, 0, 1, TOK_A);
+		assertNotNull(mhGuard);
+		int[] mhRet = InvokingReturnStateSupport.buildInvokingReturnStates(tcAtn);
+		assertEquals(ATN.INVALID_ALT_NUMBER, mhGuard.eval(tcSim, mhRet, nullParentTail));
+
+		// Summary with null ll1SeedTemplate (ATN with 0 decisions -> L131!)
+		ATNStaticSummary noDecSum = noDecAtn.getStaticSummary();
+		assertNotNull(noDecSum);
+		assertNull(noDecSum.ll1SeedTemplate);
+		ContextFollowAnalyzer.ContextFollowTable noDecCft = ContextFollowAnalyzer.createLazyTable(noDecAtn, noDecSum);
+		assertEquals(ATN.INVALID_ALT_NUMBER, noDecCft.lookup(tcSim, noDecSum, 0, ParserRuleContext.emptyContext(), 1));
+
+		// ContextFollowAnalyzer.computeDecision on ds == null (L151), ruleIdx < 0 (L159), and precedence StarLoopEntryState (L154)
+		ATNTestHelpers.AtnBuilder edgeCf = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState ecR = edgeCf.rule(0);
+		StarLoopEntryState pSle = new StarLoopEntryState();
+		pSle.ruleIndex = 0;
+		pSle.precedenceRuleDecision = true;
+		edgeCf.atn.addState(pSle);
+		edgeCf.atn.defineDecisionState(pSle);
+		ATNTestHelpers.atom(pSle, ecR.stopState, 1);
+		ATNTestHelpers.atom(pSle, ecR.stopState, 2);
+		BasicBlockStartState negRuleDec = edgeCf.block(0);
+		negRuleDec.ruleIndex = -1;
+		ATNTestHelpers.atom(negRuleDec, negRuleDec.endState, 1);
+		ATNTestHelpers.atom(negRuleDec, negRuleDec.endState, 2);
+		BasicBlockStartState nullSlotDec = edgeCf.block(0);
+		ATNTestHelpers.atom(nullSlotDec, nullSlotDec.endState, 1);
+		ATNTestHelpers.atom(nullSlotDec, nullSlotDec.endState, 2);
+		ATN ecAtn = edgeCf.build();
+		freezeAtn(ecAtn);
+		ATNStaticSummary ecSum = ecAtn.getStaticSummary();
+		ecAtn.decisionToState.set(2, null); // ds == null -> L151!
+		ContextFollowAnalyzer.ContextFollowTable ecCft = ContextFollowAnalyzer.createLazyTable(ecAtn, ecSum);
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, ecCft.computeDecision(ecAtn, ecSum, 0)); // precedence -> L154
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, ecCft.computeDecision(ecAtn, ecSum, 1)); // ruleIdx < 0 -> L159
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, ecCft.computeDecision(ecAtn, ecSum, 2)); // ds == null -> L151
+	}
+
+	@Test
+	public void multiHopEmptyGuardCallerEdgeAndContextFollowAnalyzeBranches() throws Exception {
+		// 1. MultiHopContextGuard: count == 0 constructor (L126-130) + lookupFlags empty keys (L156-157)
+		MultiHopContextGuard emptyGuard = ReflectTestSupport.newInstance(
+			MultiHopContextGuard.class,
+			new Class<?>[] { int.class, int[].class, byte[].class, int.class },
+			1, new int[0], new byte[0], 0);
+		ATN simpleAtn = ATNTestHelpers.buildParserAorB();
+		ParserATNSimulator simpleSim = new ParserATNSimulator(simpleAtn);
+		ParserRuleContext dummyCtx = new ParserRuleContext(ParserRuleContext.emptyContext(), 0);
+		assertEquals(ATN.INVALID_ALT_NUMBER, emptyGuard.eval(simpleSim, new int[] { 1 }, dummyCtx));
+
+		// 2. MultiHopContextGuard.CallerIndex (L99 bad callee & null followState) + buildFromExitBits
+		//    duplicate invSn (L295-296), rootDanger EOF match (L304), bad callerRule / repeated ruleSeen (L313)
+		ATNTestHelpers.AtnBuilder mb = ATNTestHelpers.AtnBuilder.parser(70);
+		RuleStartState r0 = mb.rule(0);
+		RuleStartState r1 = mb.rule(1);
+		RuleStartState r2 = mb.rule(2);
+		BasicBlockStartState dec0 = mb.block(0);
+		BasicState a0 = mb.basic(0);
+		ATNTestHelpers.eps(r0, dec0);
+		ATNTestHelpers.eps(dec0, a0);
+		ATNTestHelpers.atom(a0, dec0.endState, 65); // token >= 64 exercises w > 0 in ContextFollowAnalyzer!
+		ATNTestHelpers.eps(dec0, dec0.endState);
+		ATNTestHelpers.eps(dec0.endState, r0.stopState);
+
+		// r1 calls r0 then EOF; also r1 calls r0 with invalid ruleIndex -1 and >= nRules and null followState
+		BasicState inv1 = mb.basic(1);
+		BasicState fol1 = mb.basic(1);
+		ATNTestHelpers.eps(r1, inv1);
+		inv1.addTransition(new RuleTransition(r0, 0, 0, fol1));
+		ATNTestHelpers.atom(fol1, r1.stopState, Token.EOF);
+
+		// r2 passes straight through to stopState (FLAG_PASS) and has recursive call from r2 -> r2 (ruleSeen[2] == true)
+		BasicState inv2Pass = mb.basic(2);
+		ATNTestHelpers.eps(r2, inv2Pass);
+		RuleTransition rt20 = new RuleTransition(r0, 0, 0, r2.stopState);
+		rt20.tailCall = true;
+		rt20.optimizedTailCall = false; // exercises tailCall && !optimizedTailCall in ContextFollowAnalyzer L267!
+		inv2Pass.addTransition(rt20);
+
+		BasicState inv2Self = mb.basic(2);
+		ATNTestHelpers.eps(r2, inv2Self);
+		inv2Self.addTransition(new RuleTransition(r2, 2, 0, r2.stopState));
+
+		// Safe caller in r1 with bad callerRule = -1 and another with callerRule = 99
+		BasicState invBadNeg = mb.basic(-1);
+		BasicState folSafe = mb.basic(1);
+		invBadNeg.addTransition(new RuleTransition(r0, 0, 0, r1.stopState));
+		BasicState invBadHi = mb.basic(99);
+		invBadHi.addTransition(new RuleTransition(r0, 0, 0, folSafe));
+		ATNTestHelpers.atom(folSafe, r1.stopState, 2);
+
+		// CallerIndex L99 guards: callee < 0, callee >= nRules, followState == null
+		BasicState badCalleeLo = mb.basic(1);
+		badCalleeLo.addTransition(new RuleTransition(r0, -1, 0, folSafe));
+		BasicState badCalleeHi = mb.basic(1);
+		badCalleeHi.addTransition(new RuleTransition(r0, 99, 0, folSafe));
+		BasicState nullFollow = mb.basic(1);
+		nullFollow.addTransition(new RuleTransition(r0, 0, 0, null));
+
+		ATN mhAtn = mb.build();
+		freezeAtn(mhAtn);
+		ATNStaticSummary mhSum = mhAtn.getStaticSummary();
+		assertNotNull(mhSum);
+		StaticLL1Analyzer mhAn = StaticLL1Analyzer.createForSummary(mhSum);
+		MultiHopContextGuard.CallerIndex callers = new MultiHopContextGuard.CallerIndex(mhSum.statesSnapshot, mhSum.ruleCount);
+		// Inject a duplicate invSn link into callers.head[0] to exercise invSeen[invSn] dedup (L295-296)
+		int origHead = callers.head[0];
+		int dupIdx = callers.inv.length;
+		int[] dupInv = Arrays.copyOf(callers.inv, dupIdx + 1);
+		int[] dupNext = Arrays.copyOf(callers.next, dupIdx + 1);
+		dupInv[dupIdx] = callers.inv[origHead];
+		dupNext[dupIdx] = origHead;
+		MultiHopContextGuard.CallerIndex dupCallers = new MultiHopContextGuard.CallerIndex(mhSum.statesSnapshot, mhSum.ruleCount);
+		ReflectTestSupport.setField(dupCallers, "inv", dupInv);
+		ReflectTestSupport.setField(dupCallers, "next", dupNext);
+		dupCallers.head[0] = dupIdx;
+		MultiHopContextGuard eofGuard = MultiHopContextGuard.buildForToken(mhSum, mhAn, dupCallers, 0, 1, Token.EOF);
+		assertNotNull(eofGuard);
+
+		// 3. MultiHopContextGuard.tryBuildForFlatConflict L497, L518, L528, L566
+		DFA dfa0 = mhAtn.decisionToDFA[0];
+		ATNConfigSet s0Cfgs = new ATNConfigSet();
+		BasicState epsState = new BasicState(); epsState.stateNumber = 0;
+		ATNTestHelpers.eps(epsState, r0.stopState);
+		BasicState atomOnlyState = new BasicState(); atomOnlyState.stateNumber = 1;
+		ATNTestHelpers.atom(atomOnlyState, r0.stopState, 2); // non-matching for sym 65
+		s0Cfgs.add(ATNConfig.create(epsState, 2, PredictionContext.EMPTY_LOCAL));
+		s0Cfgs.add(ATNConfig.create(atomOnlyState, 2, PredictionContext.EMPTY_LOCAL));
+		DFAState s0 = new DFAState(dfa0, s0Cfgs.clone(true));
+		ATNConfigSet midCfgs = new ATNConfigSet();
+		ATNConfig outerCfg = ATNConfig.create(r0.stopState, 2, PredictionContext.EMPTY_LOCAL);
+		outerCfg.setOuterContextDepth(1);
+		midCfgs.add(outerCfg);
+		DFAState mid = new DFAState(dfa0, midCfgs.clone(true));
+		DFAState dead = new DFAState(dfa0, new ATNConfigSet().clone(true)); // !canReachD
+		DFAState unmapped = new DFAState(dfa0, new ATNConfigSet().clone(true)); // not in stateToId
+		ATNConfigSet tgtCfgs = new ATNConfigSet();
+		tgtCfgs.add(ATNConfig.create(a0, 1, PredictionContext.EMPTY_LOCAL));
+		tgtCfgs.add(outerCfg);
+		DFAState tgt = new DFAState(dfa0, tgtCfgs.clone(true));
+		DFAState[] nonTerms = new DFAState[] { null, s0, mid, dead };
+		IdentityHashMap<DFAState, Integer> stToId = new IdentityHashMap<DFAState, Integer>();
+		stToId.put(s0, 1); stToId.put(mid, 2); stToId.put(dead, 3);
+		// s0 -> mid (via sym=2 matching alt2 local), s0 -> mid again (via sym=65 non-matching),
+		// mid -> dead (!canReachD), mid -> unmapped (dstIdObj==null), mid -> tgt (via invalid sym=0 -> L528/533 returns null)
+		int[] edgeBounds = new int[] { 0, 0, 2, 5, 5 };
+		int[] edgeSyms = new int[] { 2, 65, 2, 2, 0 };
+		DFAState[] edgeTargets = new DFAState[] { mid, mid, dead, unmapped, tgt };
+		assertNull(MultiHopContextGuard.tryBuildForFlatConflict(
+			mhSum, mhAn, callers, 0, tgt, nonTerms, 3, stToId, edgeBounds, edgeSyms, edgeTargets));
+
+		// 4. ContextFollowAnalyzer.analyzeDecision guards (L131, L146, L154-156, L159, L229, L234, L267, L293, L631-644)
+		Class<?>[] anSig = new Class<?>[] { ATN.class, ATNStaticSummary.class, int.class };
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY,
+			ReflectTestSupport.invokeStatic(ContextFollowAnalyzer.ContextFollowTable.class, "analyzeDecision", anSig, mhAtn, mhSum, -1));
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY,
+			ReflectTestSupport.invokeStatic(ContextFollowAnalyzer.ContextFollowTable.class, "analyzeDecision", anSig, mhAtn, mhSum, 999));
+		// Compute real decision 0 with maxTokenType=70 (hits L229 w>0, L234 EOF tok>maxTok, L267, L293 bad callerRule)
+		ContextFollowAnalyzer.ContextFollowTable mhCft = ContextFollowAnalyzer.createLazyTable(mhAtn, mhSum);
+		assertNotNull(mhCft.computeDecision(mhAtn, mhSum, 0));
+
+		// Stale structural epoch on computeDecision (L131)
+		mhAtn.bumpStructuralEpoch();
+		ContextFollowAnalyzer.ContextFollowTable staleCft = ContextFollowAnalyzer.createLazyTable(mhAtn, mhSum);
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, staleCft.computeDecision(mhAtn, mhSum, 0));
+
+		// L154-156: StarLoopEntryState with precedenceRuleDecision=false + decisionToDFA null / short / slot null / prec
+		// L159: nAlts <= 1, ruleIdx >= nRules; L631/633/638/644: bad callee, null followState on nullable callee, null target eps
+		ATNTestHelpers.AtnBuilder cfB = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState cfR0 = cfB.rule(0);
+		RuleStartState cfNull = cfB.rule(1); // nullable rule
+		ATNTestHelpers.eps(cfNull, cfNull.stopState);
+		StarLoopEntryState nonPrecStar = new StarLoopEntryState();
+		nonPrecStar.ruleIndex = 0;
+		nonPrecStar.precedenceRuleDecision = false;
+		cfB.atn.addState(nonPrecStar);
+		cfB.atn.defineDecisionState(nonPrecStar);
+		ATNTestHelpers.eps(cfR0, nonPrecStar);
+		nonPrecStar.addTransition(new RuleTransition(cfNull, -1, 0, cfR0.stopState)); // callee < 0 (L631)
+		nonPrecStar.addTransition(new RuleTransition(cfNull, 99, 0, cfR0.stopState)); // callee >= nRules (L631)
+		nonPrecStar.addTransition(new RuleTransition(cfNull, 1, 0, null)); // nullOver & nullUnder with followState == null (L633, L638)
+		EpsilonTransition nullEps = new EpsilonTransition(cfR0.stopState);
+		nonPrecStar.addTransition(nullEps);
+		BasicState atomAlt = cfB.basic(0);
+		ATNTestHelpers.eps(nonPrecStar, atomAlt);
+		ATNTestHelpers.atom(atomAlt, cfR0.stopState, 1);
+
+		BasicBlockStartState oneAltDec = cfB.block(0);
+		ATNTestHelpers.atom(oneAltDec, oneAltDec.endState, 1);
+		BasicBlockStartState hiRuleDec = cfB.block(99);
+		ATNTestHelpers.atom(hiRuleDec, hiRuleDec.endState, 1);
+		ATNTestHelpers.atom(hiRuleDec, hiRuleDec.endState, 2);
+
+		ATN cfAtn = cfB.build();
+		freezeAtn(cfAtn);
+		ATNStaticSummary cfSum = cfAtn.getStaticSummary();
+		assertNotNull(cfSum);
+		ReflectTestSupport.setField(nullEps, "target", null); // tr.target == null (L644) after freeze/summary
+		ContextFollowAnalyzer.ContextFollowTable cfT = ContextFollowAnalyzer.createLazyTable(cfAtn, cfSum);
+		assertNotNull(cfT.computeDecision(cfAtn, cfSum, 0)); // hits L154 nonPrecStar + L631/633/638/644!
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, cfT.computeDecision(cfAtn, cfSum, 1)); // nAlts == 1 (L159)
+		assertSame(ContextFollowAnalyzer.DecisionTable.EMPTY, cfT.computeDecision(cfAtn, cfSum, 2)); // ruleIdx >= nRules (L159)
+		// decisionToDFA == null and slot == null (L154-156)
+		DFA[] savedDfas = cfAtn.decisionToDFA;
+		cfAtn.decisionToDFA = null;
+		assertNotNull(ReflectTestSupport.invokeStatic(ContextFollowAnalyzer.ContextFollowTable.class, "analyzeDecision", anSig, cfAtn, cfSum, 0));
+		cfAtn.decisionToDFA = new DFA[0];
+		assertNotNull(ReflectTestSupport.invokeStatic(ContextFollowAnalyzer.ContextFollowTable.class, "analyzeDecision", anSig, cfAtn, cfSum, 0));
+		cfAtn.decisionToDFA = new DFA[] { null };
+		assertNotNull(ReflectTestSupport.invokeStatic(ContextFollowAnalyzer.ContextFollowTable.class, "analyzeDecision", anSig, cfAtn, cfSum, 0));
+		cfAtn.decisionToDFA = savedDfas;
 	}
 }

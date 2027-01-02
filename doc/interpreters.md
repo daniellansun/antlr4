@@ -211,7 +211,7 @@ Override `PureSemanticSpec.validateAlt(int ruleIndex, int altNum, List<V> childV
 
 ## Interpreter Data Files (`.interp`)
 
-Whenever `org.antlr.v4.Tool` generates code for a grammar (or when `Tool.generateInterpreterData(Grammar)` is invoked programmatically `@since 4.13.2.25`), it also emits `<Grammar>.interp` (and `<Grammar>Lexer.interp` for combined grammars) containing token literals, symbolic names, rule names, and the serialized ATN (plus channel names and lexer modes for lexer `.interp` files).
+Whenever `org.antlr.v4.Tool` generates code for a grammar, it also emits `<Grammar>.interp` (and `<Grammar>Lexer.interp` for combined grammars) containing token literals, symbolic names, rule names, and the serialized ATN (plus channel names and lexer modes for lexer `.interp` files). Programmatically, `public static String Tool.generateInterpreterData(Grammar)` (`@since 4.13.2.25`, `4.13.2.25-SNAPSHOT`) returns the formatted `.interp` text in memory for a compiled `Grammar` without writing to disk.
 
 * External/non-Java runtimes without the Java `tool` JAR can load `.interp` files directly to construct `LexerInterpreter` and `ParserInterpreter`.
 * In this Java runtime, `org.antlr.v4.runtime.misc.InterpreterDataReader` parses `.interp` files into `InterpreterDataReader.InterpreterData` (note: its fields are currently package-private to `org.antlr.v4.runtime.misc`; Java applications typically either depend on `me.sunlan:antlr4` to load grammars via `Grammar.load(...)` or pass an existing recognizer's `Vocabulary`, `ruleNames`, and `ATN` directly to `new ParserInterpreter(...)` / `new MSLLParserInterpreter(...)`).

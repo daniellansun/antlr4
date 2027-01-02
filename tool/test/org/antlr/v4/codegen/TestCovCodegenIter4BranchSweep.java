@@ -348,4 +348,338 @@ public class TestCovCodegenIter4BranchSweep {
 		r0.actions.add(blankPred);
 		assertTrue(FlatCstEligibilityAnalyzer.analyze(emptyActM.g).eligible);
 	}
+
+	@Test
+	public void testIter4SurgicalOptimizerFactoryAndTriggerBranches() {
+		// 1) JavaOutputModelOptimizer L294, L312 (supportsCompactSyncLa/supportsBoundedLL2Dispatch false),
+		//    L534 (containsControlFlowAction + EPSILON lookahead), L702 (MatchSet not containing all verifiedLook)
+		String optG =
+			"grammar OptBranchG;\n" +
+			"start : e ll2 cfBlk setBlk lbls afterOnly finOnly implicitRule EOF ;\n" +
+			"e : e '+' e | A ;\n" +
+			"ll2 : A B | A C ;\n" +
+			"cfBlk : A { if (true) return; } | B ;\n" +
+			"setBlk : (A | B) C | D E ;\n" +
+			"lbls : x=A y=sub (A | B | C) ;\n" +
+			"sub : A ;\n" +
+			"afterOnly @after { int z = 0; } : A ;\n" +
+			"finOnly : A ; finally { int z = 0; }\n" +
+			"implicitRule : sub { String s = $sub.text; } ;\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d'; E:'e';\n";
+		BuiltModel baseM = buildModel(optG, "-bounded-ll2");
+		assertNotNull(baseM.file);
+
+		// Target disabling supportsCompactSyncLa() -> hits JavaOutputModelOptimizer L294 & L312 false branches!
+		CodeGenerator noSyncGen = new CodeGenerator(baseM.g) {
+			private Target t;
+			@Override public Target getTarget() {
+				if (t == null) {
+					t = new org.antlr.v4.codegen.target.JavaTarget(this) {
+						@Override public boolean supportsCompactSyncLa() { return false; }
+					};
+				}
+				return t;
+			}
+		};
+		ParserFactory nsPf = new ParserFactory(noSyncGen);
+		OutputModelController nsCtrl = new OutputModelController(nsPf);
+		nsPf.setController(nsCtrl);
+		assertNotNull(nsCtrl.buildParserOutputModel(false));
+
+		// Target disabling supportsBoundedLL2Dispatch() -> hits JavaOutputModelOptimizer L312 false!
+		CodeGenerator noLl2Gen = new CodeGenerator(baseM.g) {
+			private Target t;
+			@Override public Target getTarget() {
+				if (t == null) {
+					t = new org.antlr.v4.codegen.target.JavaTarget(this) {
+						@Override public boolean supportsBoundedLL2Dispatch() { return false; }
+					};
+				}
+				return t;
+			}
+		};
+		ParserFactory nlPf = new ParserFactory(noLl2Gen);
+		OutputModelController nlCtrl = new OutputModelController(nlPf);
+		nlPf.setController(nlCtrl);
+		assertNotNull(nlCtrl.buildParserOutputModel(false));
+
+		// 2) JavaCompactLayoutOptimizer L230 (omitBraces + locals non-empty / ops empty),
+		//    L254 (labeled MatchToken), L273 (MatchSet compactSetBitset), L289 (labeled InvokeRule),
+		//    L344 (empty altTests list), L389 (OptionalBlock with singleTokenMatch != null)
+		ParserFactory pf = baseM.factory;
+		RuleFunction lblRf = findRule(baseM.file, "lbls");
+		assertNotNull(lblRf);
+		CodeBlockForAlt omitWithLocals = new CodeBlockForAlt(pf);
+		omitWithLocals.omitBraces = true;
+		omitWithLocals.addLocalDecl(new Decl(pf, "tmp", "int tmp"));
+		omitWithLocals.ops = Collections.<SrcOp>singletonList(
+			new org.antlr.v4.codegen.model.CaptureNextTokenType(pf, "_la"));
+		CodeBlockForAlt omitEmptyOps = new CodeBlockForAlt(pf);
+		omitEmptyOps.omitBraces = true;
+		omitEmptyOps.ops = Collections.<SrcOp>emptyList();
+		RuleFunction layoutRf = new RuleFunction(pf, baseM.g.getRule("sub"));
+		layoutRf.code = Arrays.<SrcOp>asList(omitWithLocals, omitEmptyOps);
+		JavaCompactLayoutOptimizer.optimizeRuleFunction(pf, layoutRf);
+		assertFalse(omitWithLocals.inlineBreak);
+		assertFalse(omitEmptyOps.inlineBreak);
+
+		GrammarAST optBlkAst = baseM.g.getRule("cfBlk").ast.getNodesWithType(
+			org.antlr.v4.parse.ANTLRParser.BLOCK).get(0);
+		LL1AltBlock emptyTestsLl1 = new LL1AltBlock(pf, optBlkAst, Arrays.asList(omitEmptyOps, omitEmptyOps));
+		emptyTestsLl1.altTests = Collections.<TestSetInline>emptyList();
+		assertFalse(JavaCompactLayoutOptimizer.hasCandidateSparseSwitch(
+			Collections.<SrcOp>singletonList(emptyTestsLl1), baseM.g));
+
+		// OptionalBlock with singleTokenMatch != null (non-LL1 A? followed by A -> OptionalBlock with singleTokenMatch!)
+		// hits JavaCompactLayoutOptimizer L389 false!
+		Grammar optSingleG = buildModel("grammar OptSingleG; s : A? A ; A : 'a' ;").g;
+		CodeGenerator osGen = new CodeGenerator(optSingleG);
+		ParserFactory osPf = new ParserFactory(osGen);
+		OutputModelController osCtrl = new OutputModelController(osPf);
+		osPf.setController(osCtrl);
+		ParserFile osFile = (ParserFile) osCtrl.buildParserOutputModel(false);
+		assertFalse(JavaCompactLayoutOptimizer.hasCandidateLl2Block(osFile.parser.funcs.get(0).code));
+
+		// 3) JavaPrecedenceSwitchOptimizer L208 & BoundedLL2PrecedenceOptimizer L62, L85, L96
+		BuiltModel superLrM = buildModel(
+			"grammar SuperLrSkip;\n" +
+			"options { superClass = org.antlr.v4.runtime.Parser; }\n" +
+			"e : e '+' A | e '+' B | A ;\nA:'a'; B:'b';\n", "-bounded-ll2");
+		assertNotNull(superLrM.file);
+
+		// Left-rec rule with > MAX_ALT_COUNT (17) operator alts -> BoundedLL2PrecedenceOptimizer L85!
+		StringBuilder manyPrecAlts = new StringBuilder("grammar ManyPrecAlts;\ne : ");
+		for (int i = 0; i < 18; i++) {
+			manyPrecAlts.append("e T0 T").append(i + 1).append(" | ");
+		}
+		manyPrecAlts.append("T19 ;\n");
+		for (int i = 0; i <= 19; i++) {
+			manyPrecAlts.append("T").append(i).append(" : 't").append(i).append("' ;\n");
+		}
+		assertNotNull(buildModel(manyPrecAlts.toString(), "-bounded-ll2").file);
+
+		// Left-rec rule with token type > MAX_TABLE_TOKEN_TYPE (256) -> BoundedLL2PrecedenceOptimizer L96!
+		StringBuilder highTokPrec = new StringBuilder("grammar HighTokPrec;\ne : e T260 T1 | e T260 T2 | T3 ;\n");
+		for (int i = 1; i <= 262; i++) {
+			highTokPrec.append("T").append(i).append(" : 't").append(i).append("' ;\n");
+		}
+		assertNotNull(buildModel(highTokPrec.toString(), "-bounded-ll2").file);
+
+		// 4) JavaFlatDispatchOptimizer L55 (lexer.actionFuncs == null), SplitParserCodeGenSupport L65,
+		//    DirectSourceGenTriggers L65 & L89
+		Tool lexTool = new Tool();
+		lexTool.removeListeners();
+		lexTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		org.antlr.v4.tool.LexerGrammar lxG = (org.antlr.v4.tool.LexerGrammar) lexTool.createGrammar(
+			lexTool.parseGrammarFromString("lexer grammar FlatOptLex;\nA : 'a' ;\n"));
+		lexTool.process(lxG, false);
+		CodeGenerator lxGen = new CodeGenerator(lxG);
+		LexerFactory lxF = new LexerFactory(lxGen);
+		OutputModelController lxCtrl = new OutputModelController(lxF);
+		lxF.setController(lxCtrl);
+		org.antlr.v4.codegen.model.LexerFile lxFile = (org.antlr.v4.codegen.model.LexerFile) lxCtrl.buildLexerOutputModel(false);
+		lxFile.lexer.actionFuncs = null;
+		JavaFlatDispatchOptimizer.populateFlatActions(lxF, lxFile.lexer);
+		assertTrue(lxFile.lexer.flatActions == null || lxFile.lexer.flatActions.isEmpty());
+
+		assertFalse(SplitParserCodeGenSupport.isSplitParser(null, baseM.g));
+		assertFalse(SplitParserCodeGenSupport.isSplitParser(pf.getTarget(), null));
+		assertFalse(SplitParserCodeGenSupport.isSplitParser(lxF.getTarget(), lxG));
+
+		// DirectSourceGenTriggers L65: BlockAST with wrong token type -> UnsupportedAstShape
+		DirectSourceGenTriggers triggers = new DirectSourceGenTriggers(baseM.factory.getController());
+		org.antlr.v4.tool.ast.BlockAST wrongTypeBlk = new org.antlr.v4.tool.ast.BlockAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT"));
+		try {
+			triggers.walkRuleBlock(wrongTypeBlk);
+			org.junit.Assert.fail("Expected UnsupportedAstShape for BlockAST with non-BLOCK type");
+		}
+		catch (DirectSourceGenTriggers.UnsupportedAstShape expected) {
+			assertNotNull(expected);
+		}
+		// Nested BlockAST(ALT) inside valid outer BlockAST(BLOCK) -> enters block() at L65!
+		org.antlr.v4.tool.ast.BlockAST outerBlk = new org.antlr.v4.tool.ast.BlockAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.BLOCK, "BLOCK"));
+		org.antlr.v4.tool.ast.AltAST childAlt = new org.antlr.v4.tool.ast.AltAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT"));
+		org.antlr.v4.tool.ast.GrammarAST optNode = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.OPTIONAL, "?"));
+		optNode.addChild(wrongTypeBlk);
+		childAlt.addChild(optNode);
+		outerBlk.addChild(childAlt);
+		baseM.factory.getController().pushCurrentRule(baseM.file.parser.funcs.get(0));
+		try {
+			triggers.walkRuleBlock(outerBlk);
+			org.junit.Assert.fail("Expected UnsupportedAstShape from nested block() L65");
+		}
+		catch (DirectSourceGenTriggers.UnsupportedAstShape expected) {
+			assertNotNull(expected);
+		}
+		finally {
+			baseM.factory.getController().popCurrentRule();
+		}
+	}
+
+	@Test
+	public void testIter4SurgicalOptimizerCompactSwitchAndFactoryTailBranches() {
+		String optG =
+			"grammar OptTailG;\n" +
+			"start : e ll2 setBlk lbls implicitRule EOF ;\n" +
+			"e : e '+' e | A ;\n" +
+			"ll2 : A B | A C ;\n" +
+			"setBlk : (A | B) C | D E ;\n" +
+			"lbls : x=A y=sub (A | B | C) ;\n" +
+			"sub : A ;\n" +
+			"retSub returns [int v] : A ;\n" +
+			"implicitRule : retSub { int s = $retSub.v; } ;\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d'; E:'e';\n";
+		BuiltModel baseM = buildModel(optG, "-bounded-ll2");
+		ParserFactory pf = baseM.factory;
+		RuleFunction lblRf = findRule(baseM.file, "lbls");
+		GrammarAST optBlkAst = baseM.g.getRule("setBlk").ast.getNodesWithType(
+			org.antlr.v4.parse.ANTLRParser.BLOCK).get(0);
+		CodeBlockForAlt omitEmptyOps = new CodeBlockForAlt(pf);
+		omitEmptyOps.omitBraces = true;
+		omitEmptyOps.ops = Collections.<SrcOp>emptyList();
+		Tool lexTool = new Tool();
+		lexTool.removeListeners();
+		lexTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		org.antlr.v4.tool.LexerGrammar lxG = (org.antlr.v4.tool.LexerGrammar) lexTool.createGrammar(
+			lexTool.parseGrammarFromString("lexer grammar FlatOptLex2;\nA : 'a' ;\n"));
+		lexTool.process(lxG, false);
+		LexerFactory lxF = new LexerFactory(new CodeGenerator(lxG));
+		OutputModelController lxCtrl = new OutputModelController(lxF);
+		lxF.setController(lxCtrl);
+		org.antlr.v4.codegen.model.LexerFile lxFile =
+			(org.antlr.v4.codegen.model.LexerFile) lxCtrl.buildLexerOutputModel(false);
+
+		//    - JavaOutputModelOptimizer L294/L312 (g.atn == null in optimizeRuleBody) & L534 (look.contains(EPSILON))
+		org.antlr.v4.runtime.atn.ATN savedBaseAtn = baseM.g.atn;
+		try {
+			baseM.g.atn = null;
+			baseM.factory.getController().optimizer.optimizeRuleBody(findRule(baseM.file, "e"));
+			baseM.factory.getController().optimizer.optimizeRuleBody(findRule(baseM.file, "ll2"));
+		}
+		finally {
+			baseM.g.atn = savedBaseAtn;
+		}
+		RuleFunction setBlkRf = findRule(baseM.file, "setBlk");
+		assertNotNull(setBlkRf);
+		LL1AltBlock setLl1 = null;
+		for (SrcOp op : setBlkRf.code) {
+			if (op instanceof LL1AltBlock) setLl1 = (LL1AltBlock) op;
+		}
+		if (setLl1 != null && setLl1.decision >= 0 && baseM.g.decisionLOOK != null) {
+			IntervalSet[] looks = baseM.g.decisionLOOK.get(setLl1.decision);
+			IntervalSet savedLook0 = looks[0];
+			try {
+				IntervalSet withEps = new IntervalSet(savedLook0);
+				withEps.add(org.antlr.v4.runtime.Token.EPSILON);
+				looks[0] = withEps;
+				baseM.factory.getController().optimizer.optimizeRuleBody(setBlkRf);
+			}
+			finally {
+				looks[0] = savedLook0;
+			}
+		}
+
+		//    - JavaCompactLayoutOptimizer L254/L289 (null labels), L344 (null alts), L389 (null preamble)
+		MatchToken nullLblMt = null;
+		org.antlr.v4.codegen.model.InvokeRule nullLblInv = null;
+		List<SrcOp> lblStack = new ArrayList<SrcOp>(lblRf.code);
+		while (!lblStack.isEmpty()) {
+			SrcOp op = lblStack.remove(lblStack.size() - 1);
+			if (op == null) continue;
+			if (op.getClass() == MatchToken.class && nullLblMt == null) nullLblMt = (MatchToken) op;
+			if (op instanceof org.antlr.v4.codegen.model.InvokeRule && nullLblInv == null) nullLblInv = (org.antlr.v4.codegen.model.InvokeRule) op;
+			if (op instanceof InlineOpGroup && ((InlineOpGroup) op).ops != null) lblStack.addAll(((InlineOpGroup) op).ops);
+			else if (op instanceof CodeBlockForAlt && ((CodeBlockForAlt) op).ops != null) lblStack.addAll(((CodeBlockForAlt) op).ops);
+		}
+		if (nullLblMt != null && nullLblInv != null) {
+			List<Decl> savedMtLbls = nullLblMt.labels;
+			org.antlr.v4.runtime.misc.OrderedHashSet<Decl> savedInvLbls = nullLblInv.labels;
+			try {
+				nullLblMt.labels = null;
+				nullLblInv.labels = null;
+				CodeBlockForAlt nullFieldsBlk = new CodeBlockForAlt(pf);
+				nullFieldsBlk.ops = Arrays.<SrcOp>asList(nullLblMt, nullLblInv);
+				RuleFunction nfRf = new RuleFunction(pf, baseM.g.getRule("sub"));
+				nfRf.code = Collections.<SrcOp>singletonList(nullFieldsBlk);
+				JavaCompactLayoutOptimizer.optimizeRuleFunction(pf, nfRf);
+			}
+			finally {
+				nullLblMt.labels = savedMtLbls;
+				nullLblInv.labels = savedInvLbls;
+			}
+		}
+		LL1AltBlock nullAltsLl1 = new LL1AltBlock(pf, optBlkAst, Arrays.asList(omitEmptyOps, omitEmptyOps));
+		nullAltsLl1.altTests = null;
+		nullAltsLl1.alts = null;
+		assertFalse(JavaCompactLayoutOptimizer.hasCandidateSparseSwitch(
+			Collections.<SrcOp>singletonList(nullAltsLl1), baseM.g));
+		AltBlock nullPreAlt = new AltBlock(pf, optBlkAst, Arrays.asList(omitEmptyOps, omitEmptyOps));
+		nullPreAlt.preamble = null;
+		assertTrue(JavaCompactLayoutOptimizer.hasCandidateLl2Block(
+			Collections.<SrcOp>singletonList(nullPreAlt)));
+
+		//    - CompactSwitchOptimizer L109 (alts == null & altLook == null with altTests == null!)
+		RuleFunction csoNullRf = new RuleFunction(pf, baseM.g.getRule("sub"));
+		csoNullRf.code = Collections.<SrcOp>singletonList(nullAltsLl1);
+		CompactSwitchOptimizer.optimize(csoNullRf, pf, baseM.g);
+		LL1AltBlock nullLookLl1 = new LL1AltBlock(pf, optBlkAst, Arrays.asList(omitEmptyOps, omitEmptyOps));
+		nullLookLl1.altTests = null;
+		nullLookLl1.altLook = null;
+		csoNullRf.code = Collections.<SrcOp>singletonList(nullLookLl1);
+		CompactSwitchOptimizer.optimize(csoNullRf, pf, baseM.g);
+
+		//    - JavaPrecedenceSwitchOptimizer L208 (inner is OptionalBlock: instanceof AltBlock, != AltBlock.class!)
+		//      & BoundedLL2PrecedenceOptimizer L62 (g == null)
+		CodeBlockForAlt precWrap = new CodeBlockForAlt(pf);
+		precWrap.ops = Collections.<SrcOp>singletonList(
+			new OptionalBlock(pf, optBlkAst, Arrays.asList(omitEmptyOps, omitEmptyOps)));
+		org.junit.Assert.assertNull(JavaPrecedenceSwitchOptimizer.extractEligibleInnerAlt(precWrap));
+		BoundedLL2PrecedenceOptimizer.optimize(
+			(org.antlr.v4.codegen.model.LeftRecursiveRuleFunction) findRule(baseM.file, "e"),
+			pf, null, pf.getTarget(), new org.antlr.v4.runtime.atn.LL1Analyzer(baseM.g.atn));
+
+		//    - JavaFlatDispatchOptimizer L55 (empty actionFuncs), SplitParserCodeGenSupport L65 (factory with null grammar),
+		//      DefaultOutputModelFactory L98 (namedActions containing "finally"), ParserFactory L450 (actionRefsAsRule true)
+		lxFile.lexer.actionFuncs = new java.util.LinkedHashMap<Rule, org.antlr.v4.codegen.model.RuleActionFunction>();
+		JavaFlatDispatchOptimizer.populateFlatActions(lxF, lxFile.lexer);
+		assertFalse(SplitParserCodeGenSupport.isSplitParser(
+			new ParserFactory(new CodeGenerator(baseM.tool, null, "Java"))));
+
+		Rule finNamedRule = baseM.g.getRule("sub");
+		finNamedRule.namedActions.put("finally",
+			new ActionAST(new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ACTION, "{}")));
+		try {
+			assertFalse(pf.rulePostamble(findRule(baseM.file, "sub"), finNamedRule).isEmpty());
+		}
+		finally {
+			finNamedRule.namedActions.remove("finally");
+		}
+
+		Rule implicitRule = baseM.g.getRule("implicitRule");
+		RuleFunction implicitRf = findRule(baseM.file, "implicitRule");
+		GrammarAST subRefAst = implicitRule.alt[1].ast.getNodesWithType(org.antlr.v4.parse.ANTLRParser.RULE_REF).get(0);
+		baseM.factory.getController().pushCurrentRule(implicitRf);
+		baseM.factory.getController().setCurrentOuterMostAlt(implicitRule.alt[1]);
+		try {
+			assertTrue("Public needsImplicitLabel must detect ruleRefsInActions when op has no labels (L450)",
+				pf.needsImplicitLabel(subRefAst, new org.antlr.v4.codegen.model.LabeledOp() {
+					@Override public List<Decl> getLabels() { return Collections.<Decl>emptyList(); }
+				}));
+		}
+		finally {
+			baseM.factory.getController().popCurrentRule();
+		}
+	}
 }

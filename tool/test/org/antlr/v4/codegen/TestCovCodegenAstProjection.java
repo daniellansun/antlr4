@@ -413,6 +413,9 @@ public class TestCovCodegenAstProjection {
 		AstProjectionDefaultInferrer.RawElem plusElem =
 			new AstProjectionDefaultInferrer.RawElem(null, "'+'", false, -1, 1, false, false);
 		assertEquals("tok", AstProjectionDefaultInferrer.baseFieldName(plusElem));
+		AstProjectionDefaultInferrer.RawElem emptyLblElem =
+			new AstProjectionDefaultInferrer.RawElem("", "ID", false, -1, 1, false, false);
+		assertEquals("id", AstProjectionDefaultInferrer.baseFieldName(emptyLblElem));
 		AstProjectionDefaultInferrer.RawElem unknownRuleElem =
 			new AstProjectionDefaultInferrer.RawElem("1bad", "optTail", true, optRule.index, -1, false, false);
 		List<AstProjectionValidator.AstField> fallbackFields = AstProjectionDefaultInferrer.resolveDefaultFields(
@@ -420,5 +423,279 @@ public class TestCovCodegenAstProjection {
 		assertEquals(1, fallbackFields.size());
 		assertEquals("Node", fallbackFields.get(0).javaType);
 		assertTrue(fallbackFields.get(0).name.startsWith("f_"));
+
+		// findMatchingRawElem: out-of-range positional suffix ("ID99" -> exits loop -> L 372-373 & L 383!),
+		// all-digits ("123" -> digitStart == 0 -> L 364/367!), case-insensitive baseFieldName ("id0")
+		assertNull(AstProjectionDefaultInferrer.findMatchingRawElem(rawOpt, "ID99"));
+		assertNull(AstProjectionDefaultInferrer.findMatchingRawElem(rawOpt, "123"));
+		assertNotNull(AstProjectionDefaultInferrer.findMatchingRawElem(rawOpt, "id0"));
+
+		// Direct AST collector edges: null child (L 108-109!), multi-alt BLOCK hitting visit cap (L 150-152!),
+		// malformed ASSIGN with <2 children (L 158, 164!), unknown/pruned RULE_REF (L 169-170!),
+		// single-child SET (L 139!), BLOCK with non-ALT child (L 215!), and collectOuterAltAsts on null/empty rules (L 332-348!)
+		AltAST altWithNullChild = new AltAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT")) {
+			@Override public int getChildCount() { return 1; }
+			@Override public org.antlr.runtime.tree.Tree getChild(int i) { return null; }
+		};
+		assertNotNull(AstProjectionDefaultInferrer.extractRawElements(g, altWithNullChild, spec, model, new int[2]));
+
+		org.antlr.v4.tool.ast.GrammarAST shortAssign = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ASSIGN, "="));
+		org.antlr.v4.tool.ast.GrammarAST unknownRuleRef = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.RULE_REF, "noSuchRule"));
+		org.antlr.v4.tool.ast.GrammarAST singleSet = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.SET, "SET"));
+		singleSet.addChild(new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.TOKEN_REF, "ID")));
+		org.antlr.v4.tool.ast.GrammarAST badTok = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.TOKEN_REF, "NO_SUCH_TOK"));
+		org.antlr.v4.tool.ast.GrammarAST singleAltBlock = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.BLOCK, "BLOCK"));
+		singleAltBlock.addChild(new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.OPTIONS, "OPTIONS")));
+		singleAltBlock.addChild(shortAssign);
+		singleAltBlock.addChild(unknownRuleRef);
+		singleAltBlock.addChild(singleSet);
+		singleAltBlock.addChild(badTok);
+		AltAST wrapSingle = new AltAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT"));
+		wrapSingle.addChild(singleAltBlock);
+		List<AstProjectionDefaultInferrer.RawElem> synElems =
+			AstProjectionDefaultInferrer.extractRawElements(g, wrapSingle, spec, model, new int[2]);
+		assertNotNull(synElems);
+		assertEquals(1, synElems.size());
+
+		// Multi-alt BLOCK hitting MAX_AST_EXPANSION_VISITS inside child loop (L 150-152!)
+		org.antlr.v4.tool.ast.GrammarAST multiAltBlock = new org.antlr.v4.tool.ast.GrammarAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.BLOCK, "BLOCK"));
+		multiAltBlock.addChild(new AltAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT")));
+		multiAltBlock.addChild(new AltAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT")));
+		AltAST wrapMulti = new AltAST(
+			new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ALT, "ALT"));
+		wrapMulti.addChild(multiAltBlock);
+		tool.errors.clear();
+		assertNull(AstProjectionDefaultInferrer.extractRawElements(
+			g, wrapMulti, spec, model, new int[] { 0, AstProjectionDefaultInferrer.MAX_AST_EXPANSION_VISITS - 2 }));
+
+		// collectOuterAltAsts on Rule with null alt[] & LeftRecursiveRule with empty originalAST block (L 332-348)
+		Rule emptyRule = new Rule(g, "emptyR", null, 1);
+		emptyRule.alt = null;
+		assertTrue(AstProjectionDefaultInferrer.collectOuterAltAsts(emptyRule).isEmpty());
+		emptyRule.alt = new org.antlr.v4.tool.Alternative[] { null, null };
+		assertTrue(AstProjectionDefaultInferrer.collectOuterAltAsts(emptyRule).isEmpty());
+		org.antlr.v4.tool.LeftRecursiveRule emptyLr = new org.antlr.v4.tool.LeftRecursiveRule(
+			g, "emptyLr", new org.antlr.v4.tool.ast.RuleAST(
+				new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.RULE, "RULE")));
+		emptyLr.alt = null;
+		assertTrue(AstProjectionDefaultInferrer.collectOuterAltAsts(emptyLr).isEmpty());
+
+		// AstProjectionValidator edge branches:
+		// 1) Default variant name collision (L 331-332!): rule 'bar' -> BarNode collides with alt label #BarNode
+		CapturingTool colTool = new CapturingTool();
+		Grammar colG = loadGrammar(colTool,
+			"grammar VarCollide;\n" +
+			"start : foo bar ;\n" +
+			"foo : ID #BarNode | NUM #Other ;\n" +
+			"bar : ID ;\n" +
+			"ID : [a-z]+ ; NUM : [0-9]+ ;\n");
+		assertNull("Default variant name colliding with another class must fail validation (L 332)",
+			AstProjectionValidator.buildAndValidate(colG, AstProjectionSpecParser.parseContent(colTool, "/empty.ast", "")));
+		assertTrue(colTool.errors.get(0).contains("Case-folding Java AST class name collision"));
+
+		// 2) Diamond DAG of inlined rules (color == 2 revisit at L 376!) + explicit field binding to base/variant/Node (L 485-487)
+		CapturingTool dagOkTool = new CapturingTool();
+		Grammar dagOkG = loadGrammar(dagOkTool,
+			"grammar InlineDiamond;\n" +
+			"root : a b leaf ;\n" +
+			"a : shared ;\n" +
+			"b : shared ;\n" +
+			"shared : ID ;\n" +
+			"leaf : ID #LeafA | NUM #LeafB ;\n" +
+			"ID : [a-z]+ ; NUM : [0-9]+ ;\n");
+		AstProjectionSpecParser.AstSpec dagOkSpec = AstProjectionSpecParser.parseContent(
+			dagOkTool, "/diamond.ast",
+			"inline a, b, shared;\n" +
+			"node LeafA from leaf#LeafA { text : String <- ID; }\n" +
+			"node RootNode from root { l : LeafA <- leaf; }\n");
+		assertNotNull(dagOkSpec);
+		assertNotNull("Acyclic diamond inline DAG and variant-typed field must validate",
+			AstProjectionValidator.buildAndValidate(dagOkG, dagOkSpec));
+
+		// 3) ErrorNode class name collision (L 210!) & pruned unknown rule (L 256)
+		CapturingTool errColTool = new CapturingTool();
+		Grammar errColG = loadGrammar(errColTool,
+			"grammar ErrCol;\nerrorNode : ID ;\nID : [a-z]+ ;\n");
+		AstProjectionSpecParser.AstSpec errColSpec = AstProjectionSpecParser.parseContent(
+			errColTool, "/errcol.ast", "prune noSuchRule;\n");
+		assertNotNull(errColSpec);
+		assertNull(AstProjectionValidator.buildAndValidate(errColG, errColSpec));
+		assertFalse(errColTool.errors.isEmpty());
+	}
+
+	@Test
+	public void testAstProjectionSpecParserValidatorInferrerAndProjectorEmitterEdges() throws Exception {
+		// 1. AstProjectionSpecParser: EOF in nextTokenOrWord (L330-331!), malformed node/List/arrow/quotes/comments
+		CapturingTool spTool = new CapturingTool();
+		String[] badSpecs = {
+			"node",
+			"node Foo notFrom bar { }",
+			"node Foo from",
+			"node Foo from bar { x : List<",
+			"node Foo from bar { x : List<List> <- ID; }",
+			"node Foo from bar { x : List<String <- ID; }",
+			"node Foo from bar { x : String <",
+			"node Foo from bar { x : String <-",
+			"node Foo from bar { x : String <- 'a\\",
+			"node Foo from bar { x : String <- '\\''; } // comment at eof without newline",
+			"/* unclosed block comment",
+			"node Foo from bar { x : String /"
+		};
+		for (String bs : badSpecs) {
+			spTool.errors.clear();
+			AstProjectionSpecParser.parseContent(spTool, "/edge.ast", bs);
+		}
+		// Valid escaped quote source + // comment without trailing newline
+		spTool.errors.clear();
+		AstProjectionSpecParser.AstSpec validEsc = AstProjectionSpecParser.parseContent(
+			spTool, "/ok.ast", "node N from r { op : String <- '\\''; } // trailing comment");
+		assertNotNull(validEsc);
+		assertEquals("'\\''", validEsc.nodeDecls.get(0).fields.get(0).sourceName);
+
+		// 2. AstProjectionValidator direct helpers: collectInlinedCallees(missing rule -> L403),
+		//    collectRuleRefsFromAst(null -> L413), capitalize(null/empty -> L572),
+		//    error-node name collision (L210), unknown inline rule (L256), Node & incompatible bindings (L485-487)
+		CapturingTool valTool = new CapturingTool();
+		Grammar valG = loadGrammar(valTool,
+			"grammar ValEdge;\n" +
+			"root : errorFoo fooAst b ;\n" +
+			"errorFoo : ID ;\n" +
+			"fooAst : ID ;\n" +
+			"b : ID # B1 | NUM # B2 ;\n" +
+			"ID : [a-z]+ ; NUM : [0-9]+ ;\n");
+		assertTrue(((List<?>) CodegenTestSupport.invokeStatic(AstProjectionValidator.class, "collectInlinedCallees",
+			new Class<?>[]{Grammar.class, String.class, java.util.Set.class},
+			valG, "noSuchRule", Collections.emptySet())).isEmpty());
+		CodegenTestSupport.invokeStatic(AstProjectionValidator.class, "collectRuleRefsFromAst",
+			new Class<?>[]{org.antlr.v4.tool.ast.GrammarAST.class, java.util.Set.class, List.class},
+			null, Collections.emptySet(), new java.util.ArrayList<String>());
+		assertEquals("Rule", CodegenTestSupport.invokeStatic(AstProjectionValidator.class, "capitalize",
+			new Class<?>[]{String.class}, new Object[]{null}));
+		assertEquals("Rule", CodegenTestSupport.invokeStatic(AstProjectionValidator.class, "capitalize",
+			new Class<?>[]{String.class}, ""));
+
+		// Rule 'errorFoo' baseName=ErrorFooAst collides with rule 'fooAst' errName=ErrorFooAst (L210!)
+		assertNull(AstProjectionValidator.buildAndValidate(valG,
+			AstProjectionSpecParser.parseContent(valTool, "/e.ast", "")));
+		// Unknown inline rule (L256!)
+		valTool.errors.clear();
+		assertNull(AstProjectionValidator.buildAndValidate(valG,
+			AstProjectionSpecParser.parseContent(valTool, "/e2.ast", "inline missingRule;")));
+
+		// 3. DirectJavaAstCtxProjectorEmitter L316 (unlabeled multi-alt with 0 required fields & List field -> requireAnyMatch!)
+		//    + boxed types (List<int>, List<long>, List<boolean>) in both Flat & Ctx projectors + reserved/keyword field names
+		CapturingTool ctxTool = new CapturingTool();
+		Grammar ctxG = loadGrammar(ctxTool,
+			"grammar CtxListOpt;\n" +
+			"start : items | wrap | prims | kwRule ;\n" +
+			"wrap : opts ;\n" +
+			"items : ID* | NUM? ;\n" +
+			"opts : ID+ ;\n" +
+			"prims : a=ID b=NUM* c=ID d=NUM* e=ID f=NUM* ;\n" +
+			"kwRule : class=ID getKind=NUM ;\n" +
+			"ID : [a-z]+ ; NUM : [0-9]+ ;\n");
+		AstProjectionSpecParser.AstSpec primSpec = AstProjectionSpecParser.parseContent(ctxTool, "/p.ast",
+			"node PrimsNode from prims {\n" +
+			"  v1 : int <- a;\n" +
+			"  v2 : List<int> <- b;\n" +
+			"  v3 : long <- c;\n" +
+			"  v4 : List<long> <- d;\n" +
+			"  v5 : boolean <- e;\n" +
+			"  v6 : List<boolean> <- f;\n" +
+			"}\n" +
+			"node WrapN from wrap { n : Node <- opts; }\n");
+		assertNotNull(primSpec);
+		AstProjectionValidator.AstModel ctxModel = AstProjectionValidator.buildAndValidate(ctxG, primSpec);
+		assertNotNull("Expected valid model, errors=" + ctxTool.errors, ctxModel);
+		ctxTool.genPackage = "";
+		String typeSrc = DirectJavaAstTypeEmitter.emit(ctxG, ctxModel);
+		String flatProjSrc = DirectJavaAstProjectorEmitter.emit(ctxG, ctxModel);
+		assertFalse(typeSrc.contains("package "));
+		assertTrue(flatProjSrc.contains("parseLongSafe(") && flatProjSrc.contains("parseBoolSafe("));
+		assertTrue("Must emit requireAnyMatch list check (L316): " + flatProjSrc,
+			flatProjSrc.contains(".isEmpty()) anyMatched = true;"));
+
+		// DirectJavaAstProjectorEmitter L242-243 (AstRuleType with empty variants) & L65 (empty ruleTypes)
+		AstProjectionValidator.AstRuleType emptyVarRt = new AstProjectionValidator.AstRuleType(
+			0, "emptyR", "EmptyR", "EmptyRError", 1, false);
+		AstProjectionValidator.AstModel emptyVarModel = new AstProjectionValidator.AstModel(ctxG);
+		emptyVarModel.ruleTypes.add(emptyVarRt);
+		assertTrue(DirectJavaAstProjectorEmitter.emit(ctxG, emptyVarModel).contains("new CtxListOptAst.EmptyRError(startTok, stopTok)"));
+		AstProjectionValidator.AstModel noRulesModel = new AstProjectionValidator.AstModel(ctxG);
+		assertTrue(DirectJavaAstProjectorEmitter.emit(ctxG, noRulesModel).contains("class CtxListOptAstProjector"));
+
+		// 4. AstProjectionCodeGen null/lexer/tool==null guards
+		AstProjectionCodeGen.generateIfRequested(null, null, 0);
+		Grammar lexG = loadGrammar(ctxTool, "lexer grammar AstLex; A : 'a' ;");
+		AstProjectionCodeGen.generateIfRequested(lexG, null, 0);
+		Tool savedCtxTool = ctxG.tool;
+		try {
+			CodegenTestSupport.setField(ctxG, "tool", null);
+			AstProjectionCodeGen.generateIfRequested(ctxG, null, 0);
+		}
+		finally {
+			CodegenTestSupport.setField(ctxG, "tool", savedCtxTool);
+		}
+	}
+
+	@Test
+	public void testCtxProjectorBoxedTypesMixedAltsAndSpecParserLexerEdges() throws Exception {
+		// 1) DirectJavaAstCtxProjectorEmitter L110 (mixed labeled + unlabeled variants in same rule),
+		//    L187 (unlabeled passThrough & unlabeled with required fields),
+		//    L404, L407, L410 (boxed Integer, Long, Boolean token extraction!)
+		CapturingTool tool = new CapturingTool();
+		Grammar g = loadGrammar(tool,
+			"grammar CtxBoxedMix;\n" +
+			"start : boxed | mixed | pt ;\n" +
+			"boxed : a=ID? b=NUM? c=ID? ;\n" +
+			"mixed : ID #lblA | NUM #lblB ;\n" +
+			"pt : ID | NUM? ;\n" +
+			"ID : [a-z]+ ; NUM : [0-9]+ ;\n");
+		AstProjectionSpecParser.AstSpec spec = AstProjectionSpecParser.parseContent(tool, "/boxed.ast",
+			"node BoxedNode from boxed {\n" +
+			"  i : int <- a;\n" +
+			"  l : long <- b;\n" +
+			"  b : boolean <- c;\n" +
+			"}\n");
+		assertNotNull("Expected valid boxed spec, errors=" + tool.errors, spec);
+		AstProjectionValidator.AstModel model = AstProjectionValidator.buildAndValidate(g, spec);
+		assertNotNull("Expected valid boxed model, errors=" + tool.errors, model);
+
+		// Inject a synthetic unlabeled variant into mixed (L110 altLabel==null inside hasLabeled)
+		// and a passThrough unlabeled variant into pt (L187 !other.passThrough false branch)
+		for (AstProjectionValidator.AstRuleType rt : model.ruleTypes) {
+			if ("mixed".equals(rt.ruleName)) {
+				rt.variants.add(new AstProjectionValidator.AstVariant(
+					99, null, "MixedExtra", 0, false, -1, Collections.<AstProjectionValidator.AstField>emptyList()));
+			}
+			if ("pt".equals(rt.ruleName)) {
+				rt.variants.add(new AstProjectionValidator.AstVariant(
+					99, null, "PtPass", 0, true, 0, Collections.<AstProjectionValidator.AstField>emptyList()));
+			}
+		}
+		String ctxSrc = DirectJavaAstProjectorEmitter.emit(g, model);
+		assertTrue(ctxSrc.contains("parseIntSafe(") && ctxSrc.contains("parseLongSafe(") && ctxSrc.contains("parseBoolSafe("));
+
+		// 2) AstProjectionSpecParser L286 (peekChar at EOF), L300/L305 (peekArrow/consumeArrow at EOF and '<x'),
+		//    L369/L371 ('/' at EOF, '/x', unclosed '/* ...', and '/* *x */')
+		assertNotNull(AstProjectionSpecParser.parseContent(tool, "/c1.ast", "/* star * not end */"));
+		assertNotNull(AstProjectionSpecParser.parseContent(tool, "/c2.ast", "/"));
+		assertNotNull(AstProjectionSpecParser.parseContent(tool, "/c3.ast", "/x"));
+		assertNotNull(AstProjectionSpecParser.parseContent(tool, "/c4.ast", "/* unclosed comment"));
+		assertNull(AstProjectionSpecParser.parseContent(tool, "/c5.ast", "node X from boxed { f : String <"));
+		assertNull(AstProjectionSpecParser.parseContent(tool, "/c6.ast", "node X from boxed { f : String <x; }"));
+		assertNull(AstProjectionSpecParser.parseContent(tool, "/c7.ast", "node X from boxed {"));
 	}
 }

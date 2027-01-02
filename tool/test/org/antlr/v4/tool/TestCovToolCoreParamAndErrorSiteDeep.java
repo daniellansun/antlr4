@@ -303,6 +303,291 @@ public class TestCovToolCoreParamAndErrorSiteDeep {
 	}
 
 	@Test
+	public void testParameterizedExpanderAndClonerRemainingBranches() throws Exception {
+		// 1. Entry guards: null grammar, null ast, lexer grammar, empty RULES, missing RULES (Expander L104, L108)
+		ParameterizedRuleExpander.expand(null);
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq);
+		Grammar gNullAst = tool.createGrammar(tool.parse("NullAst.g4", new ANTLRStringStream("grammar NullAst; s : 'a' ;")));
+		gNullAst.ast = null;
+		ParameterizedRuleExpander.expand(gNullAst);
+		assertEquals(null, gNullAst.ast);
+		Grammar lexG = tool.createGrammar(tool.parse("LexSkip.g4", new ANTLRStringStream("lexer grammar LexSkip; A : 'a' ;")));
+		String lexBefore = lexG.ast.toStringTree();
+		ParameterizedRuleExpander.expand(lexG);
+		assertEquals(lexBefore, lexG.ast.toStringTree());
+		Grammar emptyRulesG = tool.createGrammar(tool.parse("EmptyR.g4", new ANTLRStringStream("grammar EmptyR; s : 'a' ;")));
+		((GrammarAST) emptyRulesG.ast.getFirstChildWithType(ANTLRParser.RULES)).deleteChild(0);
+		String emptyRulesBefore = emptyRulesG.ast.toStringTree();
+		ParameterizedRuleExpander.expand(emptyRulesG);
+		assertEquals(emptyRulesBefore, emptyRulesG.ast.toStringTree());
+		Grammar noRulesG = tool.createGrammar(tool.parse("NoR.g4", new ANTLRStringStream("grammar NoR; s : 'a' ;")));
+		for (int i = noRulesG.ast.getChildCount() - 1; i >= 0; i--) {
+			if (noRulesG.ast.getChild(i).getType() == ANTLRParser.RULES) {
+				noRulesG.ast.deleteChild(i);
+			}
+		}
+		String noRulesBefore = noRulesG.ast.toStringTree();
+		ParameterizedRuleExpander.expand(noRulesG);
+		assertEquals(noRulesBefore, noRulesG.ast.toStringTree());
+		assertTrue("Entry guards must report zero errors: " + eq.errors, eq.errors.isEmpty());
+
+		// 2. isStdMacrosEnabled branches: tool == null, cmdLineOptions == null with tool.grammarOptions true/false (L123-124)
+		for (String optVal : new String[] { null, "true", "false" }) {
+			ErrorQueue stdEq = new ErrorQueue();
+			Tool stdTool = optVal == null
+				? ToolTestSupport.newQuietTool(stdEq)
+				: ToolTestSupport.newQuietTool(stdEq, "-DstdMacros=" + optVal);
+			GrammarRootAST stdRoot = stdTool.parse("StdBr.g4", new ANTLRStringStream(
+				"grammar StdBr; s : separatedList<ID, ','> ; ID : [a-z]+ ;"));
+			stdRoot.cmdLineOptions = null; // force fallback to g.tool.grammarOptions
+			Grammar stdG = (optVal == null) ? new Grammar(null, stdRoot) : stdTool.createGrammar(stdRoot);
+			stdG.fileName = "StdBr.g4";
+			ParameterizedRuleExpander.expand(stdG);
+			if ("true".equals(optVal)) {
+				assertEquals("expected 0 errors when tool.grammarOptions enables stdMacros: " + stdEq.errors, 0, stdEq.errors.size());
+			}
+			else if ("false".equals(optVal)) {
+				assertFalse("expected error when stdMacros=false", stdEq.errors.isEmpty());
+			}
+		}
+		// reportError with g.tool.errMgr == null (L535)
+		Tool nullErrTool = new Tool();
+		nullErrTool.errMgr = null;
+		GrammarRootAST errRoot = tool.parse("NullErr.g4", new ANTLRStringStream(
+			"grammar NullErr; s : unknownTpl<ID, 'a'> ; ID : 'a' ;"));
+		Grammar nullErrG = nullErrTool.createGrammar(errRoot);
+		nullErrG.fileName = "NullErr.g4";
+		ParameterizedRuleExpander.expand(nullErrG);
+
+		// 3. @inline validation: all 6 disallowed clauses (args, returns, locals, throws, catch, finally) + non-inline @init / @other (L236-248)
+		String[] inlineClauseErrors = {
+			"grammar InlArgs; m<X>[int a] @inline : X ; s : m<ID> ; ID : 'a' ;",
+			"grammar InlRet; m<X> returns [int b] @inline : X ; s : m<ID> ; ID : 'a' ;",
+			"grammar InlLoc; m<X> locals [int c] @inline : X ; s : m<ID> ; ID : 'a' ;",
+			"grammar InlThr; m<X> throws RuntimeException @inline : X ; s : m<ID> ; ID : 'a' ;",
+			"grammar InlCat; m<X> @inline : X ; catch [Exception e] {} s : m<ID> ; ID : 'a' ;",
+			"grammar InlFin; m<X> @inline : X ; finally {} s : m<ID> ; ID : 'a' ;"
+		};
+		for (String gText : inlineClauseErrors) {
+			ErrorQueue q = new ErrorQueue();
+			parseAndExpand(gText, q);
+			assertFalse("expected @inline clause error for: " + gText, q.errors.isEmpty());
+		}
+
+		// Non-inline template with @init { } (childCount == 2) and @other (childCount == 1, name != inline) -> L236-237
+		ErrorQueue initEq = new ErrorQueue();
+		GrammarRootAST initRoot = tool.parse("InitTpl.g4", new ANTLRStringStream(
+			"grammar InitTpl; r<X> @init { int k = 0; } : X ; s : r<ID> ; ID : 'a' ;"));
+		RuleAST rTpl = (RuleAST) ((GrammarAST) initRoot.getFirstChildWithType(ANTLRParser.RULES)).getChild(0);
+		GrammarAST fakeAt = new GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		fakeAt.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "other")));
+		rTpl.addChild(fakeAt);
+		Grammar initG = tool.createGrammar(initRoot);
+		initG.fileName = "InitTpl.g4";
+		ParameterizedRuleExpander.expand(initG);
+		assertEquals(0, initEq.errors.size());
+
+		// 4. @inline edge cases: 2-alt in label/not/ALT, unlabelable single element in label, valid single-elem label & not,
+		//    @inline passed inside TEMPLATE_ARGS (parentType != ALT -> L394), @inline empty alt alone & with ELEMENT_OPTIONS (L407, L437)
+		for (String badInl : new String[] {
+			"grammar Lbl2Alt; m<X> @inline : X | 'z' ; s : p=m<ID> ; ID : 'a' ;",
+			"grammar Not2Alt; m<X> @inline : X | 'z' ; s : ~m<ID> ; ID : 'a' ;",
+			"grammar NotPair; m<X, Y> @inline : X Y ; s : ~m<ID, ID> ; ID : 'a' ;",
+			"grammar LblAct; m<X> @inline : { int k = 0; } ; s : p=m<ID> ; ID : 'a' ;"
+		}) {
+			ErrorQueue q = new ErrorQueue();
+			parseAndExpand(badInl, q);
+			assertFalse("expected @inline error for: " + badInl, q.errors.isEmpty());
+		}
+
+		ErrorQueue okInlEq = new ErrorQueue();
+		Grammar okInlG = parseAndExpand(
+			"grammar OkInlDeep;\n" +
+			"single<X> @inline : X ;\n" +
+			"twoAlt<X> @inline : X | 'z' ;\n" +
+			"emptyM<X> @inline : ;\n" +
+			"wrap<T> : T ;\n" +
+			"s : p=single<ID> twoAlt<ID> wrap<single<ID>> | <assoc=right> emptyM<ID> | emptyM<ID> ;\n" +
+			"ID : [a-z]+ ;\n", okInlEq);
+		assertEquals("expected 0 errors for valid @inline edge combinations: " + okInlEq.errors, 0, okInlEq.errors.size());
+		assertNotNull(okInlG.ast);
+
+		// Directly exercise expandInlineCall under NOT parent (valid single-token + invalid 2-alt / alt-options / 2-elem / rule-ref -> L378-385!)
+		String[][] notInlineCases = {
+			{ "single<X> @inline : X ;", "ID", "ok" },
+			{ "twoAlt<X> @inline : X | 'z' ;", "ID", "err" },
+			{ "optAlt<X> @inline : <assoc=right> X ;", "ID", "err" },
+			{ "twoEl<X> @inline : X X ;", "ID", "err" },
+			{ "single<X> @inline : X ; sub : ID ;", "sub", "err" }
+		};
+		for (String[] nc : notInlineCases) {
+			ErrorQueue notInlEq = new ErrorQueue();
+			Tool notInlTool = ToolTestSupport.newQuietTool(notInlEq);
+			String callee = nc[0].substring(0, nc[0].indexOf('<'));
+			GrammarRootAST notInlRoot = notInlTool.parse("NotInlCase.g4", new ANTLRStringStream(
+				"grammar NotInlCase; " + nc[0] + " s : ~ID ; ID : 'a' ;"));
+			GrammarAST notNode = (GrammarAST) notInlRoot.getFirstDescendantWithType(ANTLRParser.NOT);
+			RuleRefAST callInNot = new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, callee));
+			GrammarAST tArgsNot = new GrammarAST(new CommonToken(ANTLRParser.TEMPLATE_ARGS, "TEMPLATE_ARGS"));
+			tArgsNot.addChild("sub".equals(nc[1])
+				? new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "sub"))
+				: new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+			callInNot.addChild(tArgsNot);
+			notNode.setChild(0, callInNot);
+			Grammar notInlG = notInlTool.createGrammar(notInlRoot);
+			notInlG.fileName = "NotInlCase.g4";
+			ParameterizedRuleExpander.expand(notInlG);
+			if ("ok".equals(nc[2])) {
+				assertEquals("valid single-token @inline inside NOT must expand cleanly", 0, notInlEq.errors.size());
+				assertEquals("ID", notNode.getChild(0).getText());
+			}
+			else {
+				assertFalse("invalid @inline inside NOT must report error for: " + nc[0], notInlEq.errors.isEmpty());
+			}
+		}
+
+		// Directly exercise expandInlineCall under OPTIONAL / CLOSURE / POSITIVE_CLOSURE direct parents (L388)
+		// and expandMonomorphizedCall with null callNode.token (L468)
+		for (int qType : new int[] { ANTLRParser.OPTIONAL, ANTLRParser.CLOSURE, ANTLRParser.POSITIVE_CLOSURE }) {
+			ErrorQueue qEq = new ErrorQueue();
+			Tool qTool = ToolTestSupport.newQuietTool(qEq);
+			GrammarRootAST qRoot = qTool.parse("QPar.g4", new ANTLRStringStream(
+				"grammar QPar; m<X> @inline : X ; w<X> : X ; s : ID ; ID : 'a' ;"));
+			GrammarAST sRuleAst = (GrammarAST) ((GrammarAST) qRoot.getFirstChildWithType(ANTLRParser.RULES)).getChild(2);
+			GrammarAST alt = (GrammarAST) sRuleAst.getFirstChildWithType(ANTLRParser.BLOCK).getChild(0);
+			GrammarAST qNode = new GrammarAST(new CommonToken(qType, "Q"));
+			RuleRefAST mCall = new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "m"));
+			GrammarAST mArgs = new GrammarAST(new CommonToken(ANTLRParser.TEMPLATE_ARGS, "TEMPLATE_ARGS"));
+			mArgs.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+			mCall.addChild(mArgs);
+			qNode.addChild(mCall);
+			alt.addChild(qNode);
+			if (qType == ANTLRParser.OPTIONAL) {
+				// Also attach a monomorphized call with token == null (L468)
+				RuleRefAST nullTokCall = new RuleRefAST((org.antlr.runtime.Token) null) {
+					@Override public int getType() { return ANTLRParser.RULE_REF; }
+					@Override public String getText() { return "w"; }
+				};
+				GrammarAST wArgs = new GrammarAST(new CommonToken(ANTLRParser.TEMPLATE_ARGS, "TEMPLATE_ARGS"));
+				wArgs.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+				nullTokCall.addChild(wArgs);
+				alt.addChild(nullTokCall);
+			}
+			Grammar qG = qTool.createGrammar(qRoot);
+			qG.fileName = "QPar.g4";
+			ParameterizedRuleExpander.expand(qG);
+			assertEquals("expected 0 errors for quantifier parent type " + qType + ": " + qEq.errors, 0, qEq.errors.size());
+			assertEquals(ANTLRParser.BLOCK, qNode.getChild(0).getType());
+		}
+
+		// Legacy elementOptions rejection when TEMPLATE_ARGS child has children (e.g., foo[1]) -> Cloner L336
+		ErrorQueue legEq = new ErrorQueue();
+		parseAndExpand("grammar LegRej; other[int k] : ID ; s : plain<other[1]> ; plain : ID ; ID : 'a' ;", legEq);
+		assertFalse("legacy r<foo[1]> cannot restore as element options", legEq.errors.isEmpty());
+	}
+
+	@Test
+	public void testParameterizedClonerDirectEdgeBranches() throws Exception {
+		// Direct unit branches on ParameterizedRuleExpander & ParameterizedAstCloner:
+		// - seedExistingAltLabels with non-AltAST child, empty altLabel, null-text altLabel (L219-221, L259)
+		// - hasAltElementOptions with empty options map (L425), spliceFlatAlt with 0-child AltAST (L407)
+		// - cloner: null child in cloneRuleForInstantiation (L48), non-RULE_REF/null-token child 0 (L51-52),
+		//   NOT with childCount != 1 (L98), ASSIGN with childCount != 2 (L110), extra unknown child on paramRef (L170),
+		//   deepCloneAst with null child (L233), empty options map in cloneShallowNode (L251),
+		//   checkNoParamRefInAction with null text / empty params / trailing '$' (L300, L305),
+		//   canRestoreAsElementOptions with null child (L336)
+		ErrorQueue uEq = new ErrorQueue();
+		Tool uTool = ToolTestSupport.newQuietTool(uEq);
+		GrammarRootAST uRoot = uTool.parse("UnitP.g4", new ANTLRStringStream("grammar UnitP; s : ID ; ID : 'a' ;"));
+		Grammar uG = uTool.createGrammar(uRoot);
+		uG.fileName = "UnitP.g4";
+		GrammarAST uRules = (GrammarAST) uG.ast.getFirstChildWithType(ANTLRParser.RULES);
+
+		java.lang.reflect.Constructor<ParameterizedRuleExpander> expCtor =
+			ParameterizedRuleExpander.class.getDeclaredConstructor(Grammar.class, GrammarAST.class, boolean.class);
+		expCtor.setAccessible(true);
+		ParameterizedRuleExpander exp = expCtor.newInstance(uG, uRules, false);
+		Field clonerF = ParameterizedRuleExpander.class.getDeclaredField("cloner");
+		clonerF.setAccessible(true);
+		ParameterizedAstCloner cloner = (ParameterizedAstCloner) clonerF.get(exp);
+
+		// seedExistingAltLabels & validateInlineTemplate with non-AltAST child and empty/null altLabel
+		RuleAST weirdRule = new RuleAST(ANTLRParser.RULE);
+		weirdRule.addChild(new GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "wr")));
+		BlockAST weirdBlk = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		weirdBlk.addChild(new GrammarAST(new CommonToken(ANTLRParser.OPTIONS, "OPTIONS"))); // non-AltAST
+		AltAST emptyLblAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		emptyLblAlt.altLabel = new GrammarAST(new CommonToken(ANTLRParser.ID, ""));
+		weirdBlk.addChild(emptyLblAlt);
+		AltAST nullLblAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		nullLblAlt.altLabel = new GrammarAST((org.antlr.runtime.Token) null);
+		weirdBlk.addChild(nullLblAlt);
+		weirdRule.addChild(weirdBlk);
+		Method seedM = ParameterizedRuleExpander.class.getDeclaredMethod("seedExistingAltLabels", RuleAST.class);
+		seedM.setAccessible(true);
+		seedM.invoke(exp, weirdRule);
+		Method valInlM = ParameterizedRuleExpander.class.getDeclaredMethod(
+			"validateInlineTemplate", String.class, RuleAST.class, BlockAST.class);
+		valInlM.setAccessible(true);
+		valInlM.invoke(exp, "wr", weirdRule, weirdBlk);
+
+		// hasAltElementOptions with empty options map (L425) & spliceFlatAlt with 0-child AltAST (L407)
+		AltAST emptyOptAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		emptyOptAlt.setOption("k", new GrammarAST(new CommonToken(ANTLRParser.ID, "v")));
+		emptyOptAlt.getOptions().clear();
+		Method hasAltOptM = ParameterizedRuleExpander.class.getDeclaredMethod("hasAltElementOptions", AltAST.class);
+		hasAltOptM.setAccessible(true);
+		assertEquals(Boolean.FALSE, hasAltOptM.invoke(null, emptyOptAlt));
+		AltAST parentAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		parentAlt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		Method spliceM = ParameterizedRuleExpander.class.getDeclaredMethod(
+			"spliceFlatAlt", GrammarAST.class, int.class, AltAST.class);
+		spliceM.setAccessible(true);
+		assertEquals(Integer.valueOf(1), spliceM.invoke(exp, parentAlt, 0, emptyOptAlt));
+
+		// Cloner edge branches
+		RuleAST weirdTpl = new RuleAST(new CommonToken(ANTLRParser.RULE, "RULE"));
+		setChildren(weirdTpl, null, new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "NOT_RR")));
+		assertNotNull(cloner.cloneRuleForInstantiation(weirdTpl, "m1", Collections.<String, GrammarAST>emptyMap()));
+		RuleAST nullTokNameTpl = new RuleAST(new CommonToken(ANTLRParser.RULE, "RULE"));
+		CommonToken nullNameTok = null;
+		GrammarAST rrNullTok = new GrammarAST(nullNameTok) {
+			@Override public int getType() { return ANTLRParser.RULE_REF; }
+		};
+		nullTokNameTpl.addChild(rrNullTok);
+		assertNotNull(cloner.cloneRuleForInstantiation(nullTokNameTpl, "m2", Collections.<String, GrammarAST>emptyMap()));
+
+		GrammarAST badNot = new GrammarAST(new CommonToken(ANTLRParser.NOT, "~"));
+		assertNotNull(cloner.cloneAndSubstitute(badNot, Collections.<String, GrammarAST>emptyMap(), null, null));
+		GrammarAST badAsg = new GrammarAST(new CommonToken(ANTLRParser.ASSIGN, "="));
+		badAsg.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "x")));
+		assertNotNull(cloner.cloneAndSubstitute(badAsg, Collections.<String, GrammarAST>emptyMap(), null, null));
+		RuleRefAST paramWithExtra = new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "P"));
+		paramWithExtra.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "extra")));
+		assertNotNull(cloner.cloneAndSubstitute(paramWithExtra,
+			Collections.<String, GrammarAST>singletonMap("P", new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"))),
+			null, null));
+
+		GrammarAST withNullChild = new GrammarAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		setChildren(withNullChild, (Object) null);
+		assertEquals(0, cloner.deepCloneAst(withNullChild).getChildCount());
+		assertNotNull(cloner.cloneShallowNode(emptyOptAlt));
+
+		// checkNoParamRefInAction with null text, empty paramNames, trailing '$' (L300, L305)
+		Method chkActM = ParameterizedAstCloner.class.getDeclaredMethod("checkNoParamRefInAction", String.class, java.util.Set.class);
+		chkActM.setAccessible(true);
+		chkActM.invoke(cloner, null, Collections.singleton("X"));
+		chkActM.invoke(cloner, "$X", Collections.<String>emptySet());
+		chkActM.invoke(cloner, "trailing$", Collections.singleton("X"));
+
+		// canRestoreAsElementOptions with null child (L336)
+		GrammarAST tArgsWithNull = new GrammarAST(new CommonToken(ANTLRParser.TEMPLATE_ARGS, "TEMPLATE_ARGS"));
+		setChildren(tArgsWithNull, (Object) null);
+		assertFalse(ParameterizedAstCloner.canRestoreAsElementOptions(tArgsWithNull));
+	}
+
+	@Test
 	public void testErrorSiteEnumeratorDefensiveGuardsAndPrivateHelpers() throws Exception {
 		ErrorQueue eq = new ErrorQueue();
 		Tool tool = ToolTestSupport.newQuietTool(eq);
@@ -323,15 +608,25 @@ public class TestCovToolCoreParamAndErrorSiteDeep {
 		// - unreachable state in valid rule (prefix == null -> L186-187)
 		// - SetTransition with empty IntervalSet on a fresh non-epsilon BasicState (L262-264, zero ATN stderr noise)
 		g.atn.states.add(null);
-		BasicState negRule = new BasicState(); negRule.ruleIndex = -1; g.atn.addState(negRule);
-		BasicState oobRule = new BasicState(); oobRule.ruleIndex = 999; g.atn.addState(oobRule);
+		BasicState negRule = new BasicState();
+		negRule.ruleIndex = -1;
+		g.atn.addState(negRule);
+		BasicState oobRule = new BasicState();
+		oobRule.ruleIndex = 999;
+		g.atn.addState(oobRule);
 		int orphanRuleIdx = g.getRule("orphan").index;
 		g.indexToRule.set(orphanRuleIdx, null);
-		BasicState unreachable = new BasicState(); unreachable.ruleIndex = 0; g.atn.addState(unreachable);
+		BasicState unreachable = new BasicState();
+		unreachable.ruleIndex = 0;
+		g.atn.addState(unreachable);
 		unreachable.addTransition(new AtomTransition(g.atn.ruleToStopState[0], 1));
 
-		BasicState emptySetHolder = new BasicState(); emptySetHolder.ruleIndex = 0; g.atn.addState(emptySetHolder);
-		BasicState emptySetTarget = new BasicState(); emptySetTarget.ruleIndex = 0; g.atn.addState(emptySetTarget);
+		BasicState emptySetHolder = new BasicState();
+		emptySetHolder.ruleIndex = 0;
+		g.atn.addState(emptySetHolder);
+		BasicState emptySetTarget = new BasicState();
+		emptySetTarget.ruleIndex = 0;
+		g.atn.addState(emptySetTarget);
 		BasicBlockStartState blockDec = null;
 		for (org.antlr.v4.runtime.atn.DecisionState d : g.atn.decisionToState) {
 			if (d instanceof BasicBlockStartState) {

@@ -424,4 +424,428 @@ public class TestCovDfaFlatSupportAndState {
 		// Calling buildAndPublish again returns the already-installed table
 		assertSame(dfa.rawFlatLexer(), fs.buildAndPublish(dfa, s0));
 	}
+
+	@Test(timeout = 15000)
+	public void testDfaFlatSupportScanAotEdgeBranchesAndStateConcurrency() throws Exception {
+		// 1. DfaFlatSupport.tryAttachAotLexer when dynamic (non-AOT) flat lexer is already installed,
+		//    getOrBuildFlatLexer with stale buildEpoch and pre-armed ds0 == null!
+		DFA dfa = DfaTestHelpers.createLexerDfa(12);
+		DfaTestHelpers.DfaStateFactory fac = new DfaTestHelpers.DfaStateFactory(900);
+		DFAState s0 = fac.addLexerState(dfa, 0, null, false);
+		s0.markStaticLexerStart();
+		DFAState s1 = fac.addLexerState(dfa, 1, null, true);
+		s0.setTarget('a', s1);
+		dfa.s0.set(s0);
+		FlatLexerTable dynTbl = FlatLexerTableBuilder.build(dfa, s0, dfa.getClearEpoch(), 0);
+		assertNotNull(dynTbl);
+		assertTrue(dfa.casFlatLexer(null, dynTbl));
+		// Register dummy AOT source so tryAttachAotLexer inspects existing (non-AOT) table
+		org.antlr.v4.runtime.atn.LexerMintermEdgeCache.registerAotLexerSource(dfa.atnStartState.atn, "non-blob");
+		assertNull(DfaFlatSupport.tryAttachAotLexer(dfa));
+		// Stale buildEpoch on existing dynamic table in getOrBuildFlatLexer
+		dfa.clear();
+		assertTrue(dfa.casFlatLexer(null, dynTbl));
+		dfa.rawFlatState().armProbing(); // missesAndRebuilds < 0
+		assertNull(DfaFlatSupport.getOrBuildFlatLexer(dfa, null, 1));
+		dfa.casFlatLexer(dynTbl, null);
+
+		// 2. scanAotSingleStringToken: bounds checks, KIND_SKIP (!skipEligible, at EOF),
+		//    KIND_CHANNEL (keepChannel=-1, matching channel, mismatched channel at EOF),
+		//    WALK_LINE_BREAK with ld == 0 ('\r' before '\n') and direct vs compressed walks!
+		ATNTestHelpers.AtnBuilder ab = ATNTestHelpers.AtnBuilder.lexer(12);
+		TokensStartState ts = ab.mode("M");
+		DfaTestHelpers.addPlusSetRule(ab, ts, 0, 1, DfaTestHelpers.charsOf('a', 'b'), -1);
+		ATN aotAtn = ab.build();
+		DfaTestHelpers.freezeOptimized(aotAtn);
+		DFA aotDfa = aotAtn.modeToDFA[0];
+		DFAState aotS0 = new DfaTestHelpers.DfaStateFactory(950).addLexerState(aotDfa, 0, null, false);
+		short[] st = new short[128];
+		Arrays.fill(st, FlatLexerTable.EDGE_ERROR);
+		short[] raw = new short[6 * 128];
+		Arrays.fill(raw, FlatLexerTable.EDGE_ERROR);
+		int[] meta = new int[6];
+		long[] sm = new long[18];
+		st['%'] = 2; // KIND_SKIP [a-z]*
+		meta[2] = DfaTestHelpers.metaSkip(FlatLexerTable.FLAG_EOF_ERROR);
+		for (char c = 'a'; c <= 'z'; c++) raw[(2 << 7) | c] = 2;
+		st['#'] = 3; // KIND_CHANNEL ch=1 [a-z]*
+		meta[3] = DfaTestHelpers.metaChannel(4, 1, FlatLexerTable.FLAG_EOF_ERROR);
+		for (char c = 'a'; c <= 'z'; c++) raw[(3 << 7) | c] = 3;
+		st['\r'] = 4; // single '\r' before '\n' -> WALK_LINE_BREAK with ld == 0!
+		meta[4] = DfaTestHelpers.metaPlain(5, FlatLexerTable.FLAG_EOF_ERROR);
+		st[';'] = (short) -(2 + 2);
+		FlatLexerTable baseDirect = DfaTestHelpers.buildFlatTable(aotDfa, aotS0, true, 6, st, raw, meta, sm,
+			0L, true, false, 0L, -1, true, 0);
+		FlatLexerTable aotTbl = new FlatLexerTable(aotDfa, aotS0, aotDfa.getClearEpoch(), 6, 0,
+			baseDirect.startTrans, baseDirect.directTrans, baseDirect.charClass, baseDirect.classShift, baseDirect.trans,
+			baseDirect.stateMeta, baseDirect.selfMasks, 0L, true, false, 0L, -1, true, 0, FlatLexerTable.TFLAG_AOT);
+		assertTrue(aotDfa.casFlatLexer(null, aotTbl));
+		Lexer lex = new Lexer(org.antlr.v4.runtime.CharStreams.fromString(";\r\n")) {
+			{ setInterpreter(new LexerATNSimulator(this, aotAtn)); }
+			@Override public String[] getRuleNames() { return new String[] { "A" }; }
+			@Override public String getGrammarFileName() { return "AotSingle.g4"; }
+			@Override public ATN getATN() { return aotAtn; }
+		};
+		int fAll = (FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE) << 12;
+		// Invalid bounds: keepChannel > 0 (enc=2), pos < 0, limit <= pos, limit > length
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, ";", 1, 0, fAll | 2));
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, ";", 1, -1, fAll | 1));
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, ";", 1, 1, fAll | 1));
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, ";", 5, 0, fAll | 1));
+		// KIND_SKIP with !skipEligible -> Long.MIN_VALUE; at exact EOF -> Long.MIN_VALUE; with following token -> skips!
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "%ab;", 4, 0, 1));
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "%ab", 3, 0, fAll | 1));
+		assertTrue(DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "%ab;", 4, 0, fAll | 1) > 0L);
+		// KIND_CHANNEL: keepChannel=-1 (enc=0) emits hidden; keepChannel=0 (enc=1) discards #ab before ';' and bails at EOF!
+		assertTrue(DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "#ab;", 4, 0, fAll) > 0L);
+		assertTrue(DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "#ab;", 4, 0, fAll | 1) > 0L);
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "#ab", 3, 0, fAll | 1));
+		// WALK_LINE_BREAK starting on '\r' followed by '\n' produces ld == 0!
+		long crRes = DfaFlatSupport.scanAotSingleStringToken(aotDfa, lex, "\r\n", 2, 0, fAll | 1);
+		assertEquals(1, (int) (crRes >>> 32));
+		assertEquals(5, (int) ((crRes >>> 16) & 0xFFFFL));
+
+		// 3. Concurrent FlatLexerState.recordMissAndShouldInvalidate saturation CAS contention (L330, L341-342)
+		final FlatLexerState contFs = aotDfa.rawFlatState();
+		contFs.resetForClear();
+		contFs.armProbing();
+		final CyclicBarrier missBar = new CyclicBarrier(2);
+		final AtomicReference<Throwable> missErr = new AtomicReference<Throwable>();
+		Thread mt = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int r = 0; r < 64; r++) {
+						missBar.await(15L, TimeUnit.SECONDS);
+						for (int k = 0; k < FlatLexerTable.REBUILD_MISS_THRESHOLD + 4; k++) {
+							contFs.recordMissAndShouldInvalidate(aotDfa, 100, contFs.edgeTick);
+						}
+						missBar.await(15L, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) { missErr.set(t); }
+			}
+		});
+		mt.start();
+		boolean mtHung = false;
+		try {
+			for (int r = 0; r < 64; r++) {
+				contFs.resetForClear();
+				contFs.armProbing();
+				missBar.await(15L, TimeUnit.SECONDS);
+				for (int k = 0; k < FlatLexerTable.REBUILD_MISS_THRESHOLD + 4; k++) {
+					contFs.recordMissAndShouldInvalidate(aotDfa, 100, contFs.edgeTick);
+				}
+				missBar.await(15L, TimeUnit.SECONDS);
+			}
+			mt.join(15_000L);
+		}
+		finally {
+			mtHung = mt.isAlive();
+			if (mtHung) mt.interrupt();
+		}
+		assertFalse("recordMiss race thread hung", mtHung);
+		if (missErr.get() != null) throw new AssertionError(missErr.get());
+	}
+
+	@Test
+	public void deterministicAotAttachDropAndFlatLexerStateCasRaces() throws Exception {
+		// 1. DfaFlatSupport.tryAttachAotLexer L61-63 & L65: DFA subclass dropping optRegistry during casFlatLexer
+		ATNTestHelpers.AtnBuilder ab = ATNTestHelpers.AtnBuilder.lexer(12);
+		TokensStartState ms = ab.mode("M");
+		DfaTestHelpers.addPlusSetRule(ab, ms, 0, 1, DfaTestHelpers.charsOf('a', 'z'), -1);
+		final ATN aotAtn = ab.build();
+		DfaTestHelpers.freezeOptimized(aotAtn);
+
+		final boolean[] casResult = new boolean[] { true };
+		final DFA hookDfa = new DFA(aotAtn.modeToStartState.get(0), 0) {
+			@Override
+			boolean casFlatLexer(FlatLexerTable expect, FlatLexerTable update) {
+				if (update != null) {
+					org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(aotAtn, "invalidateClosureTables", new Class<?>[0]);
+					return casResult[0] && super.casFlatLexer(expect, update);
+				}
+				return super.casFlatLexer(expect, update);
+			}
+		};
+		aotAtn.modeToDFA[0] = hookDfa;
+		DFAState s0 = new DfaTestHelpers.DfaStateFactory(990).addLexerState(hookDfa, 0, null, false);
+		short[] st = new short[128];
+		Arrays.fill(st, FlatLexerTable.EDGE_ERROR);
+		st['a'] = (short) -(1 + 2);
+		FlatLexerTable aotTbl = new FlatLexerTable(hookDfa, s0, hookDfa.getClearEpoch(), 2, 0,
+			st, null, new byte[128], 0, new short[2], new int[2], new long[6],
+			0L, true, false, 0L, -1, true, 0, FlatLexerTable.TFLAG_AOT);
+		StaticLexerDfaSupport.BlobSource dummyBlob = new StaticLexerDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 0; }
+			@Override public String getSegment(int index) { return null; }
+		};
+		LexerMintermEdgeCache.registerAotLexerSource(aotAtn, dummyBlob);
+		assertSame(aotTbl, LexerMintermEdgeCache.publishAotLexerTable(hookDfa, 0, aotTbl));
+		casResult[0] = true;
+		assertNull(DfaFlatSupport.tryAttachAotLexer(hookDfa)); // hits L61-63 rollback
+
+		// Case 2: casFlatLexer returns false while AOT table was dropped -> L65 false
+		LexerMintermEdgeCache.registerAotLexerSource(aotAtn, dummyBlob);
+		assertSame(aotTbl, LexerMintermEdgeCache.publishAotLexerTable(hookDfa, 0, aotTbl));
+		casResult[0] = false;
+		assertNull(DfaFlatSupport.tryAttachAotLexer(hookDfa));
+
+		// Case 3: tryAttachAotLexer when existing table is already AOT -> L36 fast return
+		DFA plainDfa = new DFA(aotAtn.modeToStartState.get(0), 0);
+		aotAtn.modeToDFA[0] = plainDfa;
+		LexerMintermEdgeCache.registerAotLexerSource(aotAtn, dummyBlob);
+		assertTrue(plainDfa.casFlatLexer(null, aotTbl));
+		assertSame(aotTbl, DfaFlatSupport.tryAttachAotLexer(plainDfa));
+
+		// Case 4: scanAotSingleStringToken KIND_PLAIN_KEYWORD with kwTable == null (L217), keepChannel < -1 (L119)
+		short[] kwSt = new short[128];
+		Arrays.fill(kwSt, FlatLexerTable.EDGE_ERROR);
+		kwSt['k'] = 2;
+		short[] kwRaw = new short[3 * 128];
+		Arrays.fill(kwRaw, FlatLexerTable.EDGE_ERROR);
+		int[] kwMeta = new int[3];
+		kwMeta[2] = (FlatLexerTable.KIND_PLAIN_KEYWORD << FlatLexerTable.META_KIND_SHIFT) | 1;
+		FlatLexerTable kwNullBase = DfaTestHelpers.buildFlatTable(plainDfa, s0, true, 3, kwSt, kwRaw, kwMeta, new long[9],
+			0L, true, false, 0L, -1, true, 0);
+		FlatLexerTable kwNullAot = new FlatLexerTable(plainDfa, s0, plainDfa.getClearEpoch(), 3, 0,
+			kwNullBase.startTrans, kwNullBase.directTrans, kwNullBase.charClass, kwNullBase.classShift, kwNullBase.trans,
+			kwNullBase.stateMeta, kwNullBase.selfMasks, 0L, true, false, 0L, -1, true, 0, FlatLexerTable.TFLAG_AOT);
+		assertTrue(plainDfa.casFlatLexer(aotTbl, kwNullAot));
+		Lexer kwLex = new LexerInterpreterStub(aotAtn, "k");
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(plainDfa, kwLex, "k", 1, 0, 0));
+		assertEquals(Long.MIN_VALUE, DfaFlatSupport.scanAotSingleStringToken(plainDfa, kwLex, "k", 1, 0, 0xFFF));
+
+		// 2. FlatLexerState.buildAndPublish L394 (4 sub-branches), L410 false, and L413-415 non-ASCII sidecar rollback
+		ATNTestHelpers.AtnBuilder nb = ATNTestHelpers.AtnBuilder.lexer(0x10FFFF);
+		TokensStartState nms = nb.mode("M");
+		RuleStartState nr0 = nb.rule(0);
+		org.antlr.v4.runtime.atn.BasicState nb1 = new org.antlr.v4.runtime.atn.BasicState();
+		nb1.ruleIndex = 0; nb.atn.addState(nb1);
+		eps(nms, nr0);
+		nr0.addTransition(new org.antlr.v4.runtime.atn.RangeTransition(nb1, 0x00C0, 0x00FF));
+		eps(nb1, nr0.stopState);
+		final ATN nonAsciiAtn = nb.build();
+		nonAsciiAtn.ruleToTokenType = new int[] { 1 };
+		DfaTestHelpers.freezeOptimized(nonAsciiAtn);
+		final int[] casMode = new int[] { 0 };
+		final DFA nonAsciiDfa = new DFA(nonAsciiAtn.modeToStartState.get(0), 0) {
+			@Override
+			boolean casFlatLexer(FlatLexerTable expect, FlatLexerTable update) {
+				if (casMode[0] == 1 && update != null && update.startState == null) {
+					return false; // marker CAS fails (L394)
+				}
+				if (casMode[0] == 2 && update != null && update.startState != null) {
+					return false; // publish CAS fails (L410 false)
+				}
+				if (casMode[0] == 3 && update != null && update.startState != null) {
+					boolean ok = super.casFlatLexer(expect, update);
+					this.clear(); // clearEpoch bumps right after publish -> L414-415 sidecar rollback!
+					return ok;
+				}
+				if (casMode[0] == 4 && update != null && update.startState != null) {
+					boolean ok = super.casFlatLexer(expect, update);
+					super.casFlatLexer(update, null); // rawFlatLexer() != built with SAME clearEpoch -> L414!
+					return ok;
+				}
+				if (casMode[0] == 5 && update != null && update.startState != null) {
+					boolean ok = super.casFlatLexer(expect, update);
+					org.antlr.v4.runtime.atn.ReflectTestSupport.invoke(nonAsciiAtn, "invalidateClosureTables", new Class<?>[0]);
+					return ok; // publishNonAsciiSidecar returns false -> L413!
+				}
+				return super.casFlatLexer(expect, update);
+			}
+		};
+		nonAsciiAtn.modeToDFA[0] = nonAsciiDfa;
+		// Populate real lexer DFA + non-ASCII minterm edge cache so buildWithSidecar produces a non-null sidecar
+		LexerInterpreterStub lexStub = new LexerInterpreterStub(nonAsciiAtn, "\u00C5");
+		lexStub.nextToken();
+		DFAState liveS0 = nonAsciiDfa.s0.get();
+		assertNotNull(liveS0);
+		FlatLexerState fs = nonAsciiDfa.rawFlatState();
+
+		// L394: marker CAS fails when rawFlatLexer() is null, wrong startState, stale epoch, and matching table
+		casMode[0] = 1;
+		assertNull(fs.buildAndPublish(nonAsciiDfa, liveS0));
+		DFAState otherS0 = new DFAState(nonAsciiDfa, new org.antlr.v4.runtime.atn.ATNConfigSet().clone(true));
+		FlatLexerTable wrongStart = new FlatLexerTable(nonAsciiDfa, otherS0, nonAsciiDfa.getClearEpoch(), 2, 0,
+			st, null, new byte[128], 0, new short[2], new int[2], new long[6], 0L, true, false, 0L, -1, true, 0);
+		nonAsciiDfa.casFlatLexer(null, wrongStart);
+		assertNull(fs.buildAndPublish(nonAsciiDfa, liveS0));
+		FlatLexerTable staleEpoch = new FlatLexerTable(nonAsciiDfa, liveS0, nonAsciiDfa.getClearEpoch() - 1, 2, 0,
+			st, null, new byte[128], 0, new short[2], new int[2], new long[6], 0L, true, false, 0L, -1, true, 0);
+		nonAsciiDfa.casFlatLexer(wrongStart, staleEpoch);
+		assertNull(fs.buildAndPublish(nonAsciiDfa, liveS0));
+		FlatLexerTable matchingTbl = new FlatLexerTable(nonAsciiDfa, liveS0, nonAsciiDfa.getClearEpoch(), 2, 0,
+			st, null, new byte[128], 0, new short[2], new int[2], new long[6], 0L, true, false, 0L, -1, true, 0);
+		nonAsciiDfa.casFlatLexer(staleEpoch, matchingTbl);
+		assertSame(matchingTbl, fs.buildAndPublish(nonAsciiDfa, liveS0)); // L394 matching table returns existing!
+		nonAsciiDfa.casFlatLexer(matchingTbl, null);
+
+		// L410 false: publish CAS fails after building
+		casMode[0] = 2;
+		assertNull(fs.buildAndPublish(nonAsciiDfa, liveS0));
+
+		// L414: publish CAS succeeds and rawFlatLexer() != built with SAME clearEpoch!
+		casMode[0] = 4;
+		assertNotNull(fs.buildAndPublish(nonAsciiDfa, liveS0));
+
+		// L413-415: publish CAS succeeds and clear() runs before sidecar check -> compareAndClearNonAsciiSidecar!
+		casMode[0] = 3;
+		FlatLexerTable rolled = fs.buildAndPublish(nonAsciiDfa, liveS0);
+		assertNotNull(rolled);
+
+		// L413 false: invalidateClosureTables after publish so publishNonAsciiSidecar returns false!
+		nonAsciiDfa.s0.set(liveS0);
+		nonAsciiDfa.casFlatLexer(nonAsciiDfa.rawFlatLexer(), null);
+		// Re-seed minterm cache on new epoch after clear()
+		new LexerInterpreterStub(nonAsciiAtn, "\u00C5").nextToken();
+		DFAState liveS0b = nonAsciiDfa.s0.get();
+		casMode[0] = 5;
+		assertNotNull(fs.buildAndPublish(nonAsciiDfa, liveS0b));
+
+		// DfaFlatSupport L36: tryAttachAotLexer when existing rawFlatLexer is NON-AOT (isAot() == false)
+		DFA nonAotDfa = new DFA(aotAtn.modeToStartState.get(0), 0);
+		aotAtn.modeToDFA[0] = nonAotDfa;
+		FlatLexerTable nonAotTbl = new FlatLexerTable(nonAotDfa, s0, nonAotDfa.getClearEpoch(), 2, 0,
+			st, null, new byte[128], 0, new short[2], new int[2], new long[6],
+			0L, true, false, 0L, -1, true, 0);
+		assertTrue(nonAotDfa.casFlatLexer(null, nonAotTbl));
+		LexerMintermEdgeCache.registerAotLexerSource(aotAtn, dummyBlob);
+		assertSame(aotTbl, LexerMintermEdgeCache.publishAotLexerTable(nonAotDfa, 0, aotTbl));
+		assertSame(aotTbl, DfaFlatSupport.tryAttachAotLexer(nonAotDfa)); // existing non-AOT is replaced by AOT table!
+	}
+
+	@Test
+	public void testFlatLexerTableAndTableSupportRemainingBranches() {
+		ATN atn = DfaTestHelpers.createLexerDfa(16).atnStartState.atn;
+		DFA dfa = atn.modeToDFA[0];
+		DFAState s0 = new DfaTestHelpers.DfaStateFactory(700).addLexerState(dfa, 0, null, false);
+		dfa.s0.set(s0);
+
+		// 1. FlatLexerTable L330 (owner == null with TFLAG_HAS_KEYWORDS) & L358 (fastHiddenChannel < 0 and == keepChannel)
+		int[] kwMeta = new int[] { 0, (FlatLexerTable.KIND_PLAIN_KEYWORD << FlatLexerTable.META_KIND_SHIFT) | 1 };
+		short[] emptySt = new short[128];
+		Arrays.fill(emptySt, FlatLexerTable.EDGE_ERROR);
+		FlatLexerTable nullOwnerTbl = new FlatLexerTable(null, s0, 0, 1, 0,
+			emptySt, null, new byte[128], 0, new short[2], kwMeta, new long[4],
+			0L, true, false, 1L << ' ', -1, true, 0);
+		assertNull(nullOwnerTbl.resolveKeywordTable());
+		// fastHiddenChannel == -1 -> L358 #69 false (FM_HAS_EXT bit == 2)
+		assertEquals(0, nullOwnerTbl.resolveFastModeByte(FlatLexerTable.FLAG_HIDDEN_ELIGIBLE, 1) & 2);
+		// fastHiddenChannel == 1 == keepChannel (keepEnc = 2 -> keepChannel = 1) -> L358 #73 false
+		FlatLexerTable sameChTbl = new FlatLexerTable(dfa, s0, 0, 1, 0,
+			emptySt, null, new byte[128], 0, new short[2], new int[2], new long[4],
+			0L, true, false, 1L << ' ', 1, true, ((2 + 1) << 2) | 1);
+		assertEquals(0, sameChTbl.resolveFastModeByte(FlatLexerTable.FLAG_HIDDEN_ELIGIBLE, 2) & 2);
+
+		// 2. FlatLexerTable L711 (pos < 0 and pos > limit with outLimit = 0 -> safeBit = 0 without throwing!)
+		LexerATNSimulator sim = new LexerATNSimulator(atn);
+		long[] out = new long[16];
+		sim.syncFastLinePos(1, 0);
+		int zeroLimitParams = FlatLexerTable.packPageParams(0, 0, FlatLexerTable.FLAG_SKIP_ELIGIBLE, 0);
+		assertEquals(FlatLexerTable.STOP_FULL, DfaTestHelpers.stopOf(sameChTbl.scanPage("abc", out, -1, sim, zeroLimitParams)));
+		assertEquals(FlatLexerTable.STOP_FULL, DfaTestHelpers.stopOf(sameChTbl.scanPage("abc", out, 5, sim, zeroLimitParams)));
+
+		// 3. FlatLexerTable L889 (safeCoords == true && len >= 256 -> STOP_OVERFLOW in scanChunkDirectSpaceTab!)
+		short[] dirSt = new short[128];
+		Arrays.fill(dirSt, FlatLexerTable.EDGE_ERROR);
+		int[] dirMeta = new int[3];
+		dirMeta[1] = FlatLexerTable.FLAG_EOF_ERROR;
+		dirMeta[2] = DfaTestHelpers.metaPlain(1,
+			FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_SEALED_EXIT | FlatLexerTable.FLAG_EOF_ERROR);
+		dirSt['a'] = (short) (FlatLexerTable.START_SELF_LOOP_BASE + 2);
+		dirSt[';'] = (short) -(2 + 2);
+		long[] dirSm = new long[6];
+		dirSm[(2 << 1) | 1] = 1L << ('a' - 64);
+		FlatLexerTable dirSpTab = DfaTestHelpers.buildFlatTable(dfa, s0, true, 3, dirSt, new short[3 * 128], dirMeta, dirSm,
+			(1L << ' ') | (1L << '\t'), true, true, 0L, -1, true, 0);
+		sim.syncFastLinePos(1, 0);
+		int dirParams = FlatLexerTable.packPageParams(0, 8, FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE, 0);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW,
+			DfaTestHelpers.stopOf(dirSpTab.scanPage(DfaTestHelpers.repeatChar('a', 260), out, 0, sim, dirParams)));
+
+		// 4. FlatLexerTableSupport L56 (packNonPlain KIND_CHANNEL ch != keepChannel with acceptPos == tokenStart -> -STOP_SLOW)
+		int ch1Meta = DfaTestHelpers.metaChannel(2, 1, FlatLexerTable.FLAG_EOF_ERROR);
+		int packParams = (0 << 23) | (FlatLexerTable.FLAG_HIDDEN_ELIGIBLE << 12) | 1; // keepChannel = 0 != ch = 1
+		assertEquals(-FlatLexerTable.STOP_SLOW,
+			FlatLexerTableSupport.packNonPlain(out, ch1Meta, packParams, (5L << 32) | 5L, 10, 0L));
+
+		// 5. FlatLexerTableSupport.scanChunkCompressedEmitHidden:
+		//    - L507 (#225, #227): " \r" with fastHiddenCrFree = true AND false!
+		//    - L556 (#497): self-loop exit on '\u0100' with TFLAG_HAS_NON_ASCII!
+		//    - L563 (#525): t == '\r' with edge > 0!
+		//    - L609 (#790): safeCoords == true && len >= 256 -> STOP_OVERFLOW!
+		//    - L621 (#853): outOff == startOutOff && pos != startPos (first token is KIND_SKIP, then EOF/MISS)!
+		short[] ehSt = new short[128];
+		Arrays.fill(ehSt, FlatLexerTable.EDGE_ERROR);
+		short[] ehRaw = new short[5 * 128];
+		Arrays.fill(ehRaw, FlatLexerTable.EDGE_ERROR);
+		int[] ehMeta = new int[5];
+		long[] ehSm = new long[10];
+		ehMeta[1] = FlatLexerTable.FLAG_EOF_ERROR;
+		ehMeta[2] = DfaTestHelpers.metaPlain(1,
+			FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_SEALED_EXIT | FlatLexerTable.FLAG_EOF_ERROR);
+		ehSt['a'] = (short) (FlatLexerTable.START_SELF_LOOP_BASE + 2);
+		ehSm[(2 << 1) | 1] = 1L << ('a' - 64);
+		ehMeta[3] = DfaTestHelpers.metaSkip(FlatLexerTable.FLAG_EOF_ERROR);
+		ehSt['%'] = 3;
+		ehRaw[(3 << 7) | '%'] = 3;
+		ehMeta[4] = DfaTestHelpers.metaPlain(2, FlatLexerTable.FLAG_EOF_ERROR);
+		ehSt['\r'] = 4; // edge > 0 on '\r' (NOT in fastHiddenLo!)
+		ehRaw[(4 << 7) | 'x'] = 4;
+		ehSt[';'] = (short) -(3 + 2);
+		long hidSpLf = (1L << ' ') | (1L << '\n');
+		int hidWord = ((4 + 1) << 2) | 1;
+		FlatLexerTable ehBaseCrFree = DfaTestHelpers.buildFlatTable(dfa, s0, false, 5, ehSt, ehRaw, ehMeta, ehSm,
+			0L, true, false, hidSpLf, 1, true, hidWord);
+		FlatLexerTable ehCrFreeNa = new FlatLexerTable(dfa, s0, dfa.getClearEpoch(), 5, 0,
+			ehBaseCrFree.startTrans, null, ehBaseCrFree.charClass, ehBaseCrFree.classShift, ehBaseCrFree.trans,
+			ehBaseCrFree.stateMeta, ehBaseCrFree.selfMasks,
+			0L, true, false, hidSpLf, 1, true, hidWord, FlatLexerTable.TFLAG_HAS_NON_ASCII);
+		FlatLexerTable ehCrNotFree = DfaTestHelpers.buildFlatTable(dfa, s0, false, 5, ehSt, ehRaw, ehMeta, ehSm,
+			0L, true, false, hidSpLf, 1, false, hidWord);
+		int ehHeader = (0 << 23) | (16 << 14) | FlatLexerTable.CHUNK_SAFE_COORDS
+			| FlatLexerTable.CHUNK_EMIT_HIDDEN
+			| ((FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE) << 12) | 0;
+
+		sim.syncFastLinePos(1, 0);
+		assertTrue(FlatLexerTableSupport.scanPageGeneral(ehCrFreeNa, " \rx;", out, 0, sim, ehHeader) >= 0L);
+		sim.syncFastLinePos(1, 0);
+		assertTrue(FlatLexerTableSupport.scanPageGeneral(ehCrNotFree, " \rx;", out, 0, sim, ehHeader) >= 0L);
+		sim.syncFastLinePos(1, 0);
+		assertEquals(FlatLexerTable.STOP_MISS,
+			DfaTestHelpers.stopOf(FlatLexerTableSupport.scanPageGeneral(ehCrFreeNa, "aaa\u0100", out, 0, sim, ehHeader)));
+		sim.syncFastLinePos(1, 0);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW,
+			DfaTestHelpers.stopOf(FlatLexerTableSupport.scanPageGeneral(ehCrNotFree, DfaTestHelpers.repeatChar('a', 260), out, 0, sim, ehHeader)));
+		// First token is KIND_SKIP ("%%"), followed by invalid char '!' (STOP_SLOW) -> outOff == startOutOff && pos == 2 != startPos!
+		sim.syncFastLinePos(1, 0);
+		long skipOnlyRes = FlatLexerTableSupport.scanPageGeneral(ehCrNotFree, "%%!", out, 0, sim, ehHeader);
+		assertEquals(0, DfaTestHelpers.countOf(skipOnlyRes));
+		assertEquals(2, (int) (skipOnlyRes >>> 32));
+
+		// FlatLexerTable L889 & FlatLexerTableSupport L609: safeCoords == false (limit == 1<<19) with NO overflow on 1st token ";"!
+		char[] bigBuf = new char[1 << 19];
+		Arrays.fill(bigBuf, ';');
+		String bigStr = new String(bigBuf);
+		sim.syncFastLinePos(1, 0);
+		int oneTokDir = FlatLexerTable.packPageParams(0, 1, FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE, 0);
+		assertEquals(1, DfaTestHelpers.countOf(dirSpTab.scanPage(bigStr, out, 0, sim, oneTokDir)));
+		sim.syncFastLinePos(1, 0);
+		int oneTokEh = (0 << 23) | (1 << 14) | FlatLexerTable.CHUNK_EMIT_HIDDEN
+			| ((FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE) << 12) | 0;
+		assertEquals(1, DfaTestHelpers.countOf(FlatLexerTableSupport.scanPageGeneral(ehCrNotFree, bigStr, out, 0, sim, oneTokEh)));
+	}
+
+	private static final class LexerInterpreterStub extends Lexer {
+		private final ATN atn;
+		LexerInterpreterStub(ATN atn, String input) {
+			super(CharStreams.fromString(input));
+			this.atn = atn;
+			setInterpreter(new LexerATNSimulator(this, atn));
+		}
+		@Override public String[] getRuleNames() { return new String[] { "R0" }; }
+		@Override public String getGrammarFileName() { return "Stub.g4"; }
+		@Override public ATN getATN() { return atn; }
+	}
 }

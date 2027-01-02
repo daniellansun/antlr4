@@ -55,6 +55,39 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestCovToolCoreLintAndNfaTail {
 
+	private static BasicState addBasicState(ATN atn) {
+		BasicState s = new BasicState();
+		s.stateNumber = atn.states.size();
+		atn.addState(s);
+		return s;
+	}
+
+	private static RuleStopState makeRulePair(RuleStartState start, int ruleIndex) {
+		start.ruleIndex = ruleIndex;
+		RuleStopState stop = new RuleStopState();
+		stop.ruleIndex = ruleIndex;
+		start.stopState = stop;
+		return stop;
+	}
+
+	private static void assertActionSummary(Object summary, boolean hasMore, boolean hasCustom,
+											boolean hasSkip, boolean hasChannel) throws Exception
+	{
+		Class<?> cls = summary.getClass();
+		java.lang.reflect.Field fMore = cls.getDeclaredField("hasMore");
+		java.lang.reflect.Field fCustom = cls.getDeclaredField("hasCustom");
+		java.lang.reflect.Field fSkip = cls.getDeclaredField("hasSkip");
+		java.lang.reflect.Field fChannel = cls.getDeclaredField("hasChannel");
+		fMore.setAccessible(true);
+		fCustom.setAccessible(true);
+		fSkip.setAccessible(true);
+		fChannel.setAccessible(true);
+		assertEquals("hasMore", hasMore, fMore.getBoolean(summary));
+		assertEquals("hasCustom", hasCustom, fCustom.getBoolean(summary));
+		assertEquals("hasSkip", hasSkip, fSkip.getBoolean(summary));
+		assertEquals("hasChannel", hasChannel, fChannel.getBoolean(summary));
+	}
+
 	private static Grammar process(String text, ErrorQueue eq) {
 		Tool tool = ToolTestSupport.newQuietTool(eq);
 		GrammarRootAST root = tool.parse("LintTail.g4", new ANTLRStringStream(text));
@@ -155,13 +188,15 @@ public class TestCovToolCoreLintAndNfaTail {
 		lg.modes.get("DEFAULT_MODE").add(nullAstLexRule);
 		PerfLintReport lRep = new PerfLintReport(lg);
 		lfp.run(lg, lRep);
-		assertNotNull(lRep.render());
+		assertTrue("Dual skip whitespace rules must emit PL301: " + lRep.render(),
+			lRep.render().toString().contains("PL301"));
 
 		// Also run on a minimal lexer with zero lexer actions (L313)
 		LexerGrammar lgNoActs = (LexerGrammar) process("lexer grammar LfpNoAct; A : 'a' ;", eq);
 		PerfLintReport naRep = new PerfLintReport(lgNoActs);
 		lfp.run(lgNoActs, naRep);
-		assertNotNull(naRep.render());
+		assertTrue("Single-rule lexer without actions must emit zero advisories: " + naRep.render(),
+			naRep.render().isEmpty());
 
 		// 2. StructuralCliffLint:
 		//    - Rule with null ast skipped (L61-62!)
@@ -175,7 +210,8 @@ public class TestCovToolCoreLintAndNfaTail {
 		scG.rules.put("__nullAstRule", new Rule(scG, "__nullAstRule", null, scG.rules.size()));
 		PerfLintReport scRep = new PerfLintReport(scG);
 		scLint.run(scG, scRep);
-		assertNotNull(scRep.render());
+		assertTrue("Non-greedy inner quantifier must not emit PL103: " + scRep.render(),
+			scRep.render().isEmpty());
 
 		LexerGrammar scLex = (LexerGrammar) process(
 			"lexer grammar ScLexTail;\n" +
@@ -323,15 +359,15 @@ public class TestCovToolCoreLintAndNfaTail {
 
 		// Directly hit armsSharePrefixToSite > MAX_HOIST_DEPTH (L244) and epsilon-transition skip (L317, L355)
 		ATN synAtn = new ATN(ATNType.PARSER, 4);
-		BasicState a0 = new BasicState(); a0.stateNumber = 0; synAtn.addState(a0);
-		BasicState b0 = new BasicState(); b0.stateNumber = 1; synAtn.addState(b0);
-		BasicState epsA = new BasicState(); epsA.stateNumber = 2; synAtn.addState(epsA);
-		BasicState epsB = new BasicState(); epsB.stateNumber = 3; synAtn.addState(epsB);
+		BasicState a0 = addBasicState(synAtn);
+		BasicState b0 = addBasicState(synAtn);
+		BasicState epsA = addBasicState(synAtn);
+		BasicState epsB = addBasicState(synAtn);
 		BasicState curA = a0;
 		BasicState curB = b0;
 		for (int i = 0; i < 18; i++) {
-			BasicState na = new BasicState(); na.stateNumber = synAtn.states.size(); synAtn.addState(na);
-			BasicState nb = new BasicState(); nb.stateNumber = synAtn.states.size(); synAtn.addState(nb);
+			BasicState na = addBasicState(synAtn);
+			BasicState nb = addBasicState(synAtn);
 			curA.addTransition(new AtomTransition(na, 1));
 			curB.addTransition(new AtomTransition(nb, 1));
 			curA = na;
@@ -341,7 +377,7 @@ public class TestCovToolCoreLintAndNfaTail {
 		// skip epsilon transitions (L317, L355) without triggering mixed-transition stderr warnings.
 		epsA.addTransition(new EpsilonTransition(a0));
 		epsB.addTransition(new EpsilonTransition(b0));
-		BasicState endA = new BasicState(); endA.stateNumber = synAtn.states.size(); synAtn.addState(endA);
+		BasicState endA = addBasicState(synAtn);
 		AtomTransition siteTr = new AtomTransition(endA, 2);
 		curA.addTransition(siteTr);
 		curB.addTransition(new WildcardTransition(endA));
@@ -355,8 +391,9 @@ public class TestCovToolCoreLintAndNfaTail {
 		Method anyCompM = SoftKeywordDecisionAnalyzer.class.getDeclaredMethod(
 			"anyCompetingStateMatchesToken", ATN.class, Set.class, SoftKeywordLowerer.SoftSite.class);
 		anyCompM.setAccessible(true);
+		Class<?> cfCls = Class.forName("org.antlr.v4.semantics.SoftKeywordDecisionAnalyzer$CallFrame");
 		Class<?> sfCls = Class.forName("org.antlr.v4.semantics.SoftKeywordDecisionAnalyzer$StateFrame");
-		Constructor<?> sfCtor = sfCls.getDeclaredConstructors()[0];
+		Constructor<?> sfCtor = sfCls.getDeclaredConstructor(ATNState.class, cfCls);
 		sfCtor.setAccessible(true);
 		Set<Object> compSet = new HashSet<Object>();
 		compSet.add(sfCtor.newInstance(epsB, null));
@@ -384,12 +421,18 @@ public class TestCovToolCoreLintAndNfaTail {
 		assertTrue(fastLint.appliesTo(chanLg));
 		PerfLintReport lexFastRep = new PerfLintReport(chanLg);
 		fastLint.run(chanLg, lexFastRep);
-		assertNotNull(lexFastRep.render());
+		assertFalse("Expected PL302 advisory for dual skip whitespace rules: " + lexFastRep.render(),
+			lexFastRep.render().isEmpty());
 		chanLg.modes.put("EMPTY_MODE", Collections.<Rule>emptyList());
-		fastLint.run(chanLg, new PerfLintReport(chanLg));
+		PerfLintReport emptyModeRep = new PerfLintReport(chanLg);
+		fastLint.run(chanLg, emptyModeRep);
+		assertEquals(lexFastRep.render(), emptyModeRep.render());
 		LexerGrammar noActLg = new LexerGrammar("lexer grammar NoActLex; A : 'a' ;");
 		lexTool.process(noActLg, false);
-		fastLint.run(noActLg, new PerfLintReport(noActLg));
+		PerfLintReport noActRep = new PerfLintReport(noActLg);
+		fastLint.run(noActLg, noActRep);
+		assertTrue("Simple single-rule lexer must emit no fast-path advisories: " + noActRep.render(),
+			noActRep.render().isEmpty());
 		chanLg.modes = null;
 		assertFalse(fastLint.appliesTo(chanLg));
 		chanLg.atn = null;
@@ -401,7 +444,8 @@ public class TestCovToolCoreLintAndNfaTail {
 			"s : 'a' { count--; } 'b' | 'a' 'c' ;\n", new ErrorQueue());
 		PerfLintReport decRep = new PerfLintReport(decG);
 		new ActionPredicatePurityLint().run(decG, decRep);
-		assertNotNull(decRep.render());
+		assertTrue("Action without predicates must emit no PL108/PL109: " + decRep.render(),
+			decRep.render().isEmpty());
 
 		// 8. SoftKeywordLowerer remaining branches: lexer rule, empty literal, non-Java target (L95, L117, L161)
 		ErrorQueue skValEq = new ErrorQueue();
@@ -424,6 +468,364 @@ public class TestCovToolCoreLintAndNfaTail {
 			"b : 'x' 'y' 'z' ;\n", new ErrorQueue());
 		PerfLintReport lcRep = new PerfLintReport(lcG);
 		new LookaheadCliffLint().run(lcG, lcRep);
-		assertNotNull(lcRep.render());
+		assertEquals("Expected 1 PL101 lookahead-cliff advisory on rule e: " + lcRep.render(),
+			1, lcRep.render().size());
+		assertTrue("Expected PL101 on rule e: " + lcRep.render(),
+			lcRep.render().get(0).contains("PL101") && lcRep.render().get(0).contains("in rule e"));
+	}
+
+	@Test
+	public void testIter4SemanticsLinterBranchClosures() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool lexTool = ToolTestSupport.newQuietTool(eq);
+
+		// 1. LexerFastPathLint:
+		//    - L141: WS rule with -> more AND non-WS rule with custom action
+		//    - L166: nullable lexer rule (ds0.isAcceptState() == true)
+		//    - L265 & L292: fragment calling fragment + nullable fragment called twice in diamond before WS
+		//    - L326: synthetic ActionTransition with actionIndex = -1 and actionIndex = 999
+		LexerGrammar fpEdgeLg = (LexerGrammar) lexTool.createGrammar(lexTool.parse("FpEdge.g4", new ANTLRStringStream(
+			"lexer grammar FpEdge;\n" +
+			"EMPTY : 'a'* ;\n" +
+			"WS_MORE : [ \\t]+ -> more ;\n" +
+			"ACT_NON_WS : 'x' { int v = 0; } ;\n" +
+			"DIAMOND : (F_NULL | F_NULL) ' ' -> skip ;\n" +
+			"fragment F_NULL : F_INNER? ;\n" +
+			"fragment F_INNER : 'z' ;\n")));
+		fpEdgeLg.fileName = "FpEdge.g4";
+		lexTool.process(fpEdgeLg, false);
+		PerfLintReport fpRep = new PerfLintReport(fpEdgeLg);
+		new LexerFastPathLint().run(fpEdgeLg, fpRep);
+		assertFalse("expected PL301 advisories for nullable/more lexer rules", fpRep.render().isEmpty());
+
+		// Also run LexerFastPathLint on non-nullable grammar with OOB/negative ActionTransition indices (L326)
+		LexerGrammar actIdxLg = (LexerGrammar) lexTool.createGrammar(lexTool.parse("ActIdx.g4", new ANTLRStringStream(
+			"lexer grammar ActIdx;\nA : 'a' -> skip ;\n")));
+		actIdxLg.fileName = "ActIdx.g4";
+		lexTool.process(actIdxLg, false);
+		ATNState aStart = actIdxLg.atn.ruleToStartState[actIdxLg.getRule("A").index];
+		ATNState aStop = actIdxLg.atn.ruleToStopState[actIdxLg.getRule("A").index];
+		aStart.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(aStop, 0, -1, false));
+		aStart.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(aStop, 0, 999, false));
+		Method inspectActM = LexerFastPathLint.class.getDeclaredMethod("inspectRuleActions", ATN.class, int.class);
+		inspectActM.setAccessible(true);
+		Object actSummary = inspectActM.invoke(null, actIdxLg.atn, 0);
+		assertActionSummary(actSummary, false, false, true, false);
+
+		// L265 diamond epsilon inside canReachStopOnEpsilon + L292 visited followState in matchesAnyLeadingChar
+		ATN diaEpsAtn = new ATN(ATNType.LEXER, 4);
+		BasicState ds = new BasicState();
+		BasicState dl = new BasicState();
+		BasicState dr = new BasicState();
+		BasicState dj = new BasicState();
+		for (ATNState st : new ATNState[] { ds, dl, dr, dj }) {
+			diaEpsAtn.addState(st);
+		}
+		ds.addTransition(new EpsilonTransition(dl));
+		ds.addTransition(new EpsilonTransition(dr));
+		dl.addTransition(new EpsilonTransition(dj));
+		dr.addTransition(new EpsilonTransition(dj));
+		Method canReachM = LexerFastPathLint.class.getDeclaredMethod("canReachStopOnEpsilon", ATN.class, ATNState.class);
+		canReachM.setAccessible(true);
+		assertEquals(Boolean.FALSE, canReachM.invoke(null, diaEpsAtn, ds));
+
+		ATN leadAtn = new ATN(ATNType.LEXER, 4);
+		RuleStartState lr0 = new RuleStartState();
+		RuleStopState ls0 = makeRulePair(lr0, 0);
+		RuleStartState lFrag = new RuleStartState();
+		RuleStopState lFragStop = makeRulePair(lFrag, 1);
+		BasicState lFollow = new BasicState();
+		lFollow.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { lr0, ls0, lFrag, lFragStop, lFollow }) {
+			leadAtn.addState(st);
+		}
+		leadAtn.ruleToStartState = new RuleStartState[] { lr0, lFrag };
+		leadAtn.ruleToStopState = new RuleStopState[] { ls0, lFragStop };
+		lr0.addTransition(new EpsilonTransition(lFollow));
+		lr0.addTransition(new RuleTransition(lFrag, 1, 0, lFollow)); // canReachStopOnEpsilon(lFrag) == true && visited.get(lFollow) == true -> L292!
+		lFrag.addTransition(new EpsilonTransition(lFragStop));
+		lFollow.addTransition(new EpsilonTransition(ls0));
+		Method matchLeadM = LexerFastPathLint.class.getDeclaredMethod("matchesAnyLeadingChar", ATN.class, int.class, int[].class);
+		matchLeadM.setAccessible(true);
+		assertEquals(Boolean.FALSE, matchLeadM.invoke(null, leadAtn, 0, new int[] { ' ' }));
+
+		LexerGrammar leadActLg = (LexerGrammar) lexTool.createGrammar(lexTool.parse("LeadAct.g4", new ANTLRStringStream(
+			"lexer grammar LeadAct;\nA : { int x = 1; } 'a' ;\n")));
+		leadActLg.fileName = "LeadAct.g4";
+		lexTool.process(leadActLg, false);
+		PerfLintReport leadActRep = new PerfLintReport(leadActLg);
+		new LexerFastPathLint().run(leadActLg, leadActRep);
+		assertTrue("Non-whitespace leading custom action must emit zero fast-path advisories: " + leadActRep.render(),
+			leadActRep.render().isEmpty());
+
+		// 2. PerfLintReport L60 (null rule & rule with null ast) & L73 (GrammarAST with null token)
+		Grammar simpleG = process("grammar SimpleLint;\ns : 'a' ;\n", eq);
+		assertEquals(null, PerfLintReport.ruleLocation(null));
+		Rule nullAstRule = new Rule(simpleG, "ghost", null, 1);
+		assertEquals(null, PerfLintReport.ruleLocation(nullAstRule));
+		PerfLintReport rep = new PerfLintReport(simpleG);
+		rep.add("PL999", new org.antlr.v4.tool.ast.GrammarAST((org.antlr.runtime.Token) null), "null-token location");
+		assertFalse(rep.render().isEmpty());
+
+		// 3. GrammarPerfLinter L68 (errMgr == null), L158 (g.rules == null), L162 (Java vs Python3)
+		org.antlr.v4.tool.ErrorManager savedSimpleEm = simpleG.tool.errMgr;
+		simpleG.tool.errMgr = null;
+		try {
+			assertEquals(0, GrammarPerfLinter.lint(simpleG));
+		}
+		finally {
+			simpleG.tool.errMgr = savedSimpleEm;
+		}
+
+		Grammar javaOptG = process("grammar JavaOptL;\noptions { language = Java; }\ns : 'a' ;\n", eq);
+		Grammar pyOptG = process("grammar PyOptL;\noptions { language = Python3; }\ns : 'a' ;\n", eq);
+		Class<?> adapterCls = Class.forName("org.antlr.v4.semantics.GrammarPerfLinter$JavaFastPathPassAdapter");
+		Constructor<?> adapterCtor = adapterCls.getDeclaredConstructor();
+		adapterCtor.setAccessible(true);
+		Object javaPassObj = adapterCtor.newInstance();
+		Method appliesM = adapterCls.getMethod("appliesTo", Grammar.class);
+		assertEquals(Boolean.TRUE, appliesM.invoke(javaPassObj, javaOptG));
+		assertEquals(Boolean.FALSE, appliesM.invoke(javaPassObj, pyOptG));
+		javaOptG.ast.setOption("language", new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "Python3")));
+		assertEquals(Boolean.FALSE, appliesM.invoke(javaPassObj, javaOptG)); // atn != null && !"Java".equals(lang) -> L162!
+		javaOptG.ast.setOption("language", new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "Java")));
+		org.antlr.v4.misc.OrderedHashMap<String, Rule> savedRules = javaOptG.rules;
+		javaOptG.rules = null;
+		assertEquals(Boolean.FALSE, appliesM.invoke(javaPassObj, javaOptG));
+		javaOptG.rules = savedRules;
+
+		// 4. AmbiguityCounterexampleLint L54 & L60 (null errMgr for VERIFIED_AMBIGUITY & VERIFIED_SLL_TO_LL_CONFLICT)
+		//    + L127 (formatMessage with includeTrees=true & <2 derivationTrees)
+		Grammar ambigG = process("grammar AmbNullT;\ns : a | b ;\na : 'x' ;\nb : 'x' ;\n", eq);
+		Grammar sllLlG = process(
+			"grammar SllLlNullT;\ns : '(' r '+' ';' | '[' r ';' ;\nr : ID '+' | ID ;\nID : [a-z]+ ;\nWS : [ \\t\\r\\n]+ -> skip ;\n", eq);
+		Grammar[] diagGrammars = { ambigG, sllLlG };
+		int[] expectedLintCounts = { 1, 1 };
+		for (int gi = 0; gi < diagGrammars.length; gi++) {
+			Grammar ag = diagGrammars[gi];
+			org.antlr.v4.tool.ErrorManager origEm = ag.tool.errMgr;
+			ag.tool.errMgr = null;
+			try {
+				assertEquals(1, AmbiguityCounterexampleLint.diagnose(ag));
+			}
+			finally {
+				ag.tool.errMgr = origEm;
+			}
+			Grammar nullToolClone = new Grammar((Tool) null, ag.ast);
+			nullToolClone.atn = ag.atn;
+			nullToolClone.rules = ag.rules;
+			nullToolClone.indexToRule.addAll(ag.indexToRule);
+			nullToolClone.implicitLexer = ag.implicitLexer;
+			nullToolClone.typeToTokenList.addAll(ag.typeToTokenList);
+			nullToolClone.typeToStringLiteralList.addAll(ag.typeToStringLiteralList);
+			assertEquals(1, AmbiguityCounterexampleLint.diagnose(nullToolClone));
+			assertEquals(expectedLintCounts[gi], GrammarPerfLinter.lint(nullToolClone));
+		}
+		Method fmtMsgM = AmbiguityCounterexampleLint.class.getDeclaredMethod(
+			"formatMessage", String.class, Grammar.class,
+			org.antlr.v4.analysis.ConflictWitnessVerifier.VerificationResult.class, boolean.class);
+		fmtMsgM.setAccessible(true);
+		java.util.BitSet bs12 = new java.util.BitSet();
+		bs12.set(1);
+		bs12.set(2);
+		Constructor<?> cwCtor = org.antlr.v4.analysis.AtnConflictWitnessFinder.CandidateWitness.class
+			.getDeclaredConstructor(org.antlr.v4.runtime.atn.DecisionState.class, int.class,
+				int[].class, int[].class, int[].class, java.util.BitSet.class, boolean.class, boolean.class);
+		cwCtor.setAccessible(true);
+		Object cw = cwCtor.newInstance(
+			ambigG.atn.decisionToState.get(0), 0, new int[0], new int[] { 1 }, new int[0], bs12, true, false);
+		Constructor<?> vrCtor = org.antlr.v4.analysis.ConflictWitnessVerifier.VerificationResult.class
+			.getDeclaredConstructor(org.antlr.v4.analysis.AtnConflictWitnessFinder.CandidateWitness.class,
+				org.antlr.v4.analysis.ConflictWitnessVerifier.Verdict.class, boolean.class, String.class, List.class);
+		vrCtor.setAccessible(true);
+		Object oneTreeRes = vrCtor.newInstance(
+			cw, org.antlr.v4.analysis.ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY,
+			false, "'x'", Collections.singletonList("(s (a x))"));
+		assertFalse(((String) fmtMsgM.invoke(null, "PL106", ambigG, oneTreeRes, true)).contains("derivation 2"));
+		assertFalse(((String) fmtMsgM.invoke(null, "PL107", ambigG, oneTreeRes, false)).contains("derivation 1"));
+		Object nullTreeRes = vrCtor.newInstance(
+			cw, org.antlr.v4.analysis.ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY,
+			false, "'x'", null);
+		assertFalse(((String) fmtMsgM.invoke(null, "PL106", ambigG, nullTreeRes, true)).contains("derivation 1"));
+
+		// 5. GrammarPredicateAllowList L82 (null predicateText)
+		assertFalse(GrammarPredicateAllowList.forGrammar(simpleG).isForwardOnlyAllowListed(null));
+	}
+
+	@Test
+	public void testIter4PurityStructuralAndCycleLintBranchClosures() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool lexTool = ToolTestSupport.newQuietTool(eq);
+
+		// 6. ActionPredicatePurityLint L96 (rule with null/empty ast), L117 (null/duplicate arm target), L147 (cross-rule target)
+		Grammar appG = process(
+			"grammar AppEdge;\n" +
+			"top : 'a' sub | 'a' 'z' ;\n" +
+			"sub : 'b' { ok() }? ;\n", eq);
+		Rule topR = appG.getRule("top");
+		org.antlr.v4.tool.ast.RuleAST savedTopAst = topR.ast;
+		topR.ast = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE); // 0 children -> L96!
+		PerfLintReport appEmptyAstRep = new PerfLintReport(appG);
+		new ActionPredicatePurityLint().run(appG, appEmptyAstRep);
+		assertTrue("Expected PL108 even with empty top.ast: " + appEmptyAstRep.render(),
+			appEmptyAstRep.render().toString().contains("PL108"));
+		topR.ast = null;
+		PerfLintReport appNullAstRep = new PerfLintReport(appG);
+		new ActionPredicatePurityLint().run(appG, appNullAstRep);
+		assertTrue("Expected PL108 even with null top.ast: " + appNullAstRep.render(),
+			appNullAstRep.render().toString().contains("PL108"));
+		topR.ast = savedTopAst;
+		// Shared target + null target + cross-rule target in findInnermostPostPredCallees (L117, L147)
+		ATN appAtn = new ATN(ATNType.PARSER, 4);
+		org.antlr.v4.runtime.atn.BasicBlockStartState appDec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		appDec.ruleIndex = 0; appDec.decision = 0;
+		BasicState sharedTgt = new BasicState(); sharedTgt.ruleIndex = 0;
+		BasicState otherRuleSt = new BasicState(); otherRuleSt.ruleIndex = 1;
+		for (ATNState st : new ATNState[] { appDec, sharedTgt, otherRuleSt }) appAtn.addState(st);
+		appDec.addTransition(new EpsilonTransition(sharedTgt));
+		appDec.addTransition(new EpsilonTransition(sharedTgt)); // visited.get(tgt) == true -> L117!
+		EpsilonTransition nullArmTr = new EpsilonTransition(sharedTgt); nullArmTr.target = null;
+		appDec.addTransition(nullArmTr);                      // tgt == null -> L117!
+		sharedTgt.addTransition(new EpsilonTransition(otherRuleSt)); // tr.target.ruleIndex != ds.ruleIndex -> L147!
+		EpsilonTransition nullStepTr = new EpsilonTransition(otherRuleSt); nullStepTr.target = null;
+		sharedTgt.addTransition(nullStepTr);                         // tr.target == null -> L147!
+		Method findCalleeM = ActionPredicatePurityLint.class.getDeclaredMethod(
+			"findInnermostPostPredCallees", Grammar.class, ATN.class,
+			org.antlr.v4.runtime.atn.LL1Analyzer.class,
+			org.antlr.v4.runtime.atn.DecisionState.class, boolean[].class);
+		findCalleeM.setAccessible(true);
+		assertTrue(((Set<?>) findCalleeM.invoke(null, appG, appAtn,
+			org.antlr.v4.runtime.atn.LL1Analyzer.createSingleThreaded(appAtn), appDec, new boolean[] { false, false })).isEmpty());
+
+		// 7. LookaheadCliffLint L132 (empty IntervalSet in altFirst) & L432 (all 4 combos of !(depth>0 && isCtxDependent) && reportedPreds.add)
+		Grammar ctxCalleeG = process(
+			"grammar CtxCallee;\n" +
+			"s : sub[1] 'a' | (sub2 | sub2) 'b' | sub[2] 'c' ;\n" +
+			"sub[int k] : {$k > 0}? 'x' ;\n" +
+			"sub2 : {ok()}? 'x' ;\n", eq);
+		PerfLintReport ctxRep = new PerfLintReport(ctxCalleeG);
+		new LookaheadCliffLint().run(ctxCalleeG, ctxRep);
+		assertEquals("Expected 4 findings (2 PL101 + 2 PL105) on CtxCallee: " + ctxRep.render(),
+			4, ctxRep.render().size());
+		assertTrue(ctxRep.render().toString().contains("PL101"));
+		assertTrue(ctxRep.render().toString().contains("PL105"));
+		// Trigger f.isNil() in LookaheadCliffLint L132 via decision with empty alt lookahead
+		ctxCalleeG.decisionLOOK.set(0, new org.antlr.v4.runtime.misc.IntervalSet[] {
+			new org.antlr.v4.runtime.misc.IntervalSet(), org.antlr.v4.runtime.misc.IntervalSet.of(1)
+		});
+		PerfLintReport nilLookRep = new PerfLintReport(ctxCalleeG);
+		new LookaheadCliffLint().run(ctxCalleeG, nilLookRep);
+		assertFalse("Expected lookahead advisories with empty alt lookahead: " + nilLookRep.render(),
+			nilLookRep.render().isEmpty());
+
+		// 8. StructuralCliffLint L139 (non-GrammarAST child in parser rule), L152 (duplicate rule name), L169 (undef & null-ast fragment), L176 (null ast)
+		Grammar parserStructG = process("grammar ParserStruct;\ns : ('a'+)+ ;\n", eq);
+		parserStructG.getRule("s").ast.addChild(new org.antlr.runtime.tree.CommonTree(new CommonToken(ANTLRParser.ID, "ct")));
+		PerfLintReport parserStructRep = new PerfLintReport(parserStructG);
+		new StructuralCliffLint().run(parserStructG, parserStructRep);
+		assertEquals(1, parserStructRep.render().size());
+		assertTrue("Expected PL103 ambiguous nested-closure advisory on ('a'+)+: " + parserStructRep.render(),
+			parserStructRep.render().get(0).contains("PL103"));
+
+		LexerGrammar structLg = (LexerGrammar) lexTool.createGrammar(lexTool.parse("StructEdge.g4", new ANTLRStringStream(
+			"lexer grammar StructEdge;\n" +
+			"A : 'a' ;\n" +
+			"fragment DEAD_FRAG : 'z' ;\n")));
+		structLg.fileName = "StructEdge.g4";
+		lexTool.process(structLg, false);
+		structLg.getRule("A").ast.addChild(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "UNDEF_FRAG")));
+		structLg.getRule("A").ast.addChild(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "NULL_AST_FRAG")));
+		Rule nullAstFrag = new Rule(structLg, "NULL_AST_FRAG", null, 99);
+		nullAstFrag.modifiers = Collections.singletonList(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.FRAGMENT, "fragment")));
+		structLg.rules.put("NULL_AST_FRAG", nullAstFrag);
+		structLg.rules.put("DUP_KEY_SAME_NAME", structLg.getRule("A")); // reachable.add("A") == false -> L152!
+		PerfLintReport stRep = new PerfLintReport(structLg);
+		new StructuralCliffLint().run(structLg, stRep);
+		assertFalse(stRep.render().isEmpty());
+
+		// 9. ZeroTokenCycleLint L87 (empty-children / null ast in cycle), L276 (non-precedence StarLoopEntry & nullable LR loop), L317 (next == null / loopEntry / visited)
+		Grammar ztcG = process(
+			"grammar ZtcTwo;\n" +
+			"a : b | 'x' ;\n" +
+			"b : a ;\n" +
+			"e : e '+' e | 'y'* 'x' ;\n" +
+			"e2 : e2 eps e2 | 'z' ;\n" +
+			"eps : ;\n", eq);
+		PerfLintReport ztcRep = new PerfLintReport(ztcG);
+		new ZeroTokenCycleLint().run(ztcG, ztcRep);
+		assertTrue("expected PL104 for 2-rule zero-token cycle", ztcRep.render().toString().contains("PL104"));
+		Rule ztcA = ztcG.getRule("a");
+		org.antlr.v4.tool.ast.RuleAST savedZtcAAst = ztcA.ast;
+		ztcA.ast = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE); // 0 children -> L87!
+		PerfLintReport ztcEmptyAstRep = new PerfLintReport(ztcG);
+		new ZeroTokenCycleLint().run(ztcG, ztcEmptyAstRep);
+		assertTrue("Expected PL104 even with empty a.ast: " + ztcEmptyAstRep.render(),
+			ztcEmptyAstRep.render().toString().contains("PL104"));
+		ztcA.ast = null;
+		PerfLintReport ztcNullAstRep = new PerfLintReport(ztcG);
+		new ZeroTokenCycleLint().run(ztcG, ztcNullAstRep);
+		assertTrue("Expected PL104 even with null a.ast: " + ztcNullAstRep.render(),
+			ztcNullAstRep.render().toString().contains("PL104"));
+		ztcA.ast = savedZtcAAst;
+		org.antlr.v4.runtime.atn.StarLoopEntryState zeroTrStar = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		zeroTrStar.ruleIndex = ztcG.getRule("e").index;
+		zeroTrStar.precedenceRuleDecision = true;
+		ztcG.atn.addState(zeroTrStar);
+		ztcG.atn.decisionToState.add(zeroTrStar);
+		Method hasNullPrecM = ZeroTokenCycleLint.class.getDeclaredMethod("hasNullablePrecedenceLoop", ATN.class, int.class, boolean[].class);
+		hasNullPrecM.setAccessible(true);
+		assertEquals(Boolean.FALSE, hasNullPrecM.invoke(null, ztcG.atn, ztcG.getRule("e").index, new boolean[ztcG.rules.size()]));
+		// canReachLoopBackWithZeroTokens where next == loopEntry, next == null, and visited.get(next) == true (L317)
+		ATN ztcLoopAtn = new ATN(ATNType.PARSER, 4);
+		org.antlr.v4.runtime.atn.StarLoopEntryState loopEnt = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		BasicState bodySt = new BasicState();
+		ztcLoopAtn.addState(loopEnt); ztcLoopAtn.addState(bodySt);
+		bodySt.addTransition(new EpsilonTransition(loopEnt));
+		EpsilonTransition nullLbTr = new EpsilonTransition(loopEnt);
+		nullLbTr.target = null;
+		bodySt.addTransition(nullLbTr);
+		bodySt.addTransition(new EpsilonTransition(bodySt));
+		Method canReachLbM = ZeroTokenCycleLint.class.getDeclaredMethod(
+			"canReachLoopBackWithZeroTokens", ATN.class, ATNState.class, ATNState.class, boolean[].class);
+		canReachLbM.setAccessible(true);
+		assertEquals(Boolean.FALSE, canReachLbM.invoke(null, ztcLoopAtn, bodySt, loopEnt, new boolean[1]));
+
+		// 10. PredicatePurityAnalyzer L189 (enqueueNested OOB), L266 (ds.ruleIndex >= numRules), L430 (null ruleToStartState), L479 (startNum OOB), L682 (isBoundary null/OOB)
+		Class<?> scratchCls = Class.forName("org.antlr.v4.semantics.PredicatePurityAnalyzer$TraversalScratch");
+		Constructor<?> scratchCtor = scratchCls.getDeclaredConstructor(ATN.class);
+		scratchCtor.setAccessible(true);
+		Object scratch = scratchCtor.newInstance(appG.atn);
+		Method compNullRulesM = PredicatePurityAnalyzer.class.getDeclaredMethod(
+			"computePureEpsilonNullableRules", ATN.class, scratchCls);
+		compNullRulesM.setAccessible(true);
+		ATN nullStartAtn = new ATN(ATNType.PARSER, 2);
+		nullStartAtn.ruleToStartState = null;
+		assertEquals(0, ((boolean[]) compNullRulesM.invoke(null, nullStartAtn, scratch)).length);
+		Method enqNestedM = scratchCls.getDeclaredMethod("enqueueNested", int.class);
+		enqNestedM.setAccessible(true);
+		enqNestedM.invoke(scratch, -1);
+		enqNestedM.invoke(scratch, appG.atn.states.size() + 5);
+		Method reachPureM = PredicatePurityAnalyzer.class.getDeclaredMethod(
+			"canReachPureEpsilon", ATNState.class, ATNState.class, int.class, boolean[].class, scratchCls);
+		reachPureM.setAccessible(true);
+		BasicState negStart = new BasicState(); negStart.stateNumber = -1;
+		BasicState oobStart = new BasicState(); oobStart.stateNumber = appG.atn.states.size() + 5;
+		BasicState targetEnd = new BasicState(); targetEnd.stateNumber = 0;
+		assertEquals(Boolean.FALSE, reachPureM.invoke(null, negStart, targetEnd, 0, new boolean[4], scratch));
+		assertEquals(Boolean.FALSE, reachPureM.invoke(null, oobStart, targetEnd, 0, new boolean[4], scratch));
+		Method isBoundM = PredicatePurityAnalyzer.class.getDeclaredMethod(
+			"isBoundary", ATNState.class, int.class, ATNState.class, int.class);
+		isBoundM.setAccessible(true);
+		assertEquals(Boolean.TRUE, isBoundM.invoke(null, null, 0, targetEnd, 5));
+		assertEquals(Boolean.TRUE, isBoundM.invoke(null, oobStart, 0, targetEnd, 5));
+		// ds.ruleIndex >= numRules (L266)
+		Grammar ppaOob = process("grammar PpaOob;\ns : 'a' { ok() }? | 'b' ;\n", eq);
+		org.antlr.v4.runtime.atn.BasicBlockStartState oobRuleDec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		oobRuleDec.ruleIndex = 99;
+		oobRuleDec.addTransition(new EpsilonTransition(ppaOob.atn.states.get(0)));
+		oobRuleDec.addTransition(new EpsilonTransition(ppaOob.atn.states.get(0)));
+		ppaOob.atn.addState(oobRuleDec);
+		ppaOob.atn.decisionToState.add(oobRuleDec);
+		assertTrue(PredicatePurityAnalyzer.check(ppaOob) >= 1);
 	}
 }

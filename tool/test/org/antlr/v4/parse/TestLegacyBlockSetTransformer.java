@@ -6,6 +6,7 @@
 
 package org.antlr.v4.parse;
 
+import org.antlr.runtime.RecognitionException;
 import org.antlr.v4.Tool;
 import org.antlr.v4.test.tool.ToolTestSupport;
 import org.antlr.v4.tool.Grammar;
@@ -489,5 +490,183 @@ public class TestLegacyBlockSetTransformer {
 		BlockSetTransformer bst = new BlockSetTransformer(nodesOf(tok(ANTLRParser.SEMI)));
 		assertNotNull(bst.getTokenNames());
 		assertTrue(invokeDfaDescriptions(bst) > 0);
+	}
+
+	@Test
+	public void testRemainingParentStatesBacktrackingFailuresAndFailFast() throws Exception {
+		Grammar g = new Grammar("grammar BstRem; r : 'a' | 'b' ; ID : 'x' ;", SILENT);
+		LexerGrammar lg = new LexerGrammar("lexer grammar BstRemLex; L : 'a' | 'b' ;", SILENT);
+		GrammarASTAdaptor astAdaptor = new GrammarASTAdaptor();
+
+		// 1. setAlt() at bt=1 where isInRuleBlock()==true (parent=BLOCK, grandparent=RULE) but token != ALT -> match(ALT) fails (L488)
+		RuleAST ruleParent = new RuleAST(ANTLRParser.RULE);
+		BlockAST blkParent = new BlockAST(ANTLRParser.BLOCK);
+		GrammarAST nonAltChild = node(ANTLRParser.ID, "notAlt");
+		blkParent.addChild(nonAltChild);
+		ruleParent.addChild(blkParent);
+		QuietBlockSetTransformer wBadAlt = new QuietBlockSetTransformer(nodesOf(nonAltChild), g, "r");
+		wBadAlt.setBacktrackingLevel(1);
+		wBadAlt.setAlt();
+		assertTrue("Expected state.failed on non-ALT node inside RULE->BLOCK", wBadAlt.failed());
+
+		// 2. blockSet() alt2 setElement failures at bt=1 in lexer mode (L883 in-rule, L1095 non-in-rule)
+		RuleAST lexRuleAlt2 = new RuleAST(ANTLRParser.RULE);
+		lexRuleAlt2.addChild(node(ANTLRParser.TOKEN_REF, "L"));
+		BlockAST lexInRuleAlt2 = block(
+			alt(term(ANTLRParser.STRING_LITERAL, "'a'")),
+			alt(term(ANTLRParser.STRING_LITERAL, "'bc'")));
+		lexRuleAlt2.addChild(lexInRuleAlt2);
+		QuietBlockSetTransformer wInRuleAlt2Fail = new QuietBlockSetTransformer(streamOf(lexInRuleAlt2), lg, "L");
+		wInRuleAlt2Fail.setBacktrackingLevel(1);
+		wInRuleAlt2Fail.blockSet();
+		assertTrue("Expected alt2 setElement failure for in-rule lexer blockSet", wInRuleAlt2Fail.failed());
+
+		BlockAST lexSubAlt2 = block(
+			alt(term(ANTLRParser.STRING_LITERAL, "'a'")),
+			alt(term(ANTLRParser.STRING_LITERAL, "'bc'")));
+		QuietBlockSetTransformer wSubAlt2Fail = new QuietBlockSetTransformer(streamOf(lexSubAlt2), lg, "L");
+		wSubAlt2Fail.setBacktrackingLevel(1);
+		wSubAlt2Fail.blockSet();
+		assertTrue("Expected alt2 setElement failure for subrule lexer blockSet", wSubAlt2Fail.failed());
+
+		// 3. Non-in-rule blockSet with ELEMENT_OPTIONS on both alts: parented (non-nil) AND detached (parent==null) at bt=1 (L1018, L1082)
+		BlockAST optSubBlk = block(
+			alt(elemOptsAll(), term(ANTLRParser.STRING_LITERAL, "'a'")),
+			alt(elemOptsAll(), term(ANTLRParser.STRING_LITERAL, "'b'")));
+		AltAST realOuterAlt = alt(optSubBlk);
+		QuietBlockSetTransformer wParentedSub = new QuietBlockSetTransformer(streamOf(optSubBlk), g, "r");
+		wParentedSub.setBacktrackingLevel(1);
+		BlockSetTransformer.blockSet_return subRet = wParentedSub.blockSet();
+		assertFalse(wParentedSub.failed());
+		assertNotNull(subRet.getTree());
+		assertEquals(ANTLRParser.SET, subRet.getTree().getType());
+		assertEquals(2, subRet.getTree().getChildCount());
+		assertSame(subRet.getTree(), realOuterAlt.getChild(0));
+
+		BlockAST detachedOptSubBlk = block(
+			alt(elemOptsAll(), term(ANTLRParser.STRING_LITERAL, "'a'")),
+			alt(elemOptsAll(), term(ANTLRParser.STRING_LITERAL, "'b'")));
+		assertNull(detachedOptSubBlk.getParent());
+		QuietBlockSetTransformer wDetachedSub = new QuietBlockSetTransformer(streamOf(detachedOptSubBlk), g, "r");
+		wDetachedSub.setBacktrackingLevel(1);
+		BlockSetTransformer.blockSet_return detSubRet = wDetachedSub.blockSet();
+		assertFalse(wDetachedSub.failed());
+		assertEquals(ANTLRParser.SET, detSubRet.getTree().getType());
+
+		// 4. topdown() on ebnfBlockSet and blockSet across detached, non-nil parent, and explicit nil parent (L415, L435)
+		for (int parentMode = 0; parentMode < 3; parentMode++) {
+			GrammarAST optBlk = tree(ANTLRParser.OPTIONAL, "?", block(
+				alt(term(ANTLRParser.STRING_LITERAL, "'a'")),
+				alt(term(ANTLRParser.STRING_LITERAL, "'b'"))));
+			BlockAST rawBlk = block(
+				alt(term(ANTLRParser.STRING_LITERAL, "'a'")),
+				alt(term(ANTLRParser.STRING_LITERAL, "'b'")));
+			if (parentMode == 1) {
+				alt(optBlk);
+				alt(rawBlk);
+			}
+			else if (parentMode == 2) {
+				GrammarAST nil1 = astAdaptor.nil();
+				nil1.addChild(optBlk);
+				optBlk.setParent(nil1);
+				GrammarAST nil2 = astAdaptor.nil();
+				nil2.addChild(rawBlk);
+				rawBlk.setParent(nil2);
+			}
+			QuietBlockSetTransformer wTdEbnf = new QuietBlockSetTransformer(streamOf(optBlk), g, "r");
+			wTdEbnf.setBacktrackingLevel(1);
+			assertNotNull(wTdEbnf.topdown().getTree());
+			assertFalse(wTdEbnf.failed());
+
+			QuietBlockSetTransformer wTdBlk = new QuietBlockSetTransformer(streamOf(rawBlk), g, "r");
+			wTdBlk.setBacktrackingLevel(1);
+			assertNotNull(wTdBlk.topdown().getTree());
+			assertFalse(wTdBlk.failed());
+		}
+
+		// 5. setElement() cases 1, 3, 4, 5 at bt=1 with BOTH detached (parent==null) and explicit nil parent (L1296, L1360, L1381, L1428)
+		TerminalAST detStrOpt = term(ANTLRParser.STRING_LITERAL, "'a'");
+		detStrOpt.addChild(elemOptsAll());
+		QuietBlockSetTransformer wDetStrOpt = new QuietBlockSetTransformer(streamOf(detStrOpt), g, "r");
+		wDetStrOpt.setBacktrackingLevel(1);
+		assertEquals(ANTLRParser.STRING_LITERAL, wDetStrOpt.setElement(false).getTree().getType());
+
+		TerminalAST detTokOpt = term(ANTLRParser.TOKEN_REF, "ID");
+		detTokOpt.addChild(elemOptsAll());
+		QuietBlockSetTransformer wDetTokOpt = new QuietBlockSetTransformer(streamOf(detTokOpt), g, "r");
+		wDetTokOpt.setBacktrackingLevel(1);
+		assertEquals(ANTLRParser.TOKEN_REF, wDetTokOpt.setElement(false).getTree().getType());
+
+		TerminalAST detPlainTok = term(ANTLRParser.TOKEN_REF, "ID");
+		QuietBlockSetTransformer wDetPlainTok = new QuietBlockSetTransformer(nodesOf(detPlainTok, up()), g, "r");
+		wDetPlainTok.setBacktrackingLevel(1);
+		assertEquals(ANTLRParser.TOKEN_REF, wDetPlainTok.setElement(false).getTree().getType());
+
+		GrammarAST detRange = tree(ANTLRParser.RANGE, "..",
+			term(ANTLRParser.STRING_LITERAL, "'a'"), term(ANTLRParser.STRING_LITERAL, "'z'"));
+		QuietBlockSetTransformer wDetRange = new QuietBlockSetTransformer(streamOf(detRange), lg, "L");
+		wDetRange.setBacktrackingLevel(1);
+		assertEquals(ANTLRParser.RANGE, wDetRange.setElement(true).getTree().getType());
+
+		// Also verify explicit nil-parent unwrapping on the same 4 setElement shapes
+		TerminalAST nilStrOptChild = term(ANTLRParser.STRING_LITERAL, "'a'");
+		nilStrOptChild.addChild(elemOptsAll());
+		nilStrOptChild.setParent(astAdaptor.nil());
+		QuietBlockSetTransformer wNilStrOpt = new QuietBlockSetTransformer(streamOf(nilStrOptChild), g, "r");
+		wNilStrOpt.setBacktrackingLevel(1);
+		assertTrue(wNilStrOpt.setElement(false).getTree().isNil());
+
+		TerminalAST nilTokOptChild = term(ANTLRParser.TOKEN_REF, "ID");
+		nilTokOptChild.addChild(elemOptsAll());
+		nilTokOptChild.setParent(astAdaptor.nil());
+		QuietBlockSetTransformer wNilTokOpt = new QuietBlockSetTransformer(streamOf(nilTokOptChild), g, "r");
+		wNilTokOpt.setBacktrackingLevel(1);
+		assertTrue(wNilTokOpt.setElement(false).getTree().isNil());
+
+		TerminalAST nilPlainTokChild = term(ANTLRParser.TOKEN_REF, "ID");
+		nilPlainTokChild.setParent(astAdaptor.nil());
+		QuietBlockSetTransformer wNilPlainTok = new QuietBlockSetTransformer(nodesOf(nilPlainTokChild, up()), g, "r");
+		wNilPlainTok.setBacktrackingLevel(1);
+		assertTrue(wNilPlainTok.setElement(false).getTree().isNil());
+
+		GrammarAST nilRangeChild = tree(ANTLRParser.RANGE, "..",
+			term(ANTLRParser.STRING_LITERAL, "'a'"), term(ANTLRParser.STRING_LITERAL, "'z'"));
+		nilRangeChild.setParent(astAdaptor.nil());
+		QuietBlockSetTransformer wNilRange = new QuietBlockSetTransformer(streamOf(nilRangeChild), lg, "L");
+		wNilRange.setBacktrackingLevel(1);
+		assertTrue(wNilRange.setElement(true).getTree().isNil());
+
+		// 6. setElement(false) on RANGE exercises (LA11_0==RANGE) && (inLexer == false) (L1258)
+		QuietBlockSetTransformer wRangeInParser = new QuietBlockSetTransformer(
+			streamOf(tree(ANTLRParser.RANGE, "..",
+				term(ANTLRParser.STRING_LITERAL, "'a'"), term(ANTLRParser.STRING_LITERAL, "'z'"))), g, "r");
+		wRangeInParser.setElement(false);
+		assertFalse("RANGE in parser setElement must fail predicate", wRangeInParser.errors.isEmpty());
+
+		// 7. Fail-fast reportError propagation through all 6 missed finally blocks
+		String[] ffRules = { "topdown", "setAlt", "blockSet", "setElement", "elementOptions", "elementOption" };
+		for (final String ruleName : ffRules) {
+			BlockSetTransformer failFast = new BlockSetTransformer(nodesOf(tok(ANTLRParser.COLON)), g) {
+				@Override
+				public void reportError(RecognitionException e) {
+					throw new IllegalStateException("fail-fast-bst:" + ruleName, e);
+				}
+			};
+			failFast.setTreeAdaptor(astAdaptor);
+			failFast.currentRuleName = "r";
+			try {
+				if ("topdown".equals(ruleName)) failFast.topdown();
+				else if ("setAlt".equals(ruleName)) failFast.setAlt();
+				else if ("blockSet".equals(ruleName)) failFast.blockSet();
+				else if ("setElement".equals(ruleName)) failFast.setElement(false);
+				else if ("elementOptions".equals(ruleName)) failFast.elementOptions();
+				else failFast.elementOption();
+				fail("Expected fail-fast IllegalStateException for " + ruleName);
+			}
+			catch (IllegalStateException expected) {
+				assertEquals("fail-fast-bst:" + ruleName, expected.getMessage());
+				assertTrue(expected.getCause() instanceof RecognitionException);
+			}
+		}
 	}
 }

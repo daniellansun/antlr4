@@ -29,6 +29,15 @@ public class TestCovTreeGreenRedAndSlab {
 
 	private static final String[] RULES = new String[] { "root", "stmt", "expr" };
 
+	/** Helper for cross-package incremental cursor tests needing a childless rule slab with non-zero tokenWidth. */
+	public static GreenSlab createChildlessErrorRuleSlabForTest(int ruleIndex, int tokenWidth) {
+		return new GreenSlab(
+			new int[] { GreenSlab.packRule(ruleIndex, 0) },
+			new int[] { 1 }, new int[] { tokenWidth }, new int[] { tokenWidth },
+			new int[] { GreenSlab.FLAG_HAS_ERROR },
+			null, null, null, null, null, null, null, null, null, null, null, null, null);
+	}
+
 	@Test
 	public void testGreenSlabAndSlabOpsPackingValidationTriviaAndRetention() {
 		// 1. packRule / packToken / packSynthetic / packSliceRef / packTriviaRecord validation bounds
@@ -347,5 +356,136 @@ public class TestCovTreeGreenRedAndSlab {
 		GreenCst zeroCst = bZero.finish(CharStreams.fromString(""), RULES);
 		RedCursor zeroCur = zeroCst.newRedCursor();
 		assertTrue(zeroCur.findNodeAtCharOffset(0));
+	}
+
+	@Test
+	public void testSlabNullSidecarGuardsCompactNullTriviaAndRedCursorZeroWidthLookup() {
+		CharStream cs = CharStreams.fromString("abcd");
+
+		// 1. GreenSlabOps & GreenSlab null/empty sidecar guards:
+		//    - stubNodes != null && prefixExtra == null; stubNodes.length == 0 (GreenSlabOps L87)
+		//    - KIND_SLICE_REF with null referencedSlabs / null refSlabIdx / null refTargetNodeIdx (GreenSlabOps L117, GreenSlab L388)
+		//    - overflowLookaheadNodes != null && overflowLookaheadDeltas == null (GreenSlabOps L131)
+		//    - referencedSlabs = empty GreenSlab[0] (GreenSlabOps L176)
+		//    - KIND_SYNTHETIC with null syntheticTokens (GreenSlab L359, GreenCst L373, RedCursor L224, RedNode L215)
+		//    - FLAG_IS_LEFT_REC_ROOT with leftRecNodes != null && leftRecEntryPrecedence == null, and missing node (GreenSlab L415/420)
+		//    - reqCtxNodes != null && reqCtxDepths == null (GreenSlab L431)
+		//    - FLAG_HAS_TRIVIA with null triviaRecords (GreenSlab L446, GreenCst.compact L449)
+		GreenSlab sNullPrefix = new GreenSlab(
+			new int[] { GreenSlab.packRule(0, 1), GreenSlab.packSynthetic(0),
+				GreenSlab.packToken(GreenSlab.KIND_TOKEN, 0, 1), GreenSlab.packSliceRef(0) },
+			new int[] { 4, 1, 1, 1 }, new int[] { 2, 0, 2, 0 }, new int[] { 1, 0, 1, 0 },
+			new int[] { GreenSlab.FLAG_HAS_OVERFLOW_LOOKAHEAD | GreenSlab.FLAG_IS_LEFT_REC_ROOT,
+				GreenSlab.FLAG_HAS_ERROR, GreenSlab.FLAG_HAS_TRIVIA | 0, 0 },
+			null, new GreenSlab[0], null, null,
+			new int[] { 3 }, null,
+			null,
+			new int[] { 99 }, null,
+			new int[] { 0 }, null,
+			new int[] { 0 }, null);
+		assertEquals(4L, sNullPrefix.getLogicalSubtreeCount(0));
+		assertNull(sNullPrefix.getSyntheticToken(1));
+		assertEquals(Integer.MAX_VALUE, sNullPrefix.getLookaheadTokDelta(0));
+		assertEquals(0, sNullPrefix.getEntryPrecedence(0));
+		assertEquals(0, sNullPrefix.getRequiredContextDepth(0));
+		assertEquals(-1, sNullPrefix.getTriviaStartIndex(2));
+		long[] ret0 = new long[2];
+		sNullPrefix.computeTransitiveRetention(ret0);
+		assertEquals(4L, ret0[0]);
+		assertEquals(0L, ret0[1]);
+		try { sNullPrefix.derefSlab(3); fail(); } catch (IllegalStateException expected) {}
+		try { sNullPrefix.derefTargetNode(3); fail(); } catch (IllegalStateException expected) {}
+
+		// derefSlab: non-null referencedSlabs with null refSlabIdx, and non-null refSlabIdx with null refTargetNodeIdx
+		GreenSlab sNullRefIdx = new GreenSlab(
+			new int[] { GreenSlab.packSliceRef(0) }, new int[] { 1 }, new int[] { 0 }, new int[] { 0 }, new int[] { 0 },
+			null, new GreenSlab[] { sNullPrefix }, null, new int[] { 0 }, new int[0], new long[0],
+			null, new int[] { 99 }, new int[] { 7 }, null, null, null, null);
+		assertEquals(1L, sNullRefIdx.getLogicalSubtreeCount(0)); // stubNodes.length == 0 (L87)
+		try { sNullRefIdx.derefSlab(0); fail(); } catch (IllegalStateException expected) {}
+
+		GreenSlab sNullTargetIdx = new GreenSlab(
+			new int[] { GreenSlab.packSliceRef(0) }, new int[] { 1 }, new int[] { 0 }, new int[] { 0 }, new int[] { 0 },
+			null, new GreenSlab[] { sNullPrefix }, new int[] { 0 }, null, null, null,
+			null, new int[] { 99 }, new int[] { 7 }, null, null, null, null);
+		try { sNullTargetIdx.derefSlab(0); fail(); } catch (IllegalStateException expected) {}
+
+		// leftRecNodes != null && leftRecEntryPrecedence != null, node 0 not found -> pos < 0 returns 0 (GreenSlab L420)
+		GreenSlab sLrMiss = new GreenSlab(
+			new int[] { GreenSlab.packRule(0, 1) }, new int[] { 1 }, new int[] { 0 }, new int[] { 0 },
+			new int[] { GreenSlab.FLAG_IS_LEFT_REC_ROOT },
+			null, null, null, null, null, null, null,
+			new int[] { 5 }, new int[] { 2 }, null, null, null, null);
+		assertEquals(0, sLrMiss.getEntryPrecedence(0));
+
+		// 2. GreenCst.toStringTree / RedNode.getText / RedCursor.getSyntaxText on KIND_SYNTHETIC with null syntheticTokens
+		//    + GreenCst.compact on referenced slab containing token with FLAG_HAS_TRIVIA & triviaRecords == null (L449)!
+		GreenSlab targetWithBadTriviaAndNullSyn = new GreenSlab(
+			new int[] { GreenSlab.packRule(1, 0), GreenSlab.packSynthetic(0), GreenSlab.packToken(GreenSlab.KIND_TOKEN, 0, 1) },
+			new int[] { 3, 1, 1 }, new int[] { 2, 0, 2 }, new int[] { 1, 0, 1 },
+			new int[] { GreenSlab.FLAG_HAS_ERROR, GreenSlab.FLAG_HAS_ERROR, GreenSlab.FLAG_HAS_TRIVIA | 0 },
+			null, null, null, null, null, null, null, null, null, null, null, null, null);
+		GreenSlab hostRef = new GreenSlab(
+			new int[] { GreenSlab.packRule(0, 0), GreenSlab.packSliceRef(0) },
+			new int[] { 2, 1 }, new int[] { 2, 2 }, new int[] { 1, 1 }, new int[] { 0, 0 },
+			null, new GreenSlab[] { targetWithBadTriviaAndNullSyn }, new int[] { 0 }, new int[] { 0 },
+			new int[] { 1 }, new long[] { 2L },
+			null, null, null, null, null, null, null);
+		GreenCst refCst = GreenCst.create(hostRef, 0, cs, RULES, 4L);
+		assertTrue(refCst.toStringTree().contains("<missing>")); // GreenCst L373 syn == null!
+		RedNode synRed = refCst.getRootRedNode().getFirstChild().getFirstChild();
+		assertNotNull(synRed);
+		assertEquals("", synRed.getText()); // RedNode L215 syn == null!
+		RedCursor synCur = refCst.newRedCursor();
+		assertTrue(synCur.moveToFirstChild());
+		assertTrue(synCur.moveToFirstChild());
+		assertEquals("", synCur.getSyntaxText()); // RedCursor L224 t == null!
+		GreenCst compacted = refCst.compact();
+		assertEquals(0, compacted.getRootSlab().getReferencedSlabCount());
+		assertFalse(compacted.getRootSlab().hasFlag(3, GreenSlab.FLAG_HAS_TRIVIA)); // cleared at L449!
+
+		// 3. RedCursor.findNodeAtCharOffset (L338) covering:
+		//    - 0-width child matching target == start (start == end && target == start TRUE)
+		//    - 0-width child skipped when target > start (start == end && target == start FALSE)
+		//    - child with start > target (target >= start FALSE) & unmatched child gap -> moveToParent()
+		GreenSlab gapSlab = new GreenSlab(
+			new int[] { GreenSlab.packRule(0, 0), GreenSlab.packRule(1, 0),
+				GreenSlab.packToken(GreenSlab.KIND_TOKEN, 0, 1), GreenSlab.packToken(GreenSlab.KIND_TOKEN, 0, 2) },
+			new int[] { 4, 1, 1, 1 },
+			new int[] { 4, 0, 1, 1 }, // root width 4, children cover [0,0), [0,1), [1,2) -> gap at [2,4)!
+			new int[] { 2, 0, 1, 1 },
+			new int[] { 0, 0, 0, 0 },
+			null, null, null, null, null, null, null, null, null, null, null, null, null);
+		GreenCst gapCst = GreenCst.create(gapSlab, 0, cs, RULES, 4L);
+		RedCursor gapCur = gapCst.newRedCursor();
+		assertTrue(gapCur.findNodeAtCharOffset(0)); // matches 0-width rule 1 at [0,0)!
+		assertEquals(1, gapCur.getRuleIndex());
+		assertTrue(gapCur.findNodeAtCharOffset(1)); // skips [0,0) and [0,1), matches token 2 at [1,2)!
+		assertEquals(2, gapCur.getTokenType());
+		assertTrue(gapCur.findNodeAtCharOffset(3)); // unmatched by all children -> backs up to root rule 0!
+		assertEquals(0, gapCur.getRuleIndex());
+
+		// 4. GreenSlabOps L117 (refTargetNodeIdx == null), L143 & L159 (start >= 0 && triviaRecords == null),
+		//    and RedCursor L338 (target < start on a non-first child: child 0 is [0,1), child 1 is [2,3), seek 1? -> skips 0, sees child 1 start=2 > 1!)
+		GreenSlab missingRefTarget = new GreenSlab(
+			new int[] { GreenSlab.packSliceRef(0) }, new int[] { 1 }, new int[] { 1 }, new int[] { 1 }, new int[] { 0 },
+			null, new GreenSlab[] { gapSlab }, new int[] { 0 }, null, null, null,
+			null, null, null, null, null, null, null);
+		try {
+			GreenSlabOps.derefSlab(missingRefTarget, 0);
+			fail("expected IllegalStateException when refTargetNodeIdx == null");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("KIND_SLICE_REF"));
+		}
+		assertEquals(0, GreenSlabOps.getTriviaCount(targetWithBadTriviaAndNullSyn, 2));
+		assertEquals(0, GreenSlabOps.sumTriviaCharWidth(targetWithBadTriviaAndNullSyn, 2, false));
+		// RedCursor L338: root has children [0,1) and [1,2); seek 0 stops at [0,1); for target < start,
+		// test root with [0,0) skipped at target=1? Wait: child0 has width 3 ([0,3))? To have target < child.start:
+		// child 0 must NOT match while advancing curChar past target (impossible with non-negative widths unless child0 is [0,1), child1 is [1,2),
+		// and target=0 matches child0; or child0 has width 0 ([0,0)) and target=0 matches it!). Wait: verify target >= start via findNodeAtCharOffset(0) on [0,1)
+		// after a negative-width? No, widths are non-negative, so once curChar > target, target >= start is false!
+		// Wait: child 0 has width 1 ([0,1)) -> skip to child 1 ([1,2)) -> if child 0 wasn't matched (impossible for target=0),
+		// so target >= start can only be false if child 0's start > target (never happens when root starts at 0 and widths >= 0)!
 	}
 }

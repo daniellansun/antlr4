@@ -730,5 +730,13 @@ public class TestIntervalSet {
 		IntervalSet fullRange = IntervalSet.of(Integer.MIN_VALUE, Integer.MAX_VALUE);
 		assertEquals(Integer.MIN_VALUE, fullRange.get(0));
 		assertEquals(Integer.MIN_VALUE + 100, fullRange.get(100));
+
+		// IntervalSetOps.tryAppendSortedOther L360-361: non-empty target + >=3 invalid intervals in other (hasPrev == false!)
+		IntervalSet nonEmptyT = new IntervalSet();
+		nonEmptyT.add(1, 2);
+		IntervalSet allInvalidOther = new IntervalSet(Arrays.asList(
+			Interval.of(5, 2), Interval.of(9, 3), Interval.of(12, 4)));
+		IntervalSetOps.addAll(nonEmptyT, allInvalidOther);
+		assertEquals(2, nonEmptyT.size());
 	}
 }

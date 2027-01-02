@@ -599,6 +599,90 @@ public class TestCodegenCorePipelineAndTargets {
 		assertEquals(1, cb.preamble.size());
 	}
 
+	@Test
+	public void testOutputModelControllerDirectLeftRecDeferralAndSourceTypeEdges() throws Exception {
+		// OutputModelController edge branches: SourceType == null / SOURCE / SOURCE_LEAN (L 183),
+		// lexer with action + sempred (L 205, 208), left-recursive deferral rejection guards with non-LL(1) AltBlock
+		// primary alts (locals/retvals/init/finally/catch/baseContext/rawCtxPred, L 489-503), and missing altLabelCtxs key (L 477-478!)
+		Grammar gNullSrc = buildGrammar("grammar NullSrcType; s : 'a' ;", false, false, false);
+		OutputModelController nullSrcCtrl = createController(new CodeGenerator(gNullSrc), false);
+		assertNotNull(nullSrcCtrl.buildParserOutputModel((SourceType) null));
+		assertNotNull(nullSrcCtrl.buildParserOutputModel(SourceType.SOURCE));
+		assertNotNull(nullSrcCtrl.buildParserOutputModel(SourceType.SOURCE_LEAN));
+
+		Grammar gLexActPred = buildGrammar(
+			"lexer grammar LexActPred; A : 'a' { int x = 1; } ; B : {true}? 'b' ;", true, false, false);
+		OutputModelController lexActCtrl = createController(new CodeGenerator(gLexActPred), true);
+		LexerFile lexActFile = (LexerFile) lexActCtrl.buildLexerOutputModel(false);
+		assertFalse(lexActFile.lexer.actionFuncs.isEmpty());
+		assertFalse(lexActFile.lexer.sempredFuncs.isEmpty());
+
+		Grammar gLrGuards = buildGrammar(
+			"grammar LrDefGuards;\n" +
+			"start : eLoc eRet eInit eFin eCatch eBase EOF ;\n" +
+			"eLoc locals [int y] : eLoc '+' eLoc #AddL | A B #LitL | A C #LitL2 ;\n" +
+			"eRet returns [int z] : eRet '+' eRet #AddR | A B #LitR | A C #LitR2 ;\n" +
+			"eInit @init { int a = 1; } : eInit '+' eInit #AddI | A B #LitI | A C #LitI2 ;\n" +
+			"eFin : eFin '+' eFin #AddF | A B #LitF | A C #LitF2 ; finally { int b = 2; }\n" +
+			"eCatch : eCatch '+' eCatch #AddC | A B #LitC | A C #LitC2 ; catch [RuntimeException ex] { }\n" +
+			"eBase options { baseContext = eFin; } : eBase '+' eBase #AddB | A B #LitB1 | A C #LitB2 ;\n" +
+			"A:'a'; B:'b'; C:'c';\n",
+			false, false, false);
+		OutputModelController lrCtrl = createController(new CodeGenerator(gLrGuards), false);
+		lrCtrl.directJavaMode = true;
+		ParserFile lrFile = (ParserFile) lrCtrl.buildParserOutputModel(false);
+		assertNotNull(lrFile);
+
+		// Raw _ctx predicate disables direct left-rec deferral (L 489); use quiet listener to suppress expected warning(207)
+		Tool rawPredTool = new Tool();
+		rawPredTool.removeListeners();
+		rawPredTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		Grammar gLrRawPred = rawPredTool.createGrammar(rawPredTool.parseGrammarFromString(
+			"grammar LrRawPred;\n" +
+			"start : e p EOF ;\n" +
+			"e : e '+' e #Add | A B #LitA | A C #LitB ;\n" +
+			"p : {_ctx != null}? A | B ;\n" +
+			"A:'a'; B:'b'; C:'c';\n"));
+		gLrRawPred.fileName = "LrRawPred.g4";
+		rawPredTool.process(gLrRawPred, false);
+		OutputModelController rawPredCtrl = createController(new CodeGenerator(gLrRawPred), false);
+		rawPredCtrl.directJavaMode = true;
+		assertNotNull(rawPredCtrl.buildParserOutputModel(false));
+
+		// Missing altLabelCtxs entry on non-LL(1) primary AltBlock -> canDeferDirectLeftRec returns false at L 477-478!
+		// Also test r.args != null (L 493) and a mix of labeled + null primary altLabel (L 430-432, L 476)
+		Grammar gLrMissingLbl = buildGrammar(
+			"grammar LrMissLbl;\ne : e '+' e #Add | A B #LitA | A C #LitB ;\nA:'a'; B:'b'; C:'c';\n",
+			false, false, false);
+		org.antlr.v4.tool.LeftRecursiveRule lrRule = (org.antlr.v4.tool.LeftRecursiveRule) gLrMissingLbl.getRule("e");
+		String savedLbl = lrRule.recPrimaryAlts.get(0).altLabel;
+		try {
+			OutputModelController missCtrl = createController(new CodeGenerator(gLrMissingLbl), false);
+			missCtrl.directJavaMode = true;
+			lrRule.recPrimaryAlts.get(0).altLabel = "MissingCtxLabel";
+			assertNotNull(missCtrl.buildParserOutputModel(false));
+
+			lrRule.recPrimaryAlts.get(0).altLabel = null;
+			OutputModelController mixedNullCtrl = createController(new CodeGenerator(gLrMissingLbl), false);
+			mixedNullCtrl.directJavaMode = true;
+			assertNotNull(mixedNullCtrl.buildParserOutputModel(false));
+
+			lrRule.recPrimaryAlts.get(0).altLabel = savedLbl;
+			lrRule.args = new org.antlr.v4.tool.AttributeDict();
+			OutputModelController argsCtrl = createController(new CodeGenerator(gLrMissingLbl), false);
+			argsCtrl.directJavaMode = true;
+			assertNotNull(argsCtrl.buildParserOutputModel(false));
+		}
+		finally {
+			lrRule.recPrimaryAlts.get(0).altLabel = savedLbl;
+			lrRule.args = null;
+		}
+	}
+
 	private static CodeGenerator customTplGen(Grammar g, final String stgOverride) {
 		return new CodeGenerator(g) {
 			@Override public Target getTarget() {

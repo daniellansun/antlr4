@@ -43,6 +43,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -516,5 +517,214 @@ public class TestFlatCstCodegen {
 			}
 		}
 		return map;
+	}
+
+	@Test
+	public void testFlatCstRuleChoiceAndOpEmitterDeepEdgeBranches() throws Exception {
+		// Grammar exercising LL1OptionalBlock (both altTests & switch forms), MatchSet verified vs unverified,
+		// empty arms, broad args/locals/namedActions/catch/finally, and SemPred failChunks/msg!
+		String gText =
+			"grammar FlatDeepEmit;\n" +
+			"optSmall : (A | B)? EOF ;\n" +
+			"optBig : (A | B | C | D | E | F)? EOF ;\n" +
+			"setArm : (A | B) C | (D | E) F ;\n" +
+			"setEof : (~A) B ;\n" +
+			"predMsg : {true}?<fail={'custom'}> A | {true}?<fail='literal'> B ;\n" +
+			"starR : (A B)* ;\n" +
+			"plusR : (A B)+ ;\n" +
+			"entryBroad : broadR[1] ;\n" +
+			"broadR[int a] locals [int loc = 0]\n" +
+			"  @init { loc = $a; }\n" +
+			"  @after { loc++; }\n" +
+			"  : A { loc += $a; } ;\n" +
+			"  catch [RecognitionException re] { loc = -1; }\n" +
+			"  finally { loc = 0; }\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d'; E:'e'; F:'f';\n";
+		Tool tool = new Tool();
+		CodegenTestSupport.installQuietListener(tool, new ArrayList<org.antlr.v4.tool.ANTLRMessage>(), null);
+		tool.gen_flat_cst = true;
+		Grammar g = CodegenTestSupport.parseAndProcess(tool, gText);
+		CodeGenerator gen = new CodeGenerator(g);
+		OutputModelController ctrl = CodegenTestSupport.createController(gen, true);
+		ParserFactory pf = (ParserFactory) ctrl.delegate;
+		org.antlr.v4.codegen.model.ParserFile model = (org.antlr.v4.codegen.model.ParserFile) ctrl.buildParserOutputModel(false);
+		org.antlr.v4.codegen.model.Parser parser = model.parser;
+		assertTrue(parser.flatCstEnabled);
+		assertNotNull(parser.flatCstMethods);
+		String allFlat = parser.flatCstMethods.toString();
+		// LL1OptionalBlock altTests path in scanLl1ChoiceNeeds declares int _la;
+		assertTrue(allFlat.contains("optSmallFlat") && allFlat.contains("optBigFlat"));
+		assertTrue(allFlat.contains("entryBroadFlat") && allFlat.contains("broadR"));
+
+		// Direct FlatCstChoiceEmitter & FlatCstOpEmitter & FlatCstRuleEmitter edge matrix
+		org.antlr.v4.codegen.model.RuleFunction optRf = parser.funcs.get(0);
+		ctrl.currentRule.push(optRf);
+		try {
+		FlatCstRuleEmitter.EmitContext ctx = new FlatCstRuleEmitter.EmitContext(parser, g, optRf, false);
+		org.antlr.v4.tool.ast.GrammarAST blkAst = (org.antlr.v4.tool.ast.GrammarAST)
+			g.getRule("setArm").ast.getFirstChildWithType(org.antlr.v4.parse.ANTLRParser.BLOCK);
+		org.antlr.v4.tool.ast.GrammarAST starAst = (org.antlr.v4.tool.ast.GrammarAST)
+			g.getRule("starR").ast.getFirstDescendantWithType(org.antlr.v4.parse.ANTLRParser.CLOSURE);
+		org.antlr.v4.tool.ast.GrammarAST plusAst = (org.antlr.v4.tool.ast.GrammarAST)
+			g.getRule("plusR").ast.getFirstDescendantWithType(org.antlr.v4.parse.ANTLRParser.POSITIVE_CLOSURE);
+		org.antlr.v4.codegen.model.TestSetInline tsi =
+			new org.antlr.v4.codegen.model.TestSetInline(pf, blkAst, org.antlr.v4.runtime.misc.IntervalSet.of(1), 1);
+
+		// Empty CodeBlockForAlt (omitBraces=true, no ops -> emitArmBody returns false)
+		org.antlr.v4.codegen.model.CodeBlockForAlt emptyAlt = new org.antlr.v4.codegen.model.CodeBlockForAlt(pf);
+		emptyAlt.omitBraces = true;
+		org.antlr.v4.codegen.model.CodeBlockForAlt bracedEmptyAlt = new org.antlr.v4.codegen.model.CodeBlockForAlt(pf);
+		bracedEmptyAlt.omitBraces = false;
+		org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt nullOuterAlt =
+			new org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt(pf, g.getRule("optSmall").alt[1]);
+		nullOuterAlt.alt = null;
+		nullOuterAlt.omitBraces = true;
+		nullOuterAlt.flatRecOpAltNum = 2;
+
+		// 1. FlatCstChoiceEmitter: empty arms in LL1AltBlock(defaultArmAlt), LL1OptionalBlock(altTests empty vs null),
+		//    LL1OptionalBlockSingleAlt, LL1StarBlockSingleAlt, LL1PlusBlockSingleAlt, StarBlock(directLl2 & plain), PlusBlock(single)
+		org.antlr.v4.codegen.model.LL1AltBlock ll1Def = new org.antlr.v4.codegen.model.LL1AltBlock(
+			pf, blkAst, Collections.singletonList(emptyAlt));
+		ll1Def.altTests = Collections.emptyList();
+		ll1Def.altLook = Collections.singletonList(new String[]{"A"});
+		ll1Def.defaultArmTest = tsi;
+		ll1Def.defaultArmAlt = emptyAlt;
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitLL1AltBlock(w, ctx, ll1Def)).contains("default:"));
+
+		org.antlr.v4.codegen.model.LL1OptionalBlock ll1OptEmpty = new org.antlr.v4.codegen.model.LL1OptionalBlock(
+			pf, blkAst, Collections.singletonList(emptyAlt));
+		ll1OptEmpty.altTests = Collections.emptyList();
+		ll1OptEmpty.altLook = Collections.singletonList(new String[]{"A"});
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitLL1OptionalBlock(w, ctx, ll1OptEmpty)).contains("switch ("));
+		ll1OptEmpty.altTests = null;
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitLL1OptionalBlock(w, ctx, ll1OptEmpty)).contains("switch ("));
+
+		// Verify scanLocalNeeds on LL1OptionalBlock with both non-empty and empty altTests (FlatCstRuleEmitter L463-467!)
+		FlatCstRuleEmitter.LocalNeeds ln1 = new FlatCstRuleEmitter.LocalNeeds();
+		ll1OptEmpty.altTests = Collections.singletonList(tsi);
+		FlatCstRuleEmitter.scanLocalNeeds(Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(ll1OptEmpty), ln1);
+		assertTrue(ln1.needsLa);
+		FlatCstRuleEmitter.LocalNeeds ln2 = new FlatCstRuleEmitter.LocalNeeds();
+		ll1OptEmpty.altTests = Collections.emptyList();
+		FlatCstRuleEmitter.scanLocalNeeds(Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(ll1OptEmpty), ln2);
+		assertFalse(ln2.needsLa);
+
+		org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt optS =
+			new org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt(pf, blkAst, Collections.singletonList(emptyAlt));
+		optS.expr = tsi;
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitLL1OptionalBlockSingleAlt(w, ctx, optS)).contains("if ("));
+
+		org.antlr.v4.codegen.model.LL1StarBlockSingleAlt starS =
+			new org.antlr.v4.codegen.model.LL1StarBlockSingleAlt(pf, starAst, Collections.singletonList(emptyAlt));
+		starS.loopExpr = tsi;
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitLL1StarBlockSingleAlt(w, ctx, starS)).contains("for (_la ="));
+
+		org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt plusS =
+			new org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt(pf, plusAst, Collections.singletonList(emptyAlt));
+		plusS.loopExpr = tsi;
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitLL1PlusBlockSingleAlt(w, ctx, plusS)).contains("do {"));
+
+		org.antlr.v4.codegen.model.StarBlock starPlain =
+			new org.antlr.v4.codegen.model.StarBlock(pf, starAst, Collections.singletonList(emptyAlt));
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitStarBlock(w, ctx, starPlain)).contains("while (_alt =="));
+		starPlain.directLl2 = new org.antlr.v4.codegen.model.DirectLL2Switch(pf, 0, 1, "_ll2_f",
+			Collections.singletonList(new org.antlr.v4.codegen.model.DirectLL2Switch.DirectCase(new String[]{"A"}, 1)), null);
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitStarBlock(w, ctx, starPlain)).contains("_ll2_f"));
+
+		org.antlr.v4.codegen.model.PlusBlock plusSingle =
+			new org.antlr.v4.codegen.model.PlusBlock(pf, plusAst, Collections.singletonList(emptyAlt));
+		assertTrue(CodegenTestSupport.emitDirect(w -> FlatCstChoiceEmitter.emitPlusBlock(w, ctx, plusSingle)).contains("do {"));
+
+		// 2. FlatCstChoiceEmitter.getFlatVerifiedLookSets & findFlatVerifiedFirstOp edge branches
+		FlatCstRuleEmitter.EmitContext nullGCtx = new FlatCstRuleEmitter.EmitContext(parser, null, optRf, false);
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "getFlatVerifiedLookSets",
+			new Class<?>[]{FlatCstRuleEmitter.EmitContext.class, org.antlr.v4.codegen.model.Choice.class, boolean.class},
+			nullGCtx, ll1Def, Boolean.FALSE));
+		tool.force_atn = true;
+		try {
+			assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "getFlatVerifiedLookSets",
+				new Class<?>[]{FlatCstRuleEmitter.EmitContext.class, org.antlr.v4.codegen.model.Choice.class, boolean.class},
+				ctx, ll1Def, Boolean.FALSE));
+		}
+		finally {
+			tool.force_atn = false;
+		}
+		Class<?>[] fvSig = new Class<?>[]{org.antlr.v4.codegen.model.CodeBlockForAlt.class, org.antlr.v4.runtime.misc.IntervalSet.class};
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			null, org.antlr.v4.runtime.misc.IntervalSet.of(1)));
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			emptyAlt, null));
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			emptyAlt, new org.antlr.v4.runtime.misc.IntervalSet()));
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			emptyAlt, org.antlr.v4.runtime.misc.IntervalSet.of(-1)));
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			nullOuterAlt, org.antlr.v4.runtime.misc.IntervalSet.of(1)));
+
+		// MatchSet in findFlatVerifiedFirstOp: verified subset vs non-subset vs setContainsEOF
+		org.antlr.v4.tool.ast.GrammarAST setAst = (org.antlr.v4.tool.ast.GrammarAST)
+			g.getRule("setArm").ast.getFirstDescendantWithType(org.antlr.v4.parse.ANTLRParser.SET);
+		org.antlr.v4.codegen.model.MatchSet ms = new org.antlr.v4.codegen.model.MatchSet(pf, setAst);
+		org.antlr.v4.codegen.model.CodeBlockForAlt msAlt = new org.antlr.v4.codegen.model.CodeBlockForAlt(pf);
+		msAlt.addOp(ms);
+		assertSame(ms, CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			msAlt, org.antlr.v4.runtime.misc.IntervalSet.of(g.getTokenType("A"))));
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			msAlt, org.antlr.v4.runtime.misc.IntervalSet.of(g.getTokenType("F"))));
+		CodegenTestSupport.setField(ms, "setContainsEOF", Boolean.TRUE);
+		assertNull(CodegenTestSupport.invokeStatic(FlatCstChoiceEmitter.class, "findFlatVerifiedFirstOp", fvSig,
+			msAlt, org.antlr.v4.runtime.misc.IntervalSet.of(g.getTokenType("A"))));
+
+		// 3. FlatCstOpEmitter edges: InlineOpGroup null/empty, Action chunks null/empty/nullText, OutlinedAltCall args,
+		//    emitArmBody bracedEmpty & nullOuterAlt, emitMatchSet setContainsEOF, emitSemPred empty failChunks/msg
+		org.antlr.v4.codegen.model.InlineOpGroup nullGrp = new org.antlr.v4.codegen.model.InlineOpGroup(pf, null);
+		org.antlr.v4.codegen.model.InlineOpGroup emptyGrp = new org.antlr.v4.codegen.model.InlineOpGroup(
+			pf, Collections.<org.antlr.v4.codegen.model.SrcOp>emptyList());
+		org.antlr.v4.codegen.model.Action aNull = new org.antlr.v4.codegen.model.Action(pf, (org.antlr.v4.tool.ast.ActionAST) null);
+		aNull.chunks = null;
+		org.antlr.v4.codegen.model.Action aEmpty = new org.antlr.v4.codegen.model.Action(pf, (org.antlr.v4.tool.ast.ActionAST) null);
+		aEmpty.chunks = Collections.emptyList();
+		org.antlr.v4.codegen.model.Action aNullTxt = new org.antlr.v4.codegen.model.Action(pf, (org.antlr.v4.tool.ast.ActionAST) null);
+		aNullTxt.chunks = Arrays.<org.antlr.v4.codegen.model.chunk.ActionChunk>asList(
+			new org.antlr.v4.codegen.model.chunk.ActionText(null, null),
+			new org.antlr.v4.codegen.model.chunk.ActionText(null, ""));
+		org.antlr.v4.codegen.model.OutlinedAltCall call1 = new org.antlr.v4.codegen.model.OutlinedAltCall(pf, "_h1", Collections.singletonList("_localctx"));
+		org.antlr.v4.codegen.model.OutlinedAltCall call2 = new org.antlr.v4.codegen.model.OutlinedAltCall(pf, "_h2", Arrays.asList("_localctx", "_p"));
+		org.antlr.v4.codegen.model.SemPred spEmpty = new org.antlr.v4.codegen.model.SemPred(
+			pf, (org.antlr.v4.tool.ast.ActionAST) g.getRule("predMsg").ast.getFirstDescendantWithType(org.antlr.v4.parse.ANTLRParser.SEMPRED));
+		spEmpty.failChunks = Collections.emptyList();
+		spEmpty.msg = "";
+		ms.verifiedLL1 = false;
+		CodegenTestSupport.setField(ms, "compactSetT1", null);
+		CodegenTestSupport.setField(ms, "compactSetBitset", null);
+
+		String opOut = CodegenTestSupport.emitDirect(w -> {
+			assertTrue(FlatCstOpEmitter.isSkippedFlatOp(nullGrp));
+			assertTrue(FlatCstOpEmitter.isSkippedFlatOp(emptyGrp));
+			assertTrue(FlatCstOpEmitter.isSkippedFlatOp(aNull));
+			assertTrue(FlatCstOpEmitter.isSkippedFlatOp(aEmpty));
+			assertTrue(FlatCstOpEmitter.isSkippedFlatOp(aNullTxt));
+			FlatCstOpEmitter.emitSrcOps(w, ctx, Arrays.<org.antlr.v4.codegen.model.SrcOp>asList(
+				call1, call2, bracedEmptyAlt, nullOuterAlt, ms, spEmpty), false);
+		});
+		assertTrue(opOut.contains("_h1_flat(_fc);") && opOut.contains("_h2_flat(_fc, _p);")
+			&& opOut.contains("matchSetEOF(") && opOut.contains("pushRecursion("));
+
+		// 4. FlatCstRuleEmitter empty rule body + outlinedAltHelpers empty vs non-empty + skipped finallyAction
+		org.antlr.v4.codegen.model.RuleFunction emptyBodyRf = new org.antlr.v4.codegen.model.RuleFunction(pf, g.getRule("optSmall"));
+		emptyBodyRf.code = Collections.emptyList();
+		emptyBodyRf.outlinedAltHelpers = Collections.emptyList();
+		emptyBodyRf.finallyAction = aEmpty;
+		List<String> outEmpty = new ArrayList<String>();
+		FlatCstRuleEmitter.emitRule(parser, g, emptyBodyRf, null, outEmpty);
+		assertEquals(2, outEmpty.size());
+		emptyBodyRf.code = null;
+		outEmpty.clear();
+		FlatCstRuleEmitter.emitRule(parser, g, emptyBodyRf, null, outEmpty);
+		assertEquals(2, outEmpty.size());
+		}
+		finally {
+			ctrl.currentRule.pop();
+		}
 	}
 }

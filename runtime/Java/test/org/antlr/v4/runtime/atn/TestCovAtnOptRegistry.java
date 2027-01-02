@@ -13,6 +13,9 @@ import org.junit.Test;
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -422,5 +425,340 @@ public class TestCovAtnOptRegistry {
 		AtnOptRegistry.drop(pAtn);
 		droppedP.registerAotParserSource("ignored");
 		assertNull(droppedP.aotState);
+	}
+
+	@Test(timeout = 15000)
+	public void testRegistryBoundaryBranchesConcurrentInitAndStructuralEpochRaces() throws Exception {
+		// 1. Flat parser & guard bounds, null modeToDFA sidecar, clearNonAsciiSidecar seed/length branches,
+		//    clearFlatParserDfa with only guards/aotState, and setDfaEvictor on stale registry!
+		ATN pAtn = buildParserAtn();
+		AtnOptRegistry reg = pAtn.getOptRegistry();
+		FlatParserDfaTable t0 = dummyFlatParserTable();
+		MultiHopContextGuard.FlatGuardSet g0 = new MultiHopContextGuard.FlatGuardSet(t0, new MultiHopContextGuard[0], new int[0]);
+
+		assertNull(reg.getFlatParserDfa(-1));
+		assertNull(reg.getFlatParserDfa(0));
+		reg.publishFlatTable(0, t0);
+		assertNull(reg.getFlatParserDfa(-1));
+		assertNull(reg.getFlatParserDfa(99));
+		assertNull(reg.getFlatParserGuardSet(-1));
+		assertNull(reg.getFlatParserGuardSet(0));
+		reg.compareAndClearFlatTable(0, t0); // flatParserGuards == null branch (L545)
+		assertNull(reg.getFlatParserDfa(0));
+
+		reg.publishFlatTableWithGuards(0, t0, g0);
+		assertNull(reg.getFlatParserGuardSet(-1));
+		assertNull(reg.getFlatParserGuardSet(99));
+		// clearFlatParserDfa when flatParserState == null and only flatParserGuards != null
+		reg.flatTables = null;
+		reg.clearFlatParserDfa(0);
+		assertNull(reg.getFlatParserGuardSet(0));
+		// clearFlatParserDfa when flatTables/guards are null and only aotState != null
+		reg.aotState = new AtnAotRegistrySupport.AotState();
+		reg.clearFlatParserDfa(0);
+		reg.clearAndReseedFlatTable(5); // decision >= cur.length
+
+		// publishNonAsciiSidecar when atn.modeToDFA == null (parser ATN!)
+		assertTrue(reg.publishNonAsciiSidecar(0, "sc"));
+		reg.clearNonAsciiSidecar(-1);
+		reg.clearNonAsciiSidecar(99); // mode >= cur.length && seed == null
+		reg.clearNonAsciiSidecar(0);
+		reg.clearNonAsciiSidecar(0); // cur[0] == null == seed -> fast no-op
+		// clearNonAsciiSidecar when mode >= cur.length && seed != null re-seeds!
+		Object aotSc = new Object();
+		assertTrue(AtnAotRegistrySupport.publishAotNonAsciiSidecar(reg, 2, aotSc));
+		reg.nonAsciiTables = new Object[1]; // shrink below mode 2 so mode >= cur.length && seed != null!
+		reg.clearNonAsciiSidecar(2);
+		assertSame(aotSc, reg.getNonAsciiSidecar(2));
+
+		// setDfaEvictor returns false on stale/detached registry (isCurrent() == false)
+		AtnOptRegistry stale = new AtnOptRegistry(pAtn, pAtn.structuralEpoch() - 1);
+		assertFalse(stale.setDfaEvictor(new DfaEvictor(8, 0L, DfaEvictionPolicy.DEFAULT, 1, 0)));
+
+		// 2. Concurrent getOrCreateSingleFlight() + isLexerModePredFree() (true & false modes) barrier races
+		ATN lexAtn = buildLexerAtn(2);
+		// Replace mode 1's transition with a predicate transition so mode 0 is pred-free (true) and mode 1 is NOT (false)!
+		lexAtn.ruleToStartState[1].transitions.clear();
+		lexAtn.ruleToStartState[1].addTransition(new PredicateTransition(lexAtn.ruleToStopState[1], 1, 0, false));
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		for (int round = 0; round < 32; round++) {
+			lexAtn.invalidateClosureTables();
+			final AtnOptRegistry r = lexAtn.getOptRegistry();
+			final CyclicBarrier bar = new CyclicBarrier(2);
+			final ColdEdgeSingleFlight[] sfs = new ColdEdgeSingleFlight[2];
+			final boolean[] pf0 = new boolean[2];
+			final boolean[] pf1 = new boolean[2];
+			Thread w = new Thread(new Runnable() {
+				@Override public void run() {
+					try {
+						bar.await(15, TimeUnit.SECONDS);
+						sfs[1] = r.getOrCreateSingleFlight();
+						pf0[1] = r.isLexerModePredFree(0);
+						pf1[1] = r.isLexerModePredFree(1);
+					}
+					catch (Throwable t) { err.set(t); }
+				}
+			});
+			w.start();
+			boolean wHung = false;
+			try {
+				bar.await(15, TimeUnit.SECONDS);
+				sfs[0] = r.getOrCreateSingleFlight();
+				pf0[0] = r.isLexerModePredFree(0);
+				pf1[0] = r.isLexerModePredFree(1);
+				w.join(15_000L);
+			}
+			finally {
+				wHung = w.isAlive();
+				if (wHung) w.interrupt();
+			}
+			assertFalse("registry init worker hung", wHung);
+			if (err.get() != null) throw new AssertionError(err.get());
+			assertSame(sfs[0], sfs[1]);
+			assertTrue(pf0[0] && pf0[1]);
+			assertFalse(pf1[0] || pf1[1]);
+		}
+
+		// 3. Structural-epoch Dekker invalidation races on AtnOptRegistry.getOrCreate & ATNLl1TableSupport.publishPrecedenceLocked
+		final ATN raceAtn = buildParserAtn();
+		raceAtn.ensureLl1Dense(1);
+		final ATN.PrecedenceTable[] precArr = new ATN.PrecedenceTable[] {
+			new ATN.PrecedenceTable(new byte[raceAtn.ll1Table.stride * 4], raceAtn.ll1Table.stride, 4, false)
+		};
+		final CyclicBarrier decBar = new CyclicBarrier(2);
+		Thread bumper = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < 200; i++) {
+						decBar.await(15, TimeUnit.SECONDS);
+						raceAtn.bumpStructuralEpoch();
+						raceAtn.bumpStructuralEpoch();
+						decBar.await(15, TimeUnit.SECONDS);
+					}
+				}
+				catch (Throwable t) { err.set(t); }
+			}
+		});
+		bumper.start();
+		boolean bHung = false;
+		try {
+			for (int i = 0; i < 200; i++) {
+				raceAtn.optRegistry = null;
+				decBar.await(15, TimeUnit.SECONDS);
+				AtnOptRegistry.getOrCreate(raceAtn);
+				int ep = raceAtn.structuralEpoch();
+				synchronized (raceAtn.precedenceLL1Lock) {
+					ATNLl1TableSupport.publishPrecedenceLocked(raceAtn, precArr, ep, true);
+				}
+				ATNLl1TableSupport.cachePrecedenceAlt(raceAtn, 0, 1, 1, 1);
+				decBar.await(15, TimeUnit.SECONDS);
+			}
+			bumper.join(15_000L);
+		}
+		finally {
+			bHung = bumper.isAlive();
+			if (bHung) bumper.interrupt();
+		}
+		assertFalse("epoch bumper hung", bHung);
+		if (err.get() != null) throw new AssertionError(err.get());
+	}
+
+	@Test(timeout = 30000)
+	public void registryMintermCacheCompareAndClearSidecarAndContinuousEpochRace() throws Exception {
+		// 1. publishMintermEdgeCache existing mismatch branches (L443: different dfa, anchor, or clearEpoch)
+		ATN lexAtn = buildLexerAtn(2);
+		AtnOptRegistry lexReg = lexAtn.getOptRegistry();
+		DFA m0Dfa = lexAtn.modeToDFA[0];
+		DFA m1Dfa = lexAtn.modeToDFA[1];
+		DFAState a0 = new DFAState(m0Dfa, new ATNConfigSet().clone(true));
+		DFAState a1 = new DFAState(m0Dfa, new ATNConfigSet().clone(true));
+		m0Dfa.s0.set(a0);
+		LexerModeMinterms mm = LexerModeMintermsBuilder.build(lexAtn, 0);
+		assertNotNull(mm);
+		LexerMintermEdgeCache c0 = lexReg.publishMintermEdgeCache(0, m0Dfa, a0, m0Dfa.getClearEpoch(), mm);
+		assertNotNull(c0);
+		// Different anchor (a1)
+		m0Dfa.s0.set(a1);
+		LexerMintermEdgeCache c1 = lexReg.publishMintermEdgeCache(0, m0Dfa, a1, m0Dfa.getClearEpoch(), mm);
+		assertNotNull(c1);
+		assertTrue(c1 != c0);
+		// Different clearEpoch
+		m0Dfa.clear();
+		m0Dfa.s0.set(a1);
+		LexerMintermEdgeCache c2 = lexReg.publishMintermEdgeCache(0, m0Dfa, a1, m0Dfa.getClearEpoch(), mm);
+		assertNotNull(c2);
+		// Different DFA instance at same mode slot
+		m1Dfa.s0.set(a1);
+		LexerMintermEdgeCache c3 = lexReg.publishMintermEdgeCache(0, m1Dfa, a1, m1Dfa.getClearEpoch(), mm);
+		assertNotNull(c3);
+
+		// 2. publishNonAsciiSidecar with atn.modeToDFA == null (L570) and clearNonAsciiSidecar null-slot double-check (L599)
+		ATN nullModeAtn = buildLexerAtn(1);
+		AtnOptRegistry nmReg = nullModeAtn.getOptRegistry();
+		DFA[] savedModes = nullModeAtn.modeToDFA;
+		nullModeAtn.modeToDFA = null;
+		assertTrue(nmReg.publishNonAsciiSidecar(0, "sidecar"));
+		nullModeAtn.modeToDFA = savedModes;
+		// Contended clearNonAsciiSidecar hitting inner synchronized (seed == null && cur[mode] == null) L599!
+		final AtnOptRegistry clearReg = buildLexerAtn(1).getOptRegistry();
+		assertTrue(clearReg.publishNonAsciiSidecar(0, "sidecar"));
+		final AtomicReference<Throwable> cErr = new AtomicReference<Throwable>();
+		Thread tClear = new Thread(new Runnable() {
+			@Override public void run() {
+				try { clearReg.clearNonAsciiSidecar(0); }
+				catch (Throwable t) { cErr.compareAndSet(null, t); }
+			}
+		});
+		boolean cBlocked = false;
+		synchronized (clearReg) {
+			tClear.start();
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			while (tClear.getState() != Thread.State.BLOCKED && tClear.isAlive() && System.nanoTime() - dl < 0L) {
+				Thread.yield();
+			}
+			cBlocked = tClear.getState() == Thread.State.BLOCKED;
+			clearReg.compareAndClearNonAsciiSidecar(0, "sidecar");
+		}
+		boolean cHung = false;
+		try {
+			tClear.join(15_000L);
+		}
+		finally {
+			cHung = tClear.isAlive();
+			if (cHung) {
+				tClear.interrupt();
+				try {
+					tClear.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertTrue("tClear must block on clearReg monitor", cBlocked);
+		assertFalse("tClear hung", cHung);
+		if (cErr.get() != null) throw new AssertionError(cErr.get());
+
+		// 3. compareAndClearFlatTable (L540, L545), clearFlatParserDfa (L643), clearAndReseedFlatTable (L657, L667),
+		//    and contended setDfaEvictor inner dropped/!isCurrent check (L677)
+		ATN pAtn = buildParserAtn();
+		AtnOptRegistry pReg = pAtn.getOptRegistry();
+		FlatParserDfaTable dummyFlat = new FlatParserDfaTable(
+			new byte[4], new short[4], new short[4], 0, 1, 1, false);
+		FlatParserDfaTable otherFlat = new FlatParserDfaTable(
+			new byte[4], new short[4], new short[4], 0, 1, 1, false);
+		pReg.compareAndClearFlatTable(0, dummyFlat); // cur == null
+		pReg.publishFlatTable(0, dummyFlat);
+		pReg.compareAndClearFlatTable(-1, dummyFlat); // decision < 0
+		pReg.compareAndClearFlatTable(99, dummyFlat); // decision >= cur.length
+		pReg.compareAndClearFlatTable(0, otherFlat); // cur[0] != expected
+		// Guard with non-matching ownerToken (L545)
+		MultiHopContextGuard.FlatGuardSet mismatchGuard =
+			new MultiHopContextGuard.FlatGuardSet(otherFlat, new MultiHopContextGuard[0], new int[0]);
+		pReg.publishFlatTableWithGuards(0, dummyFlat, mismatchGuard);
+		pReg.compareAndClearFlatTable(0, dummyFlat); // curG[0].ownerToken != dummyFlat
+		assertSame(mismatchGuard, pReg.getFlatParserGuardSet(0));
+		// clearFlatParserDfa with flatParserState == null and flatParserGuards != null / aotState != null (L643, L657, L667)
+		pReg.clearFlatParserDfa(0);
+		assertNull(pReg.getFlatParserGuardSet(0));
+		pReg.clearAndReseedFlatTable(99); // decision >= cur.length (L657)
+		pReg.registerAotParserSource("stub");
+		pReg.clearFlatParserDfa(0); // aotState != null (L643, L667)
+
+		// L677: contended setDfaEvictor where registry is dropped while waiter blocks on atn.shadowFullDfaLock
+		final ATN evAtn = buildParserAtn();
+		final AtnOptRegistry evReg = evAtn.getOptRegistry();
+		final DfaEvictor evictor = new DfaEvictor(16, DfaEvictionPolicy.DEFAULT, 1);
+		final AtomicReference<Boolean> setRes = new AtomicReference<Boolean>();
+		final AtomicReference<Throwable> evErr = new AtomicReference<Throwable>();
+		Thread tEv = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					setRes.set(evReg.setDfaEvictor(evictor));
+				}
+				catch (Throwable t) {
+					evErr.compareAndSet(null, t);
+				}
+			}
+		});
+		boolean evBlocked = false;
+		synchronized (evAtn.shadowFullDfaLock) {
+			tEv.start();
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			while (tEv.getState() != Thread.State.BLOCKED && tEv.isAlive() && System.nanoTime() - dl < 0L) {
+				Thread.yield();
+			}
+			evBlocked = tEv.getState() == Thread.State.BLOCKED;
+			evAtn.bumpStructuralEpoch(); // !isCurrent() inside inner shadowFullDfaLock (L677)!
+		}
+		boolean evHung = false;
+		try {
+			tEv.join(15_000L);
+		}
+		finally {
+			evHung = tEv.isAlive();
+			if (evHung) {
+				tEv.interrupt();
+				try {
+					tEv.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertTrue("tEv must block on shadowFullDfaLock", evBlocked);
+		assertFalse("tEv hung", evHung);
+		if (evErr.get() != null) throw new AssertionError(evErr.get());
+		assertEquals(Boolean.FALSE, setRes.get());
+
+		// 4. Continuous structural-epoch bumper during AtnOptRegistry.getOrCreate (L231-246)
+		final ATN continuousAtn = buildParserAtn();
+		final java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+		final java.util.concurrent.CountDownLatch bumperReady = new java.util.concurrent.CountDownLatch(1);
+		final AtomicReference<Throwable> bumperErr = new AtomicReference<Throwable>();
+		Thread bumper = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					bumperReady.countDown();
+					while (!stop.get() && !Thread.currentThread().isInterrupted()) {
+						continuousAtn.bumpStructuralEpoch();
+					}
+				}
+				catch (Throwable t) {
+					bumperErr.compareAndSet(null, t);
+				}
+			}
+		});
+		bumper.start();
+		boolean bumperHung = false;
+		try {
+			assertTrue(bumperReady.await(15, TimeUnit.SECONDS));
+			for (int i = 0; i < 8000; i++) {
+				continuousAtn.optRegistry = null;
+				AtnOptRegistry.getOrCreate(continuousAtn);
+			}
+		}
+		finally {
+			stop.set(true);
+			try {
+				bumper.join(15_000L);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
+			bumperHung = bumper.isAlive();
+			if (bumperHung) {
+				bumper.interrupt();
+				try {
+					bumper.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("structural-epoch bumper hung", bumperHung);
+		assertNull("unexpected bumper error: " + bumperErr.get(), bumperErr.get());
 	}
 }

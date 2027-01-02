@@ -380,4 +380,101 @@ public class TestCovDfaByteEagerScanners {
 			FlatLexerByteScanner.scanPage(dirTbl, ";".getBytes(StandardCharsets.ISO_8859_1), 1L << 32, out,
 				new LexerATNSimulator(atn), FlatLexerTable.packPageParams(0, 8, flagsAll, 1))));
 	}
+
+	@Test
+	public void testByteTableSupportAndByteScannerRemainingBranches() {
+		ATN atn = DfaTestHelpers.createLexerDfa(16).atnStartState.atn;
+		DFA dfa = atn.modeToDFA[0];
+		DFAState s0 = new DfaTestHelpers.DfaStateFactory(800).addLexerState(dfa, 0, null, false);
+		dfa.s0.set(s0);
+
+		// Build a compressed table with:
+		//  - fastSkipLo = ' ' (NOT '\r', NOT '\n'), skipCrFree = true -> hits L110 (trailing " "), L111 (" \r" crFree)!
+		//  - startTrans['\n'] = 2 (edge > 0 on '\n' -> hits L178 in CompressedExt and L597 in DirectSpaceTab!)
+		//  - state 2: plain accept on '\n'
+		//  - state 3 -> state 4 (pure intermediate, NEEDS_META_BIT == 0!) -> state 5 (accept): 3-char "xyz" -> hits walkCompressed L250!
+		//  - state 6: KIND_CHANNEL(ch = 0) via '#' -> matches keepChannel == 0 -> hits L193 #716 and L454 #958!
+		//  - state 7: sealed self-loop 'a'+ -> 260-byte token with safeCoords == true -> hits L640!
+		short[] st = new short[128];
+		Arrays.fill(st, FlatLexerTable.EDGE_ERROR);
+		short[] raw = new short[8 * 128];
+		Arrays.fill(raw, FlatLexerTable.EDGE_ERROR);
+		int[] meta = new int[8];
+		long[] sm = new long[16];
+		meta[1] = FlatLexerTable.FLAG_EOF_ERROR;
+		meta[2] = DfaTestHelpers.metaPlain(1, FlatLexerTable.FLAG_EOF_ERROR);
+		st['\n'] = 2;
+		st['\r'] = (short) -(FlatLexerTable.TERM_NON_PLAIN_BASE + 2);
+		raw[(2 << 7) | 'q'] = 2;
+		// 3-char token "xyz" (state 3 -> state 4 -> state 5) where state 4 has KIND_NONE and no self-loop!
+		st['x'] = 3;
+		raw[(3 << 7) | 'y'] = 4;
+		raw[(4 << 7) | 'z'] = 5;
+		meta[5] = DfaTestHelpers.metaPlain(2, FlatLexerTable.FLAG_EOF_ERROR);
+		// KIND_CHANNEL with channel 0 (== keepChannel 0) via '#' [0-9]*
+		st['#'] = 6;
+		meta[6] = DfaTestHelpers.metaChannel(3, 0, FlatLexerTable.FLAG_EOF_ERROR);
+		raw[(6 << 7) | '0'] = 6;
+		// Sealed self-loop 'a'+
+		st['a'] = (short) (FlatLexerTable.START_SELF_LOOP_BASE + 7);
+		meta[7] = DfaTestHelpers.metaPlain(4,
+			FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_SEALED_EXIT | FlatLexerTable.FLAG_EOF_ERROR);
+		sm[(7 << 1) | 1] = 1L << ('a' - 64);
+		st[';'] = (short) -(5 + 2);
+
+		long spOnly = 1L << ' ';
+		FlatLexerTable compTbl = DfaTestHelpers.buildFlatTable(dfa, s0, false, 8, st, raw, meta, sm,
+			spOnly, true, false, 0L, -1, true, 0);
+		FlatLexerTable dirTbl = DfaTestHelpers.buildFlatTable(dfa, s0, true, 8, st, raw, meta, sm,
+			(1L << ' ') | (1L << '\t'), true, true, 0L, -1, true, 0);
+		LexerATNSimulator sim = new LexerATNSimulator(atn);
+		long[] out = new long[32];
+		int flagsAll = FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE;
+		int paramsKeep0 = FlatLexerTable.packPageParams(0, 32, flagsAll, 0);
+
+		// 1. FlatLexerByteScanner.scanPage L446 (pos < 0 and pos > limit with outLimit = 0)
+		int zeroLim = FlatLexerTable.packPageParams(0, 0, flagsAll, 0);
+		byte[] abc = "abc".getBytes(StandardCharsets.ISO_8859_1);
+		sim.syncFastLinePos(1, 0);
+		assertEquals(FlatLexerTable.STOP_FULL, DfaTestHelpers.stopOf(
+			FlatLexerByteScanner.scanPage(dirTbl, abc, (3L << 32) | (-1 & 0xFFFFFFFFL), out, sim, zeroLim)));
+		assertEquals(FlatLexerTable.STOP_FULL, DfaTestHelpers.stopOf(
+			FlatLexerByteScanner.scanPage(dirTbl, abc, (3L << 32) | 5L, out, sim, zeroLim)));
+
+		// 2. FlatLexerByteScanner.scanChunkDirectSpaceTab L597 (t == '\n' with edge > 0) & L640 (safeCoords len >= 256)
+		byte[] nlDir = "\nq;".getBytes(StandardCharsets.ISO_8859_1);
+		sim.syncFastLinePos(1, 0);
+		assertTrue(DfaTestHelpers.countOf(
+			FlatLexerByteScanner.scanPage(dirTbl, nlDir, ((long) nlDir.length) << 32, out, sim, paramsKeep0)) >= 2);
+		byte[] longDir = DfaTestHelpers.repeatChar('a', 260).getBytes(StandardCharsets.ISO_8859_1);
+		sim.syncFastLinePos(1, 0);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(
+			FlatLexerByteScanner.scanPage(dirTbl, longDir, ((long) longDir.length) << 32, out, sim, paramsKeep0)));
+
+		// 3. FlatLexerByteTableSupport.scanChunkCompressedExt:
+		//    - L110 (trailing single space at EOF: " ")
+		//    - L111 (" \r" with extCrFree == true!)
+		//    - L178 ("\nq;" with st['\n'] > 0!)
+		//    - L193 #716 ("#0;" KIND_CHANNEL ch=0 == keepChannel=0!)
+		//    - FlatLexerByteScanner.walkCompressed L250 ("xyz;" pure intermediate state 4 with NEEDS_META_BIT == 0!)
+		byte[] extCases = " \r;\nq;#0;xyz; ".getBytes(StandardCharsets.ISO_8859_1);
+		sim.syncFastLinePos(1, 0);
+		long rExt = FlatLexerByteScanner.scanPage(compTbl, extCases, ((long) extCases.length) << 32, out, sim, paramsKeep0);
+		assertTrue("Expected emitted tokens from compressed ext", DfaTestHelpers.countOf(rExt) >= 5);
+
+		// 4. FlatLexerByteTableSupport.scanChunkGeneral L454 #958 ("#0;" KIND_CHANNEL ch=0 == keepChannel=0!)
+		int genHdr = (0 << 23) | (32 << 14) | FlatLexerTable.CHUNK_SAFE_COORDS | (flagsAll << 12) | 1; // keepChannel = 0
+		byte[] genCh0 = "#0;".getBytes(StandardCharsets.ISO_8859_1);
+		sim.syncFastLinePos(1, 0);
+		long rGen = FlatLexerByteTableSupport.scanPageGeneral(compTbl, genCh0, ((long) genCh0.length) << 32, out, sim, genHdr);
+		assertEquals(2, DfaTestHelpers.countOf(rGen));
+
+		// 5. FlatLexerByteScanner L640: safeCoords == false (limit == 1<<19) with NO overflow on 1st token ";"!
+		byte[] bigBytes = new byte[1 << 19];
+		Arrays.fill(bigBytes, (byte) ';');
+		sim.syncFastLinePos(1, 0);
+		int oneTokParams = FlatLexerTable.packPageParams(0, 1, flagsAll, 0);
+		assertEquals(1, DfaTestHelpers.countOf(
+			FlatLexerByteScanner.scanPage(dirTbl, bigBytes, ((long) bigBytes.length) << 32, out, sim, oneTokParams)));
+	}
 }

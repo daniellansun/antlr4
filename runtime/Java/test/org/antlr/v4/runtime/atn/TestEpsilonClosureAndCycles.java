@@ -603,6 +603,154 @@ public class TestEpsilonClosureAndCycles {
 		lEc.unbind();
 	}
 
+	@Test
+	public void epsilonClosureNullSnapshotRuleStopBusyAndAddConfigBranches() throws Exception {
+		// 1. L544 & L928: closeRuleStop with statesSnapshot == null and short snapshot on both Singleton and Array contexts
+		AtnBuilder b = AtnBuilder.parser(4);
+		RuleStartState r0 = b.rule(0);
+		RuleStartState r1 = b.rule(1);
+		BasicState afterCall1 = b.basic(0);
+		BasicState afterCall2 = b.basic(0);
+		eps(r0, afterCall1); // placeholder
+		BasicState call1 = b.basic(0);
+		BasicState call2 = b.basic(0);
+		eps(r0, call1);
+		eps(r0, call2);
+		call(call1, r1, 0, afterCall1);
+		call(call2, r1, 0, afterCall2);
+		atom(afterCall1, r0.stopState, 1);
+		atom(afterCall2, r0.stopState, 2);
+		eps(r1, r1.stopState);
+		ATN atn = b.build();
+		atn.statesSnapshot = null; // forces snap == null at L544 & L928!
+
+		ParserATNSimulator sim = new ParserATNSimulator(atn);
+		PredictionContextCache cache = new PredictionContextCache();
+		PredictionContext singleCtx = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, afterCall1.stateNumber);
+		PredictionContext arrCtx = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
+			new int[] { afterCall1.stateNumber, afterCall2.stateNumber });
+		ATNConfigSet out = new ATNConfigSet();
+		ATNConfigSet inter = new ATNConfigSet();
+		inter.add(ATNConfig.create(r1.stopState, 1, singleCtx));
+		inter.add(ATNConfig.create(r1.stopState, 1, arrCtx));
+		sim.closure(inter, out, true, true, cache, false);
+		assertTrue(out.size() >= 2);
+
+		// Short snapshot (snap != null && rs >= snap.length) at L544 & L928!
+		atn.statesSnapshot = new ATNState[1];
+		out.clear();
+		sim.closure(inter, out, true, true, cache, false);
+		assertTrue(out.size() >= 2);
+
+		// 2. L807 (addDirectBusy with !reachesIntoOuterContext, context != EMPTY_LOCAL, sem != NONE)
+		//    and L824/828/841 (walkRuleStopTransitions with treatEof, collectPredicates && depth > 0, sem != NONE,
+		//    stateNumber < 0, precRuleIndex >= 0, stale summary epoch)
+		atn.freezeStatesSnapshot();
+		atn.buildAndPublishStaticSummary();
+		EpsilonClosure ec = sim.epsilonClosure();
+		ec.curConfigs = out;
+		ec.curBusy = ec.retainedBusy();
+		ec.curContextCache = cache;
+		ec.simulator = sim;
+		ec.curDirect = true;
+		ec.inClose = true;
+		ATNConfig localNoOuter = ATNConfig.create(r1.stopState, 1, PredictionContext.EMPTY_LOCAL);
+		assertTrue(ec.addDirectBusy(localNoOuter)); // !reachesIntoOuterContext (L807)
+		ATNConfig fullOuter = ATNConfig.create(r1.stopState, 1, PredictionContext.EMPTY_FULL);
+		fullOuter.setOuterContextDepth(1);
+		assertTrue(ec.addDirectBusy(fullOuter)); // context != EMPTY_LOCAL (L807)
+		ATNConfig predOuter = ATNConfig.create(r1.stopState, 1, PredictionContext.EMPTY_LOCAL,
+			new SemanticContext.Predicate(0, 0, false));
+		predOuter.setOuterContextDepth(1);
+		assertTrue(ec.addDirectBusy(predOuter)); // sem != NONE (L807)
+		ec.inClose = false;
+		ec.unbind();
+		ec.simulator = sim;
+
+		// L828/841: walkRuleStopTransitions with treatEof=true, collectPredicates=true & depth>0, sem!=NONE
+		out.clear();
+		ATNConfigSet rsSeeds = new ATNConfigSet();
+		rsSeeds.add(ATNConfig.create(r1.stopState, 1, PredictionContext.EMPTY_LOCAL));
+		rsSeeds.add(ATNConfig.create(r1.stopState, 2, PredictionContext.EMPTY_LOCAL, new SemanticContext.Predicate(0, 0, false)));
+		sim.closure(rsSeeds, out, true, true, cache, true); // treatEof == true!
+		out.clear();
+		sim.closure(rsSeeds, out, false, true, cache, false); // collectPredicates == false!
+
+		// L962 & L974: non-direct addConfig (curDirect == false) with template.getState() == state vs != state
+		// and closeRuleStop on EMPTY_LOCAL with reachesIntoOuterContext == true!
+		ExposedSim subSim = new ExposedSim(null, atn);
+		ATNConfigSet subOut = new ATNConfigSet();
+		ATNConfig outerLocal = ATNConfig.create(r1.stopState, 1, PredictionContext.EMPTY_LOCAL);
+		outerLocal.setOuterContextDepth(1);
+		ATNConfigSet subIn = new ATNConfigSet();
+		subIn.add(outerLocal);
+		subSim.closure(subIn, subOut, true, true, cache, false);
+		assertEquals(1, subOut.size());
+
+		// Additional EpsilonClosure branches:
+		// L544 & L928: snap == null and rs >= snap.length on SingletonPredictionContext & ArrayPredictionContext rule-stop pops!
+		ATNTestHelpers.AtnBuilder eb = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState er0 = eb.rule(0), er1 = eb.rule(1);
+		BasicState ef1 = eb.basic(0), ef2 = eb.basic(0);
+		ATNTestHelpers.eps(er0, er1);
+		ATNTestHelpers.atom(ef1, er0.stopState, 1);
+		ATNTestHelpers.atom(ef2, er0.stopState, 2);
+		ATN eAtn = eb.build();
+		ATNDeserializationOptimizer.freezeAndFinalize(eAtn);
+		ParserATNSimulator eSim = new ParserATNSimulator(null, eAtn);
+		// Clear statesSnapshot so curStates == null -> fallback atn.getCachedState(rs) on both L544 and L928!
+		ATNState[] savedSnap = (ATNState[]) ReflectTestSupport.getField(eAtn, "statesSnapshot");
+		ReflectTestSupport.setField(eAtn, "statesSnapshot", null);
+		PredictionContext spcPop = PredictionContext.EMPTY_LOCAL.getChild(ef1.stateNumber);
+		PredictionContext apcPop = PredictionContext.join(spcPop, PredictionContext.EMPTY_LOCAL.getChild(ef2.stateNumber), cache);
+		assertTrue(apcPop instanceof ArrayPredictionContext);
+		ATNConfigSet popIn = new ATNConfigSet();
+		popIn.add(ATNConfig.create(er1.stopState, 1, spcPop));
+		popIn.add(ATNConfig.create(er1.stopState, 2, apcPop));
+		ATNConfigSet popOut = new ATNConfigSet();
+		eSim.closure(popIn, popOut, false, true, cache, false);
+		assertTrue(popOut.size() >= 2);
+		// Short snapshot (length 1 < ef1.stateNumber) -> hits rs < snap.length FALSE on L544 & L928!
+		ReflectTestSupport.setField(eAtn, "statesSnapshot", new ATNState[] { savedSnap[0] });
+		popOut.clear();
+		eSim.closure(popIn, popOut, false, true, cache, false);
+		assertTrue(popOut.size() >= 2);
+		ReflectTestSupport.setField(eAtn, "statesSnapshot", savedSnap);
+
+		// L824/828/841: walkRuleStopTransitions with p.stateNumber < 0, curSummary == null, and precRuleIndex >= 0!
+		RuleStopState negStop = new RuleStopState();
+		negStop.stateNumber = -1;
+		negStop.ruleIndex = 1;
+		negStop.addTransition(new EpsilonTransition(ef1));
+		negStop.freezeOptimizedTransitions();
+		ATNConfigSet negIn = new ATNConfigSet();
+		negIn.add(ATNConfig.create(negStop, 1, PredictionContext.EMPTY_LOCAL));
+		ATNConfigSet negOut = new ATNConfigSet();
+		eSim.closure(negIn, negOut, false, true, cache, false); // p.stateNumber < 0 (L828!)
+		assertTrue(negOut.size() >= 1);
+		// curSummary == null -> L841 false!
+		ATNStaticSummary savedSum = eAtn.staticSummary;
+		eAtn.staticSummary = null;
+		ATNConfigSet sumNullIn = new ATNConfigSet();
+		sumNullIn.add(ATNConfig.create(er1.stopState, 1, PredictionContext.EMPTY_LOCAL));
+		er1.stopState.addTransition(new EpsilonTransition(ef1));
+		er1.stopState.freezeOptimizedTransitions();
+		ATNConfigSet sumNullOut = new ATNConfigSet();
+		eSim.closure(sumNullIn, sumNullOut, false, true, cache, false);
+		assertTrue(sumNullOut.size() >= 1);
+		eAtn.staticSummary = savedSum;
+		// L962: closeRuleStop on EMPTY_LOCAL with reachesIntoOuterContext == false vs true (hasMoreContexts == true)
+		// and L974: non-direct addConfig with template.getState() == state && template.getContext() != predictionContext!
+		ExposedSim eSub = new ExposedSim(null, eAtn);
+		ATNConfigSet subOut2 = new ATNConfigSet();
+		ATNConfigSet subIn2 = new ATNConfigSet();
+		subIn2.add(ATNConfig.create(ef1, 1, PredictionContext.EMPTY_FULL));
+		subIn2.add(ATNConfig.create(er1.stopState, 2, PredictionContext.EMPTY_FULL));
+		eSub.closure(subIn2, subOut2, false, true, cache, false);
+		assertTrue(subOut2.size() >= 1);
+	}
+
 	private static final class ExposedSim extends ParserATNSimulator {
 		int observed;
 		ExposedSim(Parser parser, ATN atn) { super(parser, atn); }

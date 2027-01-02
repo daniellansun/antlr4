@@ -447,4 +447,140 @@ public class TestCovCodegenLl2AndHugeScanner {
 		HugeRuleArmScanner.collectCandidates(Collections.<SrcOp>singletonList(outer), g, found);
 		return !found.isEmpty();
 	}
+
+	@Test
+	public void testIter4SurgicalLl2AndHugeOutlinerTailBranches() {
+		// 1) BoundedLL2Optimizer L165 (preamble non-empty), L311 (directMask fallback returns null when >2 words),
+		//    L332-333 (2-alt greedy StarBlock fast-exit with directMask vs single altNum==2 vs altNum==1),
+		//    L507 (analyzeStrongSll2 with null factory needing mask-assisted inner arm!)
+		StringBuilder tok160 = new StringBuilder();
+		for (int i = 1; i <= 140; i++) {
+			tok160.append("T").append(i).append(" : 't").append(i).append("' ;\n");
+		}
+		StringBuilder maskToks = new StringBuilder();
+		for (int i = 2; i <= 27; i++) {
+			if (i > 2) maskToks.append('|');
+			maskToks.append("T").append(i);
+		}
+		StringBuilder followWide = new StringBuilder("T1");
+		for (int i = 2; i <= 23; i++) {
+			followWide.append("|T").append(i);
+		}
+		followWide.append("|T66|T67|T130|T131");
+		StringBuilder followOneWord = new StringBuilder("T1");
+		for (int i = 2; i <= 27; i++) {
+			followOneWord.append("|T").append(i);
+		}
+		String ll2TailG =
+			"grammar Ll2Tail;\n" +
+			"start : starMaskFail (" + followWide + ")\n" +
+			"      | starMaskOk (" + followOneWord + ")\n" +
+			"      | starMaskPlusChosen (" + followOneWord + ")\n" +
+			"      | starExit1Tok T2\n" +
+			"      | starAlt1Only T1\n" +
+			"      | maskArm\n" +
+			"      ;\n" +
+			"starMaskFail : (T1 T3)* ;\n" +
+			"starMaskOk : (T1 T3)* ;\n" +
+			"starMaskPlusChosen : (T1 T3 | T28 T29)* ;\n" +
+			"starExit1Tok : (T1 T3)* ;\n" +
+			"starAlt1Only : (T1 T3 | T4 T5)* ;\n" +
+			"maskArm : T1 (" + maskToks + ") | T1 T30 ;\n" +
+			tok160;
+		BuiltModel m = build(ll2TailG);
+		assertNotNull(m.file);
+
+		// L507: call analyzeStrongSll2 with null factory on maskArm decision (needs mask-assisted inner arm!)
+		DecisionState maskDs = null;
+		for (int d = 0; d < m.g.atn.decisionToState.size(); d++) {
+			DecisionState ds = m.g.atn.decisionToState.get(d);
+			if (ds != null && "maskArm".equals(m.g.getRule(ds.ruleIndex).name)) {
+				maskDs = ds;
+				break;
+			}
+		}
+		assertNotNull(maskDs);
+		assertNull("Null factory must reject mask-assisted inner arm (L507)",
+			BoundedLL2Optimizer.analyzeStrongSll2(m.g, maskDs, m.factory.getTarget()));
+
+		// L165: AltBlock with non-empty preamble AND null preamble passed to BoundedLL2Optimizer.optimize
+		RuleFunction maskRf = null;
+		for (RuleFunction rf : m.file.parser.funcs) {
+			if ("maskArm".equals(rf.name)) {
+				maskRf = rf;
+				break;
+			}
+		}
+		assertNotNull(maskRf);
+		GrammarAST blkAst = m.g.getRule("maskArm").ast.getNodesWithType(ANTLRParser.BLOCK).get(0);
+		AltBlock preAlt = new AltBlock(m.factory, blkAst, Arrays.asList(new CodeBlockForAlt(m.factory), new CodeBlockForAlt(m.factory)));
+		preAlt.addPreambleOp(new CaptureNextTokenType(m.factory, "_la"));
+		AltBlock nullPreAlt = new AltBlock(m.factory, blkAst, Arrays.asList(new CodeBlockForAlt(m.factory), new CodeBlockForAlt(m.factory)));
+		nullPreAlt.preamble = null;
+		RuleFunction preRf = new RuleFunction(m.factory, m.g.getRule("maskArm"));
+		preRf.code = Arrays.<SrcOp>asList(preAlt, nullPreAlt);
+		BoundedLL2Optimizer.optimize(preRf, m.factory, m.g);
+		assertNull(preAlt.directLl2);
+
+		// 2) HugeRuleOutliner L98 (dedup shrinks estimate below OUTLINE_TARGET_BYTES!),
+		//    L140 (MatchNotSet & compactSetT1 inside huge rule), L167 (LL1OptionalBlockSingleAlt singleToken vs set),
+		//    and HugeRuleArmScanner L114 (single-alt & multi-alt OptionalBlock/PlusBlock),
+		//    L146 (huge arm WITH inner outlineable switch -> out.size() > before!), L179 (non-template 1-chunk Action)!
+		StringBuilder hugeNotG = new StringBuilder(
+			"grammar HugeNotSet;\n" +
+			"start : bigArm | dedupShrink ;\n");
+		hugeNotG.append("bigArm : T1 ~T2 (T1 | T2) T3? (T4 | T5)? T7+");
+		for (int i = 0; i < 850; i++) {
+			hugeNotG.append(" T").append((i % 5) + 1);
+		}
+		hugeNotG.append(" | T6 ;\n");
+		// dedupShrink: repeated 4-word MatchSet so initial est >= APPROACHING_LIMIT (6000)
+		// and after deduplicating into 1 _inSet helper, est drops below OUTLINE_TARGET_BYTES (5500) -> closes L98!
+		hugeNotG.append("dedupShrink :");
+		for (int i = 0; i < 100; i++) {
+			hugeNotG.append(" (T1 | T3 | T66 | T68 | T130 | T132 | T194 | T196)");
+		}
+		hugeNotG.append(" ;\n");
+		for (int i = 1; i <= 200; i++) {
+			hugeNotG.append("T").append(i).append(" : 't").append(i).append("' ;\n");
+		}
+		BuiltModel hugeM = build(hugeNotG.toString());
+		assertNotNull(hugeM.file);
+
+		// HugeRuleArmScanner L146 (huge arm > MAX_HELPER_BYTES containing an inner outlineable switch -> out.size() > before!)
+		// and L179 (leading 1-chunk ActionText -> isSyntheticLeftRecAction false!)
+		GrammarAST optAst = hugeM.g.getRule("bigArm").ast.getNodesWithType(ANTLRParser.OPTIONAL).get(0);
+		GrammarAST plusAst = hugeM.g.getRule("bigArm").ast.getNodesWithType(ANTLRParser.POSITIVE_CLOSURE).get(0);
+		GrammarAST tokAst = hugeM.g.getRule("bigArm").ast.getNodesWithType(ANTLRParser.TOKEN_REF).get(0);
+		OptionalBlock singleOpt = new OptionalBlock(hugeM.factory, optAst,
+			Collections.singletonList(new CodeBlockForAlt(hugeM.factory)));
+		PlusBlock singlePlus = new PlusBlock(hugeM.factory, plusAst,
+			Collections.singletonList(new CodeBlockForAlt(hugeM.factory)));
+		List<HugeRuleArmScanner.ArmCandidate> scanOut = new ArrayList<HugeRuleArmScanner.ArmCandidate>();
+		HugeRuleArmScanner.collectCandidates(Arrays.<SrcOp>asList(singleOpt, singlePlus), hugeM.g, scanOut);
+		assertTrue(scanOut.isEmpty());
+
+		// Multi-alt OptionalBlock with a normal leading ActionText + inner outlineable switch inside huge arm (>14000 B)
+		CodeBlockForAlt innerBigArm = new CodeBlockForAlt(hugeM.factory);
+		for (int i = 0; i < 40; i++) {
+			innerBigArm.addOp(new MatchToken(hugeM.factory, tokAst));
+		}
+		AltBlock innerSwitch = new AltBlock(hugeM.factory, optAst,
+			Arrays.asList(innerBigArm, new CodeBlockForAlt(hugeM.factory)));
+		CodeBlockForAlt hugeOuterArm = new CodeBlockForAlt(hugeM.factory);
+		for (int i = 0; i < 1600; i++) {
+			hugeOuterArm.addOp(new MatchToken(hugeM.factory, tokAst));
+		}
+		hugeOuterArm.addOp(innerSwitch);
+		CodeBlockForAlt textLeadArm = new CodeBlockForAlt(hugeM.factory);
+		Action txtAct = new Action(hugeM.factory, (org.antlr.v4.tool.ast.ActionAST) null);
+		txtAct.chunks = Collections.<ActionChunk>singletonList(new ActionText(null, "int k = 0;"));
+		textLeadArm.addOp(txtAct);
+		OptionalBlock multiOptDirect = new OptionalBlock(hugeM.factory, optAst,
+			Arrays.asList(hugeOuterArm, textLeadArm));
+		List<HugeRuleArmScanner.ArmCandidate> multiScanOut = new ArrayList<HugeRuleArmScanner.ArmCandidate>();
+		HugeRuleArmScanner.collectCandidates(Collections.<SrcOp>singletonList(multiOptDirect), hugeM.g, multiScanOut);
+		assertFalse("Huge arm with nested outlineable switch must collect inner candidate (L114, L146, L179)",
+			multiScanOut.isEmpty());
+	}
 }

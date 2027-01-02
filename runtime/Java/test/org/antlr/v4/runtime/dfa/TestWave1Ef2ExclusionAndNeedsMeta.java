@@ -399,4 +399,85 @@ public class TestWave1Ef2ExclusionAndNeedsMeta {
 			assertEquals("col@" + i, e.getCharPositionInLine(), a.getCharPositionInLine());
 		}
 	}
+
+	@Test
+	public void testExclusionScannerAndLineBreakWalkerRemainingBranches() {
+		// 1. FlatLexerExclusionScanner L263 (id >= nonAsciiSelfLoops.length when nonAsciiSelfLoops != null)
+		long loAllButQuote = ~((1L << '"') | (1L << '\n') | (1L << '\r'));
+		int[] exMeta = new int[] {
+			0,
+			FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR,
+			FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR
+		};
+		long[] exSm = new long[] { 0L, 0L, loAllButQuote, ~0L, loAllButQuote, ~0L };
+		long[] tagged = FlatLexerExclusionScanner.tagExclusionStates(2, exMeta, exSm, new boolean[] { false, true });
+		assertTrue((tagged[2 << 1] & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) != 0L);
+
+		// 2. FlatLexerExclusionScanner.scanString L294 (stopCount==1, !hasCtrlRange, !lineFree, DESC_STOPS_ON_CRLF != 0 AND == 0)
+		long descSingleNoCrlf = 1L | (((long) '"') << 8) | FlatLexerExclusionScanner.DESC_NON_ASCII;
+		long r294 = FlatLexerExclusionScanner.scanString("abc\ndef", 7, 0, descSingleNoCrlf, false);
+		assertEquals(3, (int) r294);
+		assertEquals('\n', (int) (r294 >>> 32));
+		long r294True = FlatLexerExclusionScanner.scanString("abc\"def", 7, 0,
+			descSingleNoCrlf | FlatLexerExclusionScanner.DESC_STOPS_ON_CRLF, false);
+		assertEquals(3, (int) r294True);
+		assertEquals('"', (int) (r294True >>> 32));
+
+		// 3. FlatLexerExclusionScanner.scanString L319 (a >= 64 in multi-stop path!)
+		long descHighA = 2L | (((long) '\\') << 8) | (((long) '~') << 16) | FlatLexerExclusionScanner.DESC_NON_ASCII;
+		long r319 = FlatLexerExclusionScanner.scanString("abc\\def", 7, 0, descHighA, true);
+		assertEquals(3, (int) r319);
+		assertEquals('\\', (int) (r319 >>> 32));
+
+		// 4. FlatLexerExclusionScanner.scanBytes L389 (nonAscii, stopHi==0L, tail loop ch <= maxStop NOT in stopLo)
+		//    and L411 (nonAscii, stopHi!=0L, tail loop ch <= maxStop NOT in stopLo/stopHi)
+		long descLowStop = 1L | (((long) '"') << 8) | FlatLexerExclusionScanner.DESC_NON_ASCII; // maxStop = 34 ('"')
+		byte[] tailLow = new byte[] { '!', 'a' }; // '!' = 33 <= 34, not in stopLo!
+		long r389 = FlatLexerExclusionScanner.scanBytes(tailLow, 2, 0, descLowStop, true);
+		assertEquals(2, (int) r389);
+		assertEquals(-1, (int) (r389 >>> 32));
+		byte[] tailHigh = new byte[] { 'A', 'z' }; // 'A' = 65 <= 126 ('~'), not in stopHi!
+		long r411 = FlatLexerExclusionScanner.scanBytes(tailHigh, 2, 0, descHighA, true);
+		assertEquals(2, (int) r411);
+		assertEquals(-1, (int) (r411 >>> 32));
+
+		// 5. FlatLexerLineBreakWalker L199 (EXCLUSION_TAG_BIT != 0 && FLAG_LF_SELF_LOOP == 0)
+		DFA dfa = DfaTestHelpers.createLexerDfa(8);
+		DFAState s0 = new DfaTestHelpers.DfaStateFactory(750).addLexerState(dfa, 0, null, false);
+		short[] st = new short[128];
+		java.util.Arrays.fill(st, FlatLexerTable.EDGE_ERROR);
+		short[] raw = new short[3 * 128];
+		java.util.Arrays.fill(raw, FlatLexerTable.EDGE_ERROR);
+		int[] lbMeta = new int[] {
+			0,
+			FlatLexerTable.FLAG_EOF_ERROR,
+			DfaTestHelpers.metaPlain(1, FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR)
+		};
+		long[] lbSm = new long[9];
+		lbSm[2 << 1] = loAllButQuote | FlatLexerExclusionScanner.EXCLUSION_TAG_BIT;
+		lbSm[(2 << 1) | 1] = ~0L;
+		lbSm[lbSm.length - 1 - 2] = FlatLexerExclusionScanner.extractExclusionStops(loAllButQuote, ~0L)
+			| FlatLexerExclusionScanner.DESC_STOPS_ON_CRLF;
+		FlatLexerTable lbTbl = DfaTestHelpers.buildFlatTable(dfa, s0, true, 3, st, raw, lbMeta, lbSm,
+			0L, true, false, 0L, -1, true, 0);
+		long lbRes = FlatLexerLineBreakWalker.walkWithLineBreaks(lbTbl, "\nabc\"", 5, 0, 2);
+		assertTrue("Expected valid accept from single-line exclusion state entered after LF", lbRes > 0L);
+
+		// 6. FlatLexerLineBreakWalker L351 & L413 (c <= '\r' && c != '\n' && c != '\r', i.e. '\t')
+		//    and L364 & L426 (endPos >= (1 << 20) -> -1L!) in scanExclMultiline & scanExclMultilineBytes!
+		long exclDesc = 1L | (((long) '*') << 8) | FlatLexerExclusionScanner.DESC_NON_ASCII;
+		long tabStr = FlatLexerLineBreakWalker.scanExclMultiline("a\tb*", 4, 0, exclDesc, true);
+		assertEquals(3, (int) (tabStr & 0xFFFFFL));
+		byte[] tabBytes = new byte[] { 'a', '\t', 'b', '*' };
+		long tabB = FlatLexerLineBreakWalker.scanExclMultilineBytes(tabBytes, 4, 0, exclDesc, true);
+		assertEquals(3, (int) (tabB & 0xFFFFFL));
+
+		int megLen = (1 << 20) + 2;
+		char[] megChars = new char[megLen];
+		java.util.Arrays.fill(megChars, 'a');
+		assertEquals(-1L, FlatLexerLineBreakWalker.scanExclMultiline(new String(megChars), megLen, (1 << 20) - 2, exclDesc, true));
+		byte[] megBytes = new byte[megLen];
+		java.util.Arrays.fill(megBytes, (byte) 'a');
+		assertEquals(-1L, FlatLexerLineBreakWalker.scanExclMultilineBytes(megBytes, megLen, (1 << 20) - 2, exclDesc, true));
+	}
 }

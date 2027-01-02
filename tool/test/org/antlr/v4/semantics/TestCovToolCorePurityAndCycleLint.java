@@ -392,4 +392,335 @@ public class TestCovToolCorePurityAndCycleLint {
 		assertTrue(containsCode(lrStrictLines, "PL104", "[e]"));
 		assertFalse(containsCode(lrStrictLines, "PL104", "precedence-rewritten nullable left-recursive loop"));
 	}
+
+	@Test
+	public void testActionPredicatePurityPredicatePurityZeroTokenAndLinterEdgeBranches() {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. ActionPredicatePurityLint:
+		//    - non-LL(1) decision calling BOTH post-pred callee & clean callee + shared followState + diamond (L138, L142, L147)
+		//    - empty action {}, pred-only rule, prefix/infix + / - / ++ / -- (L160, L163, L223, L291)
+		Grammar purityG = processGrammar(
+			"grammar PurityEdges;\n" +
+			"s : (clean | clean) ('a' postPred | 'a' clean) | 'a' 'z' ;\n" +
+			"clean : 'k' ;\n" +
+			"postPred : 'm' {flag()}? ;\n" +
+			"acts : {} 'x' { int t = a + x; t = a - y; ++incVar; --decVar; } { incVar > 0 }? | {onlyPred()}? 'q' ;\n", eq);
+		PerfLintReport pRep = new PerfLintReport(purityG);
+		new ActionPredicatePurityLint().run(purityG, pRep);
+		List<String> pLines = pRep.render();
+		assertTrue("expected PL108 for postPred callee: " + pLines, containsCode(pLines, "PL108", "postPred"));
+		assertTrue("expected PL109 for mutated incVar: " + pLines, containsCode(pLines, "PL109", "incVar"));
+
+		// Prefix '+' at index 0 inside action ({+x;}) hits hasPrefixIncDec p == 0 (L291)
+		Grammar prefixSingleG = processGrammar(
+			"grammar PrefixSingle;\n" +
+			"s : {+x;} 'a' { x > 0 }? | 'b' ;\n", eq);
+		PerfLintReport psRep = new PerfLintReport(prefixSingleG);
+		new ActionPredicatePurityLint().run(prefixSingleG, psRep);
+		assertFalse(psRep.render().isEmpty());
+
+		// 2. PredicatePurityAnalyzer:
+		//    - pure-epsilon diamond rule hitting enqueueNested already-visited (L189)
+		//    - predicate reachable BOTH at depth 0 AND after token in loop (L326 !depthZeroPreds.contains == false!)
+		//    - nullable vs non-nullable callee before post-pred + 2-hop transitive propagation (L355, L384)
+		//    - computeRuleReachesPostPred guards: lexer, empty/null sempreds, empty ruleToStartState (L287)
+		Grammar ppaG = processGrammar(
+			"grammar PpaEdges;\n" +
+			"s : ( {p()}? 'a' )+ | epsDiamond hop1 ;\n" +
+			"epsDiamond : ( | ) ( | ) ;\n" +
+			"hop1 : hop2 ;\n" +
+			"hop2 : epsDiamond 'x' {q()}? ;\n", eq);
+		boolean[] reaches = PredicatePurityAnalyzer.computeRuleReachesPostPred(ppaG);
+		assertTrue(reaches[ppaG.getRule("hop1").index]);
+		assertTrue(reaches[ppaG.getRule("hop2").index]);
+		assertEquals(0, PredicatePurityAnalyzer.computeRuleReachesPostPred(
+			processGrammar("grammar PpaNoPred; s : 'a' ;", eq)).length > 0
+			? (PredicatePurityAnalyzer.computeRuleReachesPostPred(processGrammar("grammar PpaNoPred2; s : 'a' ;", eq))[0] ? 1 : 0) : 0);
+		Grammar nullPredG = processGrammar("grammar PpaNullSem; s : 'a' ;", eq);
+		nullPredG.sempreds = null;
+		assertEquals(1, PredicatePurityAnalyzer.computeRuleReachesPostPred(nullPredG).length);
+		Grammar lexPpa = processGrammar("lexer grammar PpaLex; A : 'a' ;", eq);
+		assertEquals(1, PredicatePurityAnalyzer.computeRuleReachesPostPred(lexPpa).length);
+
+		// 3. ZeroTokenCycleLint: left-recursive rule with nested star loop, non-nullable callee, diamond epsilon,
+		//    and sibling non-LR rule with StarLoopEntryState (L276, L295, L296, L309, L317)
+		Grammar zLrComplex = compileGrammar(
+			"grammar ZLrComplex;\n" +
+			"e : e ('a'*) | e (nonNull | ('b' | 'c')?) | ID ;\n" +
+			"nonNull : 'k' ;\n" +
+			"otherLoop : ('m')* ;\n" +
+			"ID : [a-z]+ ;\n", eq);
+		zLrComplex.atn = new ATNDeserializer().deserialize(
+			ATNSerializer.getSerializedAsChars(zLrComplex.atn, Arrays.asList(zLrComplex.getRuleNames())));
+		int eIdx = zLrComplex.getRule("e").index;
+		RuleStartState eStart = zLrComplex.atn.ruleToStartState[eIdx];
+		eStart.addTransition(new RuleTransition(eStart, eIdx, 0, zLrComplex.atn.ruleToStopState[eIdx]));
+		PerfLintReport zComplexRep = new PerfLintReport(zLrComplex);
+		new ZeroTokenCycleLint().run(zLrComplex, zComplexRep);
+		assertTrue(containsCode(zComplexRep.render(), "PL104", "precedence-rewritten nullable left-recursive loop"));
+
+		// 4. GrammarPerfLinter & AmbiguityCounterexampleLint null/non-Java edge branches
+		Grammar pyLintG = compileGrammar("grammar PyLint; options { language = Python3; } s : 'a' | 'a' ;", eq);
+		pyLintG.fileName = null;
+		assertNotNull(GrammarPerfLinter.lint(pyLintG));
+		Grammar baseAmbig = compileGrammar("grammar NoToolLint; s : 'a' 'b' | 'a' 'b' ;", eq);
+		Grammar noToolG = new Grammar((Tool) null, baseAmbig.ast);
+		noToolG.atn = baseAmbig.atn;
+		noToolG.rules = baseAmbig.rules;
+		noToolG.indexToRule.addAll(baseAmbig.indexToRule);
+		noToolG.decisionLOOK = baseAmbig.decisionLOOK;
+		noToolG.tokenNameToTypeMap.putAll(baseAmbig.tokenNameToTypeMap);
+		noToolG.stringLiteralToTypeMap.putAll(baseAmbig.stringLiteralToTypeMap);
+		assertNotNull(GrammarPerfLinter.lint(noToolG));
+		assertNotNull(AmbiguityCounterexampleLint.diagnose(noToolG));
+
+		// SLL->LL failover grammar with g.tool == null (AmbiguityCounterexampleLint L60) + formatFinding edges (L86, L115, L127)
+		Grammar sllLlBase = compileGrammar(
+			"grammar SllLlNoTool;\n" +
+			"s : '(' r '+' ';' | '[' r ';' ;\n" +
+			"r : ID '+' | ID ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n", eq);
+		Grammar sllLlNoTool = new Grammar((Tool) null, sllLlBase.ast);
+		sllLlNoTool.atn = sllLlBase.atn;
+		sllLlNoTool.rules = sllLlBase.rules;
+		sllLlNoTool.indexToRule.addAll(sllLlBase.indexToRule);
+		sllLlNoTool.decisionLOOK = sllLlBase.decisionLOOK;
+		sllLlNoTool.tokenNameToTypeMap.putAll(sllLlBase.tokenNameToTypeMap);
+		sllLlNoTool.stringLiteralToTypeMap.putAll(sllLlBase.stringLiteralToTypeMap);
+		sllLlNoTool.typeToTokenList.addAll(sllLlBase.typeToTokenList);
+		sllLlNoTool.typeToStringLiteralList.addAll(sllLlBase.typeToStringLiteralList);
+		sllLlNoTool.implicitLexer = sllLlBase.implicitLexer;
+		assertEquals(1, AmbiguityCounterexampleLint.diagnose(sllLlNoTool));
+		PerfLintReport ambRep = new PerfLintReport(sllLlBase);
+		new AmbiguityCounterexampleLint().run(sllLlBase, ambRep);
+		assertTrue("Expected PL107 SLL-to-LL finding on sllLlBase: " + ambRep.render(),
+			containsCode(ambRep.render(), "PL107", "in rule r"));
+
+		// ActionPredicatePurityLint: rule with r.actions == null (L160, L212), ActionAST with null text (L223),
+		// rule with empty/null ast (L96-97), and null callee rule slot (L140)
+		Grammar appNull = compileGrammar(
+			"grammar AppNull;\n" +
+			"s : 'a' postP | 'a' 'b' ;\n" +
+			"postP : 'x' {p()}? ;\n" +
+			"actRule : { z = 1; } 'q' ;\n", eq);
+		appNull.getRule("actRule").actions.get(0).token = new org.antlr.runtime.CommonToken(
+			org.antlr.v4.parse.ANTLRParser.ACTION, null);
+		Rule noActRule = new Rule(appNull, "noAct", null, 1);
+		noActRule.actions = null;
+		appNull.rules.put("noAct", noActRule);
+		appNull.getRule("s").ast = new org.antlr.v4.tool.ast.RuleAST(org.antlr.v4.parse.ANTLRParser.RULE);
+		PerfLintReport appEmptyAstRep = new PerfLintReport(appNull);
+		new ActionPredicatePurityLint().run(appNull, appEmptyAstRep);
+		assertTrue("Expected PL108 on rule s with empty RuleAST: " + appEmptyAstRep.render(),
+			containsCode(appEmptyAstRep.render(), "PL108", "postP"));
+		appNull.indexToRule.set(appNull.getRule("postP").index, null);
+		appNull.indexToRule.set(appNull.getRule("s").index, null);
+		PerfLintReport appNullRep = new PerfLintReport(appNull);
+		new ActionPredicatePurityLint().run(appNull, appNullRep);
+		assertTrue(containsCode(appNullRep.render(), "PL108", "rule_"));
+	}
+
+	@Test
+	public void testPurityCycleAndAmbiguityLintRemainingBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. ActionPredicatePurityLint: null Rule & null ActionAST entries (L160, L163, L212),
+		//    duplicate decision arm target (L117), RuleTransition with callee < 0 / >= len / followState == null (L138, L142),
+		//    and cross-rule epsilon transition (L147)
+		Grammar appG = compileGrammar(
+			"grammar AppEdge;\n" +
+			"s : 'a' postP | 'a' 'b' ;\n" +
+			"postP : 'x' {p()}? ;\n" +
+			"mut : { v = 1; } 'q' { v > 0 }? ;\n", eq);
+		// Put null & actions==null rules FIRST in g.rules so checkActionMutatedPredicates visits them before breaking (L160)
+		org.antlr.v4.misc.OrderedHashMap<String, Rule> reordered = new org.antlr.v4.misc.OrderedHashMap<String, Rule>();
+		reordered.put("nullEntry", null);
+		Rule noAct = new Rule(appG, "noActFirst", null, 1);
+		noAct.actions = null;
+		reordered.put("noActFirst", noAct);
+		reordered.putAll(appG.rules);
+		appG.rules = reordered;
+		appG.getRule("mut").actions.add(0, null);
+		PerfLintReport appRep = new PerfLintReport(appG);
+		new ActionPredicatePurityLint().run(appG, appRep);
+		assertFalse(appRep.render().isEmpty());
+
+		// Direct collectPostPredCallees on synthetic decision with shared arm target (L117),
+		// RuleTransition callee < 0 / >= len / followState == null (L138, L142), and cross-rule target (L147)
+		org.antlr.v4.runtime.atn.BasicBlockStartState synDs = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		synDs.ruleIndex = 0;
+		synDs.decision = appG.atn.decisionToState.size();
+		BasicState sharedTgt = new BasicState(); sharedTgt.ruleIndex = 0;
+		BasicState otherRuleSt = new BasicState(); otherRuleSt.ruleIndex = 1;
+		RuleStartState negCallee = new RuleStartState(); negCallee.ruleIndex = -1;
+		RuleStartState oobCallee = new RuleStartState(); oobCallee.ruleIndex = 99;
+		appG.atn.addState(synDs);
+		appG.atn.addState(sharedTgt);
+		appG.atn.addState(otherRuleSt);
+		synDs.addTransition(new EpsilonTransition(sharedTgt));
+		synDs.addTransition(new EpsilonTransition(sharedTgt)); // visited.get(tgt) == true -> L117!
+		sharedTgt.addTransition(new RuleTransition(negCallee, -1, 0, null)); // callee < 0 & followState == null -> L138, L142!
+		sharedTgt.addTransition(new RuleTransition(oobCallee, 99, 0, sharedTgt)); // callee >= len & visited follow -> L138, L142!
+		sharedTgt.addTransition(new EpsilonTransition(otherRuleSt)); // tr.target.ruleIndex != ds.ruleIndex -> L147!
+		java.lang.reflect.Method collectCalleesM = ActionPredicatePurityLint.class.getDeclaredMethod(
+			"findInnermostPostPredCallees", Grammar.class, ATN.class, org.antlr.v4.runtime.atn.LL1Analyzer.class,
+			org.antlr.v4.runtime.atn.DecisionState.class, boolean[].class);
+		collectCalleesM.setAccessible(true);
+		assertTrue(((java.util.Set<?>) collectCalleesM.invoke(
+			null, appG, appG.atn, new org.antlr.v4.runtime.atn.LL1Analyzer(appG.atn),
+			synDs, new boolean[appG.atn.ruleToStartState.length])).isEmpty());
+
+		// 2. ZeroTokenCycleLint:
+		//    - StarLoopEntryState(precedenceRuleDecision=true) with 0 transitions (L279)
+		//    - StarLoopbackState pointing elsewhere (L295-296), RuleTransition callee < 0 / >= len (L309),
+		//      epsilon targeting loopEntry & already-visited state (L317), rule with null ast (L87), bad callee in cycle (L152)
+		ATN zAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState zr0 = new RuleStartState();
+		zr0.ruleIndex = 0;
+		zr0.isPrecedenceRule = true;
+		RuleStopState zs0 = new RuleStopState();
+		zs0.ruleIndex = 0;
+		zr0.stopState = zs0;
+		org.antlr.v4.runtime.atn.StarLoopEntryState emptyLoop = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		emptyLoop.ruleIndex = 0;
+		emptyLoop.precedenceRuleDecision = true;
+		emptyLoop.decision = 0;
+		org.antlr.v4.runtime.atn.StarLoopEntryState loop2 = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		loop2.ruleIndex = 0;
+		loop2.precedenceRuleDecision = true;
+		loop2.decision = 1;
+		BasicState body2 = new BasicState(); body2.ruleIndex = 0;
+		org.antlr.v4.runtime.atn.StarLoopbackState otherBack = new org.antlr.v4.runtime.atn.StarLoopbackState();
+		otherBack.ruleIndex = 0;
+		for (org.antlr.v4.runtime.atn.ATNState st : new org.antlr.v4.runtime.atn.ATNState[] { zr0, zs0, emptyLoop, loop2, body2, otherBack }) {
+			zAtn.addState(st);
+		}
+		zAtn.ruleToStartState = new RuleStartState[] { zr0 };
+		zAtn.ruleToStopState = new RuleStopState[] { zs0 };
+		zAtn.decisionToState.add(emptyLoop);
+		zAtn.decisionToState.add(loop2);
+		zr0.addTransition(new RuleTransition(zr0, 0, 0, zs0)); // self-cycle so inCycle[0] == true!
+		zr0.addTransition(new RuleTransition(negCallee, -1, 0, zs0));
+		zr0.addTransition(new RuleTransition(oobCallee, 99, 0, zs0));
+		loop2.addTransition(new EpsilonTransition(body2));
+		body2.addTransition(new EpsilonTransition(otherBack));
+		otherBack.addTransition(new EpsilonTransition(zs0)); // target != loopEntry -> L296 false!
+		body2.addTransition(new RuleTransition(negCallee, -1, 0, zs0)); // callee < 0 -> L309!
+		body2.addTransition(new RuleTransition(oobCallee, 99, 0, zs0)); // callee >= len -> L309!
+		body2.addTransition(new EpsilonTransition(loop2)); // next == loopEntry -> L317!
+		body2.addTransition(new EpsilonTransition(body2)); // visited.get(next) == true -> L317!
+		Grammar zSynG = compileGrammar("grammar ZSyn; r0 : r0 '+' r0 | 'a' ;", eq);
+		zSynG.atn = zAtn;
+		zSynG.getRule("r0").ast = null;
+		PerfLintReport zSynRep = new PerfLintReport(zSynG);
+		new ZeroTokenCycleLint().run(zSynG, zSynRep);
+		assertTrue(containsCode(zSynRep.render(), "PL104", "r0"));
+
+		// 2b. PredicatePurityAnalyzer edge branches: null start slot (L296), bad callee in enqueueBefore & propagate (L355, L384),
+		//     null/bad ruleIndex state in atn.states (L377), cross-rule transition (L330), null ruleToStartState (L430)
+		ATN ppaAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState pr0 = new RuleStartState();
+		pr0.ruleIndex = 0;
+		RuleStopState ps0 = new RuleStopState();
+		ps0.ruleIndex = 0;
+		pr0.stopState = ps0;
+		BasicState afterTok = new BasicState(); afterTok.ruleIndex = 0;
+		BasicState negRuleSt = new BasicState(); negRuleSt.ruleIndex = -1;
+		BasicState oobRuleSt = new BasicState(); oobRuleSt.ruleIndex = 9;
+		for (org.antlr.v4.runtime.atn.ATNState st : new org.antlr.v4.runtime.atn.ATNState[] { pr0, ps0, afterTok, negRuleSt, oobRuleSt }) {
+			ppaAtn.addState(st);
+		}
+		ppaAtn.states.add(null); // L377 s == null!
+		ppaAtn.ruleToStartState = new RuleStartState[] { pr0, null }; // L296 start == null!
+		ppaAtn.ruleToStopState = new RuleStopState[] { ps0, null };
+		pr0.addTransition(new RuleTransition(negCallee, -1, 0, afterTok)); // L355 & L384 callee < 0
+		pr0.addTransition(new RuleTransition(oobCallee, 99, 0, afterTok)); // L355 & L384 callee >= numRules
+		afterTok.addTransition(new EpsilonTransition(oobRuleSt)); // L330 next.ruleIndex != ruleIndex
+		afterTok.addTransition(new RuleTransition(pr0, 0, 0, null)); // L330 next == null
+		Grammar ppaSyn = compileGrammar("grammar PpaSyn; r0 : {p()}? 'a' ; r1 : 'b' ;", eq);
+		ppaSyn.atn = ppaAtn;
+		assertEquals(2, PredicatePurityAnalyzer.computeRuleReachesPostPred(ppaSyn).length);
+		ATN noRulesPpaAtn = new ATN(ATNType.PARSER, 4);
+		noRulesPpaAtn.ruleToStartState = null;
+		ppaSyn.atn = noRulesPpaAtn;
+		assertEquals(0, PredicatePurityAnalyzer.computeRuleReachesPostPred(ppaSyn).length);
+
+		// 3. AmbiguityCounterexampleLint:
+		//    - g.tool != null && g.tool.errMgr == null for BOTH VERIFIED_AMBIGUITY (L54) & VERIFIED_SLL_TO_LL_CONFLICT (L60)
+		//    - formatMessage & run with ds.ruleIndex < 0 (L86, L115-116), empty/null rule.ast (L87-88),
+		//      and includeTrees == true with null / <2 derivationTrees (L127)
+		Grammar ambG = compileGrammar("grammar AmbNoErrMgr; s : a1 | a2 ; a1 : 'a' ; a2 : 'a' ;", eq);
+		Tool nullErrTool = new Tool();
+		nullErrTool.errMgr = null;
+		Grammar ambNullErr = new Grammar(nullErrTool, ambG.ast);
+		ambNullErr.atn = ambG.atn;
+		ambNullErr.rules = ambG.rules;
+		ambNullErr.indexToRule.addAll(ambG.indexToRule);
+		ambNullErr.decisionLOOK = ambG.decisionLOOK;
+		ambNullErr.tokenNameToTypeMap.putAll(ambG.tokenNameToTypeMap);
+		ambNullErr.stringLiteralToTypeMap.putAll(ambG.stringLiteralToTypeMap);
+		assertEquals(1, AmbiguityCounterexampleLint.diagnose(ambNullErr));
+
+		Grammar sllG = compileGrammar(
+			"grammar SllNoErrMgr;\n" +
+			"s : '(' r '+' ';' | '[' r ';' ;\n" +
+			"r : ID '+' | ID ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n", eq);
+		Grammar sllNullErr = new Grammar(nullErrTool, sllG.ast);
+		sllNullErr.atn = sllG.atn;
+		sllNullErr.rules = sllG.rules;
+		sllNullErr.indexToRule.addAll(sllG.indexToRule);
+		sllNullErr.decisionLOOK = sllG.decisionLOOK;
+		sllNullErr.tokenNameToTypeMap.putAll(sllG.tokenNameToTypeMap);
+		sllNullErr.stringLiteralToTypeMap.putAll(sllG.stringLiteralToTypeMap);
+		sllNullErr.typeToTokenList.addAll(sllG.typeToTokenList);
+		sllNullErr.typeToStringLiteralList.addAll(sllG.typeToStringLiteralList);
+		sllNullErr.implicitLexer = sllG.implicitLexer;
+		assertEquals(1, AmbiguityCounterexampleLint.diagnose(sllNullErr));
+
+		java.lang.reflect.Method fmtM = AmbiguityCounterexampleLint.class.getDeclaredMethod(
+			"formatMessage", String.class, Grammar.class,
+			org.antlr.v4.analysis.ConflictWitnessVerifier.VerificationResult.class, boolean.class);
+		fmtM.setAccessible(true);
+		org.antlr.v4.runtime.atn.BasicBlockStartState negDec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		negDec.ruleIndex = -1; negDec.decision = 0;
+		java.lang.reflect.Constructor<?> cwCtor = org.antlr.v4.analysis.AtnConflictWitnessFinder.CandidateWitness.class
+			.getDeclaredConstructor(org.antlr.v4.runtime.atn.DecisionState.class, int.class,
+				int[].class, int[].class, int[].class, java.util.BitSet.class, boolean.class, boolean.class);
+		cwCtor.setAccessible(true);
+		Object cwNeg = cwCtor.newInstance(negDec, 0, new int[0], new int[] { 1 }, new int[0], new java.util.BitSet(), true, false);
+		java.lang.reflect.Constructor<?> vrCtor = org.antlr.v4.analysis.ConflictWitnessVerifier.VerificationResult.class
+			.getDeclaredConstructor(org.antlr.v4.analysis.AtnConflictWitnessFinder.CandidateWitness.class,
+				org.antlr.v4.analysis.ConflictWitnessVerifier.Verdict.class, boolean.class, String.class, List.class);
+		vrCtor.setAccessible(true);
+		Object vrNullTrees = vrCtor.newInstance(cwNeg, org.antlr.v4.analysis.ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY, false, "'a'", null);
+		Object vrOneTree = vrCtor.newInstance(cwNeg, org.antlr.v4.analysis.ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY, false, "'a'",
+			java.util.Collections.singletonList("(s a)"));
+		assertTrue(((String) fmtM.invoke(null, "PL106", ambG, vrNullTrees, true)).contains("rule_-1"));
+		assertTrue(((String) fmtM.invoke(null, "PL106", ambG, vrOneTree, true)).contains("rule_-1"));
+
+		// Also run AmbiguityCounterexampleLint.run when rule.ast == null and empty rule.ast (L87-88)
+		ambG.getRule("s").ast = new org.antlr.v4.tool.ast.RuleAST(org.antlr.v4.parse.ANTLRParser.RULE);
+		PerfLintReport ambEmptyAstRep = new PerfLintReport(ambG);
+		new AmbiguityCounterexampleLint().run(ambG, ambEmptyAstRep);
+		assertTrue("Expected PL106 with empty s.ast: " + ambEmptyAstRep.render(),
+			containsCode(ambEmptyAstRep.render(), "PL106", "in rule s"));
+		ambG.getRule("s").ast = null;
+		PerfLintReport ambNullAstRep = new PerfLintReport(ambG);
+		new AmbiguityCounterexampleLint().run(ambG, ambNullAstRep);
+		assertTrue("Expected PL106 with null s.ast: " + ambNullAstRep.render(),
+			containsCode(ambNullAstRep.render(), "PL106", "in rule s"));
+		ambG.atn.decisionToState.get(0).ruleIndex = -1;
+		PerfLintReport ambNegIdxRep = new PerfLintReport(ambG);
+		new AmbiguityCounterexampleLint().run(ambG, ambNegIdxRep);
+		assertTrue("Expected PL106 with rule_-1 fallback: " + ambNegIdxRep.render(),
+			containsCode(ambNegIdxRep.render(), "PL106", "rule_-1"));
+	}
+
+	private static Grammar processGrammar(String text, ErrorQueue eq) {
+		return compileGrammar(text, eq);
+	}
 }

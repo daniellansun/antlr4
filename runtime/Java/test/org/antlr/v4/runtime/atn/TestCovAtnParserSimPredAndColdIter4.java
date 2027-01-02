@@ -14,33 +14,28 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
-import org.antlr.v4.runtime.dfa.AcceptStateInfo;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
-import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
 import java.util.Arrays;
-import java.util.BitSet;
 
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.atom;
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.eps;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
  * Iteration 4 deep branch and tail-line coverage suite for
  * {@link ParserSimulatorColdSupport}, {@link ParserPredicateSupport},
- * {@link ParserATNSimulator}, {@link PrecedenceLL1Analyzer},
- * {@link SemanticContext}, {@link ATNConfigSet}, and
- * {@link ArrayPredictionContext}.
+ * {@link PrecedenceLL1Analyzer}, {@link SemanticContext},
+ * {@link ATNConfigSet}, and {@link ArrayPredictionContext}.
  */
 public class TestCovAtnParserSimPredAndColdIter4 {
 
-	private static ATN newParserAtn(int nRules, int maxTok) {
+	static ATN newParserAtn(int nRules, int maxTok) {
 		ATN atn = new ATN(ATNType.PARSER, maxTok);
 		atn.ruleToStartState = new RuleStartState[nRules];
 		atn.ruleToStopState = new RuleStopState[nRules];
@@ -58,13 +53,33 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		return atn;
 	}
 
-	private static void finalizeParserAtn(ATN atn) {
+	static void finalizeParserAtn(ATN atn) {
 		atn.decisionToDFA = new DFA[atn.decisionToState.size()];
 		for (int i = 0; i < atn.decisionToState.size(); i++) {
 			atn.decisionToDFA[i] = new DFA(atn.decisionToState.get(i), i);
 		}
 		ATNDeserializationOptimizer.identifyTailCalls(atn);
 		ATNDeserializationOptimizer.freezeAndFinalize(atn);
+	}
+
+	static <T extends ATNState> T addState(ATN atn, T st, int ruleIndex) {
+		st.ruleIndex = ruleIndex;
+		atn.addState(st);
+		return st;
+	}
+
+	static BasicState addBasic(ATN atn, int ruleIndex) {
+		return addState(atn, new BasicState(), ruleIndex);
+	}
+
+	static BasicBlockStartState addBlock(ATN atn, int ruleIndex, boolean sll) {
+		BasicBlockStartState dec = addState(atn, new BasicBlockStartState(), ruleIndex);
+		dec.sll = sll;
+		BlockEndState be = addState(atn, new BlockEndState(), ruleIndex);
+		dec.endState = be;
+		be.startState = dec;
+		atn.defineDecisionState(dec);
+		return dec;
 	}
 
 	private static final class PredEvalParser extends Parser {
@@ -101,7 +116,7 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 	}
 
 	// =========================================================================
-	// ParserSimulatorColdSupport & ParserATNSimulator cold branches
+	// ParserSimulatorColdSupport & ParserPredicateSupport
 	// =========================================================================
 
 	@Test
@@ -110,21 +125,25 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		//   alt 1: token 1 token 2 -> stop1
 		//   alt 2: token 1 -> stop1 (exits to outer context!)
 		ATN atn = newParserAtn(2, 6);
-		RuleStartState r0 = atn.ruleToStartState[0], r1 = atn.ruleToStartState[1];
-		RuleStopState s0 = atn.ruleToStopState[0], s1 = atn.ruleToStopState[1];
-		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 1; atn.addState(dec);
-		BlockEndState be = new BlockEndState(); be.ruleIndex = 1; atn.addState(be);
-		dec.endState = be; be.startState = dec; atn.defineDecisionState(dec);
-		BasicState a1 = new BasicState(); a1.ruleIndex = 1; atn.addState(a1);
-		BasicState a1b = new BasicState(); a1b.ruleIndex = 1; atn.addState(a1b);
-		BasicState a2 = new BasicState(); a2.ruleIndex = 1; atn.addState(a2);
-		eps(r1, dec); eps(dec, a1); eps(dec, a2);
-		atom(a1, a1b, 1); atom(a1b, be, 2);
+		RuleStartState r0 = atn.ruleToStartState[0];
+		RuleStartState r1 = atn.ruleToStartState[1];
+		RuleStopState s0 = atn.ruleToStopState[0];
+		RuleStopState s1 = atn.ruleToStopState[1];
+		BasicBlockStartState dec = addBlock(atn, 1, false);
+		BlockEndState be = dec.endState;
+		BasicState a1 = addBasic(atn, 1);
+		BasicState a1b = addBasic(atn, 1);
+		BasicState a2 = addBasic(atn, 1);
+		eps(r1, dec);
+		eps(dec, a1);
+		eps(dec, a2);
+		atom(a1, a1b, 1);
+		atom(a1b, be, 2);
 		atom(a2, be, 1);
 		eps(be, s1);
 
-		BasicState callR1 = new BasicState(); callR1.ruleIndex = 0; atn.addState(callR1);
-		BasicState afterR1 = new BasicState(); afterR1.ruleIndex = 0; atn.addState(afterR1);
+		BasicState callR1 = addBasic(atn, 0);
+		BasicState afterR1 = addBasic(atn, 0);
 		eps(r0, callR1);
 		callR1.addTransition(new RuleTransition(r1, 1, 0, afterR1));
 		eps(s1, afterR1);
@@ -155,7 +174,6 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		assertEquals(1, altNoS0);
 
 		// 4. Guard failed path with dfa.s0 != null -> enters live execDFA + pushPredMemoFrame + seek(idx) (lines 122..134!)
-		//    Ensure dfa.s0 is populated (from previous call!) and input advances inside execDFA then restores to idx.
 		assertNotNull(dfa.s0.get());
 		ts.seek(0);
 		int altLiveReplay = ParserSimulatorColdSupport.handleFlatSllConflict(sim, dfa, null, ts, ctx, -1);
@@ -163,8 +181,7 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		assertEquals(0, ts.index());
 		sim.reportAmbiguities = false;
 
-		// 5. EF7 guard hit and miss paths (lines 73..87!):
-		//    Publish a dummy FlatParserDfaTable + FlatGuardSet with slot 0 guard accepting alt 1 for callR1.
+		// 5. EF7 guard hit and miss paths (lines 73..87!)
 		FlatParserDfaTable dummyFlat = new FlatParserDfaTable(
 			new byte[] { 0, 1, 1, 1, 1, 1 }, new short[] { 1, 1, 1, 1, 1, 1 }, new short[4], 1, 1, 2, true, false);
 		ATNStaticSummary sum = atn.getStaticSummary();
@@ -176,18 +193,15 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 			dummyFlat, new MultiHopContextGuard[] { guard }, InvokingReturnStateSupport.buildInvokingReturnStates(atn));
 		atn.getOptRegistry().publishFlatTableWithGuards(0, dummyFlat, gs);
 		ts.seek(0);
-		int guardSlot0Arg = -FlatParserDfaTable.GUARD_RETURN_BASE; // slot 0
-		// Guard succeeds -> returns alt 1 immediately!
+		int guardSlot0Arg = -FlatParserDfaTable.GUARD_RETURN_BASE;
 		assertEquals(1, ParserSimulatorColdSupport.handleFlatSllConflict(sim, dfa, dummyFlat, ts, ctx, guardSlot0Arg));
-		// Guard misses on EMPTY context -> falls through to ShadowFullDFA / adaptivePredictSlowAfterWarmShadow!
 		assertEquals(1, ParserSimulatorColdSupport.handleFlatSllConflict(sim, dfa, dummyFlat, ts, ParserRuleContext.EMPTY, guardSlot0Arg));
-		// Out-of-bounds guard slot & ownerToken mismatch -> falls through cleanly!
 		assertEquals(1, ParserSimulatorColdSupport.handleFlatSllConflict(sim, dfa, dummyFlat, ts, ctx, guardSlot0Arg - 5));
 		FlatParserDfaTable otherFlat = new FlatParserDfaTable(
 			new byte[] { 0, 1, 1, 1, 1, 1 }, new short[] { 1, 1, 1, 1, 1, 1 }, new short[4], 1, 1, 2, true, false);
 		assertEquals(1, ParserSimulatorColdSupport.handleFlatSllConflict(sim, dfa, otherFlat, ts, ctx, guardSlot0Arg));
 
-		// 6. Test force_global_context & always_try_local_context=false & LL_EXACT_AMBIG_DETECTION branches on ParserATNSimulator!
+		// 6. force_global_context, always_try_local_context=false, & LL_EXACT_AMBIG_DETECTION branches
 		ts.seek(0);
 		sim.force_global_context = true;
 		assertEquals(1, sim.adaptivePredict(ts, 0, ctx));
@@ -205,15 +219,15 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 	@Test
 	public void testParserPredicateSupportCrossInvalidateAndNoViableAltFastSlow() {
 		ATN atn = newParserAtn(1, 5);
-		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 0; atn.addState(dec);
-		BlockEndState be = new BlockEndState(); be.ruleIndex = 0; atn.addState(be);
-		dec.endState = be; be.startState = dec; atn.defineDecisionState(dec);
-		BasicState a1 = new BasicState(); a1.ruleIndex = 0; atn.addState(a1);
-		BasicState a2 = new BasicState(); a2.ruleIndex = 0; atn.addState(a2);
+		BasicBlockStartState dec = addBlock(atn, 0, false);
+		BlockEndState be = dec.endState;
+		BasicState a1 = addBasic(atn, 0);
+		BasicState a2 = addBasic(atn, 0);
 		eps(atn.ruleToStartState[0], dec);
 		dec.addTransition(new PredicateTransition(a1, 0, 0, false));
 		eps(dec, a2);
-		atom(a1, be, 1); atom(a2, be, 2);
+		atom(a1, be, 1);
+		atom(a2, be, 2);
 		eps(be, atn.ruleToStopState[0]);
 		finalizeParserAtn(atn);
 
@@ -232,24 +246,19 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		ParserATNSimulator.PurePredicateMemo memo = new ParserATNSimulator.PurePredicateMemo();
 		memo.cseTable = cse;
 		memo.crossCache = cross;
-		// Pure pred (predIndex 0): memoizes into memo & cross
 		parser.pred0Result = true;
 		assertTrue(ParserPredicateSupport.evalPureMemo(memo, parser, new SemanticContext.Predicate(0, 0, false)));
-		assertTrue(ParserPredicateSupport.evalPureMemo(memo, parser, new SemanticContext.Predicate(0, 0, false))); // memo hit!
-		// Impure pred (predIndex 1 -> getSempredText returns null -> canonicalId == 0): hits cross.invalidate() (line 182!)
+		assertTrue(ParserPredicateSupport.evalPureMemo(memo, parser, new SemanticContext.Predicate(0, 0, false)));
 		parser.pred1Result = false;
 		assertFalse(ParserPredicateSupport.evalPureMemo(memo, parser, new SemanticContext.Predicate(0, 1, false)));
 
-		// 2. ParserPredicateSupport.handleNoViableAlt fast path (lines 542, 613!) with mixed outer & non-outer configs,
-		//    duplicate predicates for an alt (isDuplicatePredForAlt), and all-false fallback!
+		// 2. ParserPredicateSupport.handleNoViableAlt fast path (lines 542, 613!)
 		RuleStopState stop0 = atn.ruleToStopState[0];
-		RuleStopState stopAlt = new RuleStopState(); stopAlt.ruleIndex = 0; atn.addState(stopAlt);
+		RuleStopState stopAlt = addState(atn, new RuleStopState(), 0);
 		ATNConfigSet fastCfgs = new ATNConfigSet();
 		SemanticContext p0 = new SemanticContext.Predicate(0, 0, false);
 		SemanticContext p1 = new SemanticContext.Predicate(0, 1, false);
-		// Non-outer config (BasicState, reachesIntoOuterContext == false -> !isOuterConfig -> hits lines 542 & 613!)
 		fastCfgs.add(ATNConfig.create(a1, 1, PredictionContext.EMPTY_LOCAL, p0));
-		// Outer configs (RuleStopState -> isOuterConfig == true) for alt 1 (with duplicate p0 -> exercises isDuplicatePredForAlt!) and alt 2 (with p1)
 		ATNConfig o1a = ATNConfig.create(stop0, 1, PredictionContext.EMPTY_FULL, p0);
 		ATNConfig o1b = ATNConfig.create(stopAlt, 1, PredictionContext.EMPTY_FULL, new SemanticContext.Predicate(0, 0, false));
 		ATNConfig o2 = ATNConfig.create(stop0, 2, PredictionContext.EMPTY_FULL, p1);
@@ -262,13 +271,10 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		parser.pred0Result = false;
 		parser.pred1Result = true;
 		assertEquals(2, ParserPredicateSupport.handleNoViableAlt(sim, ts, 0, prevFast));
-		// All predicates false -> returns fallback lowest alt (1)
 		parser.pred1Result = false;
 		assertEquals(1, ParserPredicateSupport.handleNoViableAlt(sim, ts, 0, prevFast));
 
-		// 3. ParserPredicateSupport.handleNoViableAlt SLOW path (line 666!):
-		//    Alt 1 has TWO distinct PrecedencePredicates (distinctPrecCount >= 2 -> canEvalWithoutAbsorption == false!),
-		//    forcing evalPredicatedNoViableAltSlow -> predicates all fail -> falls through to return alts.nextSetBit(0) (line 666)!
+		// 3. ParserPredicateSupport.handleNoViableAlt SLOW path (line 666!)
 		ATNConfigSet slowCfgs = new ATNConfigSet();
 		SemanticContext prec5 = new SemanticContext.PrecedencePredicate(5);
 		SemanticContext prec9 = new SemanticContext.PrecedencePredicate(9);
@@ -277,10 +283,9 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		slowCfgs.add(ATNConfig.create(stop0, 2, PredictionContext.EMPTY_FULL, p1));
 		DFAState slowDfaSt = new DFAState(dfa, slowCfgs.clone(true));
 		SimulatorState prevSlow = new SimulatorState(ParserRuleContext.EMPTY, slowDfaSt, true, ParserRuleContext.EMPTY);
-		// Default precedence is 0, so prec5 (5<=0 false) & prec9 (9<=0 false) & p1 (false) all fail -> line 666 returns alt 1!
 		assertEquals(1, ParserPredicateSupport.handleNoViableAlt(sim, ts, 0, prevSlow));
 
-		// Also test Operator + second pred on same alt -> hasOperator && distinctCount >= 2 -> slow path with alt 2 passing!
+		// Operator + second pred on same alt -> slow path with alt 2 passing
 		ATNConfigSet opCfgs = new ATNConfigSet();
 		SemanticContext andPred = SemanticContext.and(p0, p1);
 		opCfgs.add(ATNConfig.create(stop0, 1, PredictionContext.EMPTY_FULL, andPred));
@@ -300,31 +305,26 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 
 	@Test
 	public void testSemanticContextAtnConfigSetAndArrayPredictionContextEdgeLines() {
-		// 1. SemanticContext lines 586, 759, 892!
+		// 1. SemanticContext lines 586, 759, 892
 		SemanticContext p1 = new SemanticContext.Predicate(0, 1, false);
 		SemanticContext p2 = new SemanticContext.Predicate(0, 2, false);
 		SemanticContext p3 = new SemanticContext.Predicate(0, 3, false);
 		SemanticContext p4 = new SemanticContext.Predicate(0, 4, false);
 
-		// and(OR(p1,p2), OR(p3,p4)): neither subsumes the other -> falls through line 586 to makeAndPair!
 		SemanticContext or12 = SemanticContext.or(p1, p2);
 		SemanticContext or34 = SemanticContext.or(p3, p4);
 		SemanticContext andOrs = SemanticContext.and(or12, or34);
 		assertTrue(andOrs instanceof SemanticContext.AND);
 
-		// and(AND(p1,p2), OR(p3,p4)): calls isAbsorbedBySet(or34, {p1,p2}, true) returning false (line 759!)
 		SemanticContext and12 = SemanticContext.and(p1, p2);
 		SemanticContext andWithOr = SemanticContext.and(and12, or34);
 		assertTrue(andWithOr instanceof SemanticContext.AND);
-		// Absorbed case: and(AND(p1,p2), OR(p1,p3)) -> absorbed, returns AND(p1,p2)!
 		SemanticContext or13 = SemanticContext.or(p1, p3);
 		assertEquals(and12, SemanticContext.and(and12, or13));
-		// Opposite subsumption: and(OR(p1,p2), OR(p1,p2,p3)) -> returns OR(p1,p2)!
 		SemanticContext or123 = SemanticContext.or(or12, p3);
 		assertEquals(or12, SemanticContext.and(or12, or123));
 		assertEquals(or12, SemanticContext.and(or123, or12));
 
-		// PrecedencePredicate min/max merging (line 892: both orders for AND and OR!)
 		SemanticContext prec2 = new SemanticContext.PrecedencePredicate(2);
 		SemanticContext prec5 = new SemanticContext.PrecedencePredicate(5);
 		assertEquals(prec2, SemanticContext.and(prec2, prec5));
@@ -332,8 +332,7 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		assertEquals(prec5, SemanticContext.or(prec2, prec5));
 		assertEquals(prec5, SemanticContext.or(prec5, prec2));
 
-		// 2. ATNConfigSet line 993: clearExplicitSemanticContext when two configs share (stateNumber, alt)
-		//    with distinct semantic contexts -> rebuild puts second into newly allocated unmerged list!
+		// 2. ATNConfigSet line 993: clearExplicitSemanticContext with shared (stateNumber, alt)
 		BasicState st = new BasicState();
 		st.stateNumber = 7;
 		ATNConfigSet cfgSet = new ATNConfigSet();
@@ -347,7 +346,6 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		assertFalse(cfgSet.isEmpty());
 
 		// 3. ArrayPredictionContext.equals commutative visited-pair cache (line 805!)
-		//    Build two deep DAG ArrayPredictionContexts with shared sub-branches that cause swapped (x,y)/(y,x) probes!
 		PredictionContext c1 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 1);
 		PredictionContext c2 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 2);
 		PredictionContext c3 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 3);
@@ -363,7 +361,6 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 			},
 			new int[] { 40, 50 });
 		assertTrue(top1.equals(top1Copy));
-		// Shared diamond where left child of x equals right child of y and vice versa -> hits (vx==y && vy==x)!
 		PredictionContext d1 = new ArrayPredictionContext(new PredictionContext[] { arrA, arrA }, new int[] { 40, 50 });
 		PredictionContext d2 = new ArrayPredictionContext(new PredictionContext[] { arrA, arrA }, new int[] { 40, 50 });
 		assertTrue(d1.equals(d2));
@@ -371,43 +368,44 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 
 	@Test
 	public void testPrecedenceLl1AnalyzerBranches() {
-		// Build a precedence rule (rule 0) with a StarLoopEntryState precedence decision whose arms:
-		//  - call a nullable helper rule (rule 1: eps | token 2) -> exercises nullOver/nullUnder follow walks (lines 344, 473!)
-		//  - match tokens 1, 3, and EOF (exercises tok >= MIN_USER_TOKEN_TYPE checks lines 508, 556!)
-		//  - loop back via StarLoopbackState so blockedWalked & auxVisited re-visit states (lines 756, 892!)
 		ATN atn = newParserAtn(2, 6);
-		RuleStartState r0 = atn.ruleToStartState[0], r1 = atn.ruleToStartState[1];
-		RuleStopState s0 = atn.ruleToStopState[0], s1 = atn.ruleToStopState[1];
+		RuleStartState r0 = atn.ruleToStartState[0];
+		RuleStartState r1 = atn.ruleToStartState[1];
+		RuleStopState s0 = atn.ruleToStopState[0];
+		RuleStopState s1 = atn.ruleToStopState[1];
 		r0.isPrecedenceRule = true;
 
 		// Rule 1: nullable helper (token 2 | eps)
-		BasicBlockStartState hDec = new BasicBlockStartState(); hDec.ruleIndex = 1; atn.addState(hDec);
-		BlockEndState hBe = new BlockEndState(); hBe.ruleIndex = 1; atn.addState(hBe);
-		hDec.endState = hBe; hBe.startState = hDec; atn.defineDecisionState(hDec);
-		BasicState hTok = new BasicState(); hTok.ruleIndex = 1; atn.addState(hTok);
-		eps(r1, hDec); eps(hDec, hTok); eps(hDec, hBe);
-		atom(hTok, hBe, 2); eps(hBe, s1);
+		BasicBlockStartState hDec = addBlock(atn, 1, false);
+		BlockEndState hBe = hDec.endState;
+		BasicState hTok = addBasic(atn, 1);
+		eps(r1, hDec);
+		eps(hDec, hTok);
+		eps(hDec, hBe);
+		atom(hTok, hBe, 2);
+		eps(hBe, s1);
 
-		// Rule 0: prefix atom(1) -> StarLoopEntryState (precedence decision with 2 transitions: StarBlockStartState, LoopEndState):
-		//   arm 1: PrecPred(2) -> call nullable r1 -> atom(3) -> BlockEndState -> StarLoopbackState -> StarLoopEntryState
-		//   arm 2: PrecPred(4) -> atom(4) -> BlockEndState -> StarLoopbackState -> StarLoopEntryState
-		//   exit: LoopEndState -> stop0
-		StarLoopEntryState sle = new StarLoopEntryState(); sle.ruleIndex = 0; sle.precedenceRuleDecision = true; atn.addState(sle);
-		StarBlockStartState sbs = new StarBlockStartState(); sbs.ruleIndex = 0; atn.addState(sbs);
-		BlockEndState sbe = new BlockEndState(); sbe.ruleIndex = 0; atn.addState(sbe);
-		sbs.endState = sbe; sbe.startState = sbs;
-		StarLoopbackState slb = new StarLoopbackState(); slb.ruleIndex = 0; atn.addState(slb);
-		LoopEndState le = new LoopEndState(); le.ruleIndex = 0; le.loopBackState = slb; atn.addState(le);
+		// Rule 0: prefix atom(1) -> StarLoopEntryState precedence decision
+		StarLoopEntryState sle = addState(atn, new StarLoopEntryState(), 0);
+		sle.precedenceRuleDecision = true;
+		StarBlockStartState sbs = addState(atn, new StarBlockStartState(), 0);
+		BlockEndState sbe = addState(atn, new BlockEndState(), 0);
+		sbs.endState = sbe;
+		sbe.startState = sbs;
+		StarLoopbackState slb = addState(atn, new StarLoopbackState(), 0);
+		LoopEndState le = addState(atn, new LoopEndState(), 0);
+		le.loopBackState = slb;
 		sle.loopBackState = slb;
 		atn.defineDecisionState(sle);
 		atn.defineDecisionState(sbs);
 
-		BasicState pref = new BasicState(); pref.ruleIndex = 0; atn.addState(pref);
-		eps(r0, pref); atom(pref, sle, 1);
+		BasicState pref = addBasic(atn, 0);
+		eps(r0, pref);
+		atom(pref, sle, 1);
 
-		BasicState arm1 = new BasicState(); arm1.ruleIndex = 0; atn.addState(arm1);
-		BasicState arm1Call = new BasicState(); arm1Call.ruleIndex = 0; atn.addState(arm1Call);
-		BasicState arm1After = new BasicState(); arm1After.ruleIndex = 0; atn.addState(arm1After);
+		BasicState arm1 = addBasic(atn, 0);
+		BasicState arm1Call = addBasic(atn, 0);
+		BasicState arm1After = addBasic(atn, 0);
 		eps(sle, sbs);
 		eps(sle, le);
 		eps(sbs, arm1);
@@ -416,8 +414,8 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		eps(s1, arm1After);
 		atom(arm1After, sbe, 3);
 
-		BasicState arm2 = new BasicState(); arm2.ruleIndex = 0; atn.addState(arm2);
-		BasicState arm2Tok = new BasicState(); arm2Tok.ruleIndex = 0; atn.addState(arm2Tok);
+		BasicState arm2 = addBasic(atn, 0);
+		BasicState arm2Tok = addBasic(atn, 0);
 		eps(sbs, arm2);
 		arm2.addTransition(new PrecedencePredicateTransition(arm2Tok, 4));
 		atom(arm2Tok, sbe, 4);
@@ -425,14 +423,13 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		eps(sbe, slb);
 		eps(le, s0);
 		eps(slb, sle);
-		eps(s0, slb); // loopback on stop0 so precedenceLoopbackStates is populated!
+		eps(s0, slb);
 
 		ATNDeserializationOptimizer.markPrecedenceDecisions(atn);
 		finalizeParserAtn(atn);
 		ATNStaticSummary summary = atn.getStaticSummary();
 		assertNotNull(summary);
 		assertNotNull(summary.precedenceSeedTemplates);
-		// On sle (enter=1, exit=2): prec 1 enters on tok 2/3/4; prec 3 blocks arm1 (exits=2 on tok 2/3, enters=1 on tok 4); prec 5 exits=2!
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(sle.decision, 1, 2));
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(sle.decision, 1, 3));
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(sle.decision, 1, 4));
@@ -440,7 +437,6 @@ public class TestCovAtnParserSimPredAndColdIter4 {
 		assertEquals(2, summary.getStaticPrecedenceLl1Alt(sle.decision, 3, 3));
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(sle.decision, 3, 4));
 		assertEquals(2, summary.getStaticPrecedenceLl1Alt(sle.decision, 5, 4));
-		// On sbs (arm1=1, arm2=2): prec 1 selects arm1 on tok 2/3 and arm2 on tok 4!
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(sbs.decision, 1, 2));
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(sbs.decision, 1, 3));
 		assertEquals(2, summary.getStaticPrecedenceLl1Alt(sbs.decision, 1, 4));

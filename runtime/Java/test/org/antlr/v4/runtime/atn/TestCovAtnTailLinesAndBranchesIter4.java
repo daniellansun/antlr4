@@ -387,4 +387,52 @@ public class TestCovAtnTailLinesAndBranchesIter4 {
 		reg.publishFlatTable(0, aotFlat);
 		assertEquals(FlatParserDfaTable.EDGE_MISS, FlatParserDfaTable.walkOrWarm(atn, dfa, aotFlat, filled, 2, 0));
 	}
+
+	@Test
+	public void testMintermsPredictionContextAndColdDfaRemainingBranches() {
+		// 1. LexerModeMintermsBuilder L79 (cursor > MAX_CODE_POINT via AtomTransition(0x10FFFF)),
+		//    L320 (RangeTransition covering full [0..MAX_CODE_POINT]),
+		//    L337 (SetTransition with clamped empty interval [-5..-1] where lo > hi)!
+		ATN mmAtn = newLexerAtn(1, 1, 4);
+		TokensStartState mmStart = mmAtn.modeToStartState.get(0);
+		RuleStartState mmRule = mmAtn.ruleToStartState[0];
+		RuleStopState mmStop = mmAtn.ruleToStopState[0];
+		eps(mmStart, mmRule);
+		mmRule.addTransition(new AtomTransition(mmStop, Character.MAX_CODE_POINT));
+		mmRule.addTransition(new RangeTransition(mmStop, 0, 100)); // lo == 0 && hi != MAX_CODE_POINT -> L320!
+		mmRule.addTransition(new RangeTransition(mmStop, 0, Character.MAX_CODE_POINT));
+		org.antlr.v4.runtime.misc.IntervalSet negSet = new org.antlr.v4.runtime.misc.IntervalSet();
+		negSet.add(-5, -1);
+		mmRule.addTransition(new SetTransition(mmStop, negSet));
+		LexerModeMinterms mm = LexerModeMintermsBuilder.build(mmAtn, 0);
+		assertNotNull(mm);
+		assertEquals(5, mm.mintermCount);
+		assertEquals(mm.mintermOf(0), mm.mintermOf(100));
+		assertTrue(mm.mintermOf(100) != mm.mintermOf(101));
+		assertTrue(mm.mintermOf(101) != mm.mintermOf(Character.MAX_CODE_POINT));
+
+		// 2. PredictionContext L399 (joinGeneral with context0.size() == 1 && context1.size() > 1 via custom subclass)
+		//    and L943 (EMPTY_LOCAL.toStrings(null, 0) where returnState != EMPTY_FULL_STATE_KEY && p.isEmpty())!
+		PredictionContext customSingle = new PredictionContext(7) {
+			@Override public int size() { return 1; }
+			@Override public boolean isEmpty() { return false; }
+			@Override public int findReturnState(int returnState) { return returnState == 7 ? 0 : -1; }
+			@Override public PredictionContext getParent(int index) { return PredictionContext.EMPTY_FULL; }
+			@Override public int getReturnState(int index) { return 7; }
+			@Override public boolean equals(Object o) { return o == this; }
+			@Override protected PredictionContext addEmptyContext() { return this; }
+			@Override protected PredictionContext removeEmptyContext() { return this; }
+			@Override public PredictionContext appendContext(int returnContext, PredictionContextCache contextCache) { return this; }
+			@Override public PredictionContext appendContext(PredictionContext suffix, PredictionContextCache contextCache) { return this; }
+			@Override public boolean hasEmpty() { return false; }
+		};
+		PredictionContext sA = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 8);
+		PredictionContext sB = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 9);
+		PredictionContext arr2 = new ArrayPredictionContext(new PredictionContext[] { sA, sB }, new int[] { 8, 9 });
+		PredictionContext joined = PredictionContext.join(customSingle, arr2);
+		assertEquals(3, joined.size());
+		String[] emptyLocalStrs = PredictionContext.EMPTY_LOCAL.toStrings(null, 0);
+		assertEquals(1, emptyLocalStrs.length);
+		assertEquals("[]", emptyLocalStrs[0]);
+	}
 }

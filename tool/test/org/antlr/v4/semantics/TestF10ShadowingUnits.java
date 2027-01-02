@@ -138,4 +138,67 @@ public class TestF10ShadowingUnits {
 			assertFalse("No PL304 expected when only earlier rule is non-greedy: " + l, l.contains("PL304"));
 		}
 	}
+
+	@Test
+	public void testIter4ShadowingNfaAndAnalyzerRemainingBranches() {
+		// 1. LexerShadowingNfa L197: disjoint char ranges sharing identical active edge set -> seen.containsKey(active) == true
+		LexerGrammar dupMintermLg = buildLexer(
+			"lexer grammar DupMt;\n" +
+			"R1 : [a-cf-h] ;\n" +
+			"R2 : [a-z] ;\n");
+		PerfLintReport dupRep = new PerfLintReport(dupMintermLg);
+		LexerRuleShadowingAnalyzer.analyzeMode(
+			dupMintermLg, "DEFAULT_MODE", dupMintermLg.modes.get("DEFAULT_MODE"), 64, dupRep);
+		assertTrue("R2 still matches [d-ei-z] outside R1, so no PL304 expected: " + dupRep.render(),
+			dupRep.render().isEmpty());
+
+		// 2. LexerShadowingNfa L317: synthetic transition with nextLocal == null
+		LexerGrammar nullNextLg = buildLexer("lexer grammar NullNext;\nA : 'a' ;\n");
+		Rule aRule = nullNextLg.getRule("A");
+		ATNState aStart = nullNextLg.atn.ruleToStartState[aRule.index];
+		org.antlr.v4.runtime.atn.EpsilonTransition nullNextTr =
+			new org.antlr.v4.runtime.atn.EpsilonTransition(nullNextLg.atn.ruleToStopState[aRule.index]);
+		nullNextTr.target = null;
+		aStart.addTransition(nullNextTr);
+		try {
+			LexerShadowingNfa.build(nullNextLg.atn, aRule);
+			org.junit.Assert.fail("expected NullPointerException on null epsilon target in pass 2");
+		}
+		catch (NullPointerException expected) {
+			org.junit.Assert.assertNotNull(expected);
+		}
+
+		// 3. LexerRuleShadowingAnalyzer L109: hasLaterCandidate == true but nfas.size() < 2 (first rule excluded via EOF)
+		LexerGrammar oneValidLg = buildLexer("lexer grammar OneValid;\nA : 'a' ;\nB : 'b' ;\n");
+		Rule rA = oneValidLg.getRule("A");
+		ATNState rAStart = oneValidLg.atn.ruleToStartState[rA.index];
+		while (rAStart.getNumberOfTransitions() > 0) {
+			rAStart.removeTransition(0);
+		}
+		rAStart.addTransition(
+			new RangeTransition(oneValidLg.atn.ruleToStopState[rA.index], Token.EOF, 'a'));
+		PerfLintReport oneRep = new PerfLintReport(oneValidLg);
+		LexerRuleShadowingAnalyzer.analyzeMode(
+			oneValidLg, "DEFAULT_MODE", oneValidLg.modes.get("DEFAULT_MODE"), 64, oneRep);
+		assertTrue(oneRep.render().isEmpty());
+
+		// 4. LexerRuleShadowingAnalyzer L211: candidate shares FIRST={'a'} with R1, enters product BFS,
+		//    but dead-ends before reaching accept state (sawCandAccept == false)
+		LexerGrammar deadCandLg = buildLexer("lexer grammar DeadCand;\nR1 : 'a' ;\nR2 : 'a' 'b' ;\n");
+		Rule r2 = deadCandLg.getRule("R2");
+		ATNState r2Start = deadCandLg.atn.ruleToStartState[r2.index];
+		ATNState r2Stop = deadCandLg.atn.ruleToStopState[r2.index];
+		org.antlr.v4.runtime.atn.BasicState r2Mid = new org.antlr.v4.runtime.atn.BasicState();
+		r2Mid.ruleIndex = r2.index;
+		deadCandLg.atn.addState(r2Mid);
+		while (r2Start.getNumberOfTransitions() > 0) {
+			r2Start.removeTransition(0);
+		}
+		r2Start.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(r2Mid, 'a'));
+		r2Mid.addTransition(new SetTransition(r2Stop, new IntervalSet()));
+		PerfLintReport deadRep = new PerfLintReport(deadCandLg);
+		LexerRuleShadowingAnalyzer.analyzeMode(
+			deadCandLg, "DEFAULT_MODE", deadCandLg.modes.get("DEFAULT_MODE"), 64, deadRep);
+		assertTrue("Unsatisfiable candidate must not emit PL304", deadRep.render().isEmpty());
+	}
 }

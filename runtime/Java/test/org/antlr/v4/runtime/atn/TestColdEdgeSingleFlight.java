@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.Assert.assertEquals;
@@ -568,5 +569,173 @@ public class TestColdEdgeSingleFlight {
 		}
 		assertSame(fastResult, followerOut.get());
 		assertTrue("at least one round must execute computation", fastComputations.get() >= 50);
+	}
+
+	@Test(timeout = 30000)
+	@SuppressWarnings("unchecked")
+	public void lockStepSlotCollisionCompleteRaceAndZeroSpinAwait() throws Exception {
+		final DFA dfa = newParserDfa(0);
+		final DFAState from = newState(dfa, 1);
+		final DFAState resState = newState(dfa, 2);
+		final int epoch = dfa.getClearEpoch();
+
+		// 1. awaitResult with spinBudget == 0L (L251 false via waitNanos == 0L)
+		final ColdEdgeSingleFlight zeroWaitSf = new ColdEdgeSingleFlight(1L);
+		ReflectTestSupport.setField(zeroWaitSf, "waitNanos", Long.valueOf(0L));
+		activateMultiThread(zeroWaitSf, dfa);
+		AtomicReferenceArray<ColdEdgeSingleFlight.InFlight> realSlots =
+			(AtomicReferenceArray<ColdEdgeSingleFlight.InFlight>) ReflectTestSupport.getField(zeroWaitSf, "slots");
+		ColdEdgeSingleFlight.InFlight uncompleted =
+			new ColdEdgeSingleFlight.InFlight(dfa, from, 91, epoch, -99L, 0, realSlots);
+		assertNull(ReflectTestSupport.invoke(zeroWaitSf, "awaitResult",
+			new Class<?>[] { ColdEdgeSingleFlight.InFlight.class, DFA.class, int.class }, uncompleted, dfa, epoch));
+
+		// 2. Lock-step 2-thread slot-collision enterOrJoin race (L201/L204) and complete() race (L225-226)
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.MILLISECONDS.toNanos(50));
+		activateMultiThread(sf, dfa);
+		final int symA = 10;
+		final int targetSlot = ColdEdgeSingleFlight.slotIndex(dfa, from, symA, epoch);
+		int symB = symA + 1;
+		while (ColdEdgeSingleFlight.slotIndex(dfa, from, symB, epoch) != targetSlot) {
+			symB++;
+		}
+		final int collidingSymB = symB;
+		final int rounds = 512;
+		final AtomicInteger step = new AtomicInteger(-1);
+		final AtomicInteger ready = new AtomicInteger(0);
+		final AtomicBoolean stop = new AtomicBoolean(false);
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final ColdEdgeSingleFlight.InFlight[] compFlights = new ColdEdgeSingleFlight.InFlight[rounds];
+		@SuppressWarnings("unchecked")
+		final AtomicReferenceArray<ColdEdgeSingleFlight.InFlight> sfSlots =
+			(AtomicReferenceArray<ColdEdgeSingleFlight.InFlight>) ReflectTestSupport.getField(sf, "slots");
+		for (int r = 0; r < rounds; r++) {
+			compFlights[r] = new ColdEdgeSingleFlight.InFlight(dfa, from, 500 + r, epoch, -99L, targetSlot, sfSlots);
+		}
+		Thread peer = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int r = 0; r < rounds; r++) {
+						ready.incrementAndGet();
+						while (step.get() < r && !stop.get() && err.get() == null
+								&& !Thread.currentThread().isInterrupted()) {
+							Thread.yield();
+						}
+						if (stop.get() || err.get() != null || Thread.currentThread().isInterrupted()) {
+							return;
+						}
+						Object tok = sf.enterOrJoin(dfa, from, collidingSymB, epoch);
+						if (tok instanceof ColdEdgeSingleFlight.InFlight) {
+							sf.complete((ColdEdgeSingleFlight.InFlight) tok, resState);
+						}
+						sf.complete(compFlights[r], resState);
+					}
+				}
+				catch (Throwable t) {
+					err.compareAndSet(null, t);
+				}
+			}
+		});
+		peer.start();
+		boolean hung = false;
+		try {
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			for (int r = 0; r < rounds; r++) {
+				while (ready.get() < r + 1 && System.nanoTime() - dl < 0L && err.get() == null) {
+					Thread.yield();
+				}
+				if (ready.get() < r + 1) {
+					fail("timed out waiting for lock-step peer at round " + r + " (err=" + err.get() + ")");
+				}
+				step.set(r);
+				Object tok = sf.enterOrJoin(dfa, from, symA, epoch);
+				if (tok instanceof ColdEdgeSingleFlight.InFlight) {
+					sf.complete((ColdEdgeSingleFlight.InFlight) tok, resState);
+				}
+				sf.complete(compFlights[r], resState);
+			}
+			peer.join(15_000L);
+		}
+		finally {
+			stop.set(true);
+			hung = peer.isAlive();
+			if (hung) {
+				peer.interrupt();
+				try {
+					peer.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("lock-step single-flight peer hung", hung);
+		if (err.get() != null) throw new AssertionError(err.get());
+
+		// 3. First-thread CAS race on ensureMultiThreadSlots (L324) across 64 fresh instances
+		final ColdEdgeSingleFlight[] fresh = new ColdEdgeSingleFlight[64];
+		for (int i = 0; i < fresh.length; i++) {
+			fresh[i] = new ColdEdgeSingleFlight(TimeUnit.MILLISECONDS.toNanos(20));
+		}
+		step.set(-1);
+		ready.set(0);
+		final AtomicBoolean stopTid = new AtomicBoolean(false);
+		Thread tidPeer = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					for (int i = 0; i < fresh.length; i++) {
+						ready.incrementAndGet();
+						while (step.get() < i && !stopTid.get() && err.get() == null
+								&& !Thread.currentThread().isInterrupted()) {
+							Thread.yield();
+						}
+						if (stopTid.get() || err.get() != null || Thread.currentThread().isInterrupted()) {
+							return;
+						}
+						Object t = fresh[i].enterOrJoin(dfa, from, 1, epoch);
+						if (t instanceof ColdEdgeSingleFlight.InFlight) {
+							fresh[i].complete((ColdEdgeSingleFlight.InFlight) t, resState);
+						}
+					}
+				}
+				catch (Throwable t) {
+					err.compareAndSet(null, t);
+				}
+			}
+		});
+		tidPeer.start();
+		boolean tidHung = false;
+		try {
+			long dl = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+			for (int i = 0; i < fresh.length; i++) {
+				while (ready.get() < i + 1 && System.nanoTime() - dl < 0L && err.get() == null) {
+					Thread.yield();
+				}
+				if (ready.get() < i + 1) {
+					fail("timed out waiting for tid CAS peer at round " + i + " (err=" + err.get() + ")");
+				}
+				step.set(i);
+				Object t = fresh[i].enterOrJoin(dfa, from, 2, epoch);
+				if (t instanceof ColdEdgeSingleFlight.InFlight) {
+					fresh[i].complete((ColdEdgeSingleFlight.InFlight) t, resState);
+				}
+			}
+			tidPeer.join(15_000L);
+		}
+		finally {
+			stopTid.set(true);
+			tidHung = tidPeer.isAlive();
+			if (tidHung) {
+				tidPeer.interrupt();
+				try {
+					tidPeer.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("tid CAS racer hung", tidHung);
+		if (err.get() != null) throw new AssertionError(err.get());
 	}
 }

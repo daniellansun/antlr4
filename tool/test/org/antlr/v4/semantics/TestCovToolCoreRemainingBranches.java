@@ -34,6 +34,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -173,7 +174,9 @@ public class TestCovToolCoreRemainingBranches {
 		BasicState o1 = new BasicState(); o1.ruleIndex = orphanRuleIdx;
 		BasicState o2 = new BasicState(); o2.ruleIndex = orphanRuleIdx;
 		BasicState oEnd = new BasicState(); oEnd.ruleIndex = orphanRuleIdx;
-		g.atn.addState(orphanDec); g.atn.addState(o1); g.atn.addState(o2); g.atn.addState(oEnd);
+		for (org.antlr.v4.runtime.atn.ATNState st : new org.antlr.v4.runtime.atn.ATNState[] { orphanDec, o1, o2, oEnd }) {
+			g.atn.addState(st);
+		}
 		orphanDec.addTransition(new EpsilonTransition(o1));
 		orphanDec.addTransition(new EpsilonTransition(o2));
 		o1.addTransition(new AtomTransition(oEnd, 1));
@@ -287,6 +290,414 @@ public class TestCovToolCoreRemainingBranches {
 		List<String> zLines = zRep.render();
 		assertEquals(1, zLines.size());
 		assertTrue(zLines.get(0).contains("PL104") && zLines.get(0).contains("a") && zLines.get(0).contains("b") && zLines.get(0).contains("c"));
+	}
+
+	@Test
+	public void testLookaheadCliffAndLexerShadowingRemainingBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. LookaheadCliffLint remaining branches:
+		//    - L185: > MAX_SLL2_COLLISION_TOKENS (128) AND collisions containing EOF
+		//    - L127/L132: look == null fallback to ll1.LOOK
+		//    - L333: 3-alt block where 3rd alt doesn't intersect collisions
+		//    - L376: > MAX_PREFIX_EPSILON_HOPS (16) chain of epsilon states
+		//    - L410: two arms pointing to same target state in checkDecisionPredicates
+		//    - L432: depth > 0 context-dependent predicate skipped
+		//    - L490-497: LeftRecursiveRule with 0-child originalAST / null originalAST / null rule.ast
+		StringBuilder bigColl = new StringBuilder("parser grammar BigSll2;\ntokens { ");
+		for (int i = 1; i <= 135; i++) {
+			if (i > 1) bigColl.append(", ");
+			bigColl.append("T").append(i);
+		}
+		bigColl.append(" }\nr : sub T133 | sub T134 | T135 ;\nsub : ");
+		for (int i = 1; i <= 132; i++) {
+			if (i > 1) bigColl.append(" | ");
+			bigColl.append("T").append(i);
+		}
+		bigColl.append(" ;\n");
+		Grammar gBigColl = process(bigColl.toString(), eq);
+		PerfLintReport bigRep = new PerfLintReport(gBigColl);
+		new LookaheadCliffLint().run(gBigColl, bigRep);
+		assertFalse(bigRep.render().isEmpty());
+
+		Grammar gCliffDeep = process(
+			"grammar CliffDeep2;\n" +
+			"eofColl : ('a' | ) 'b' | 'b' ;\n" +
+			"deepPred : callee[1] 'x' | 'y' ;\n" +
+			"callee[int k] : {$k > 0}? 'z' ;\n" +
+			"diam : ('a' | 'a') 'x' | 'a' 'y' ;\n", eq);
+		BasicBlockStartState hopDec = new BasicBlockStartState();
+		hopDec.ruleIndex = 0; hopDec.decision = gCliffDeep.atn.decisionToState.size();
+		BasicState hCur = new BasicState(); hCur.ruleIndex = 0;
+		gCliffDeep.atn.addState(hopDec); gCliffDeep.atn.addState(hCur);
+		hopDec.addTransition(new EpsilonTransition(hCur));
+		hopDec.addTransition(new EpsilonTransition(hCur)); // same target state twice -> L410!
+		for (int i = 0; i < 18; i++) {
+			BasicState nxt = new BasicState();
+			nxt.ruleIndex = 0;
+			gCliffDeep.atn.addState(nxt);
+			hCur.addTransition(new EpsilonTransition(nxt));
+			hCur = nxt;
+		}
+		hCur.addTransition(new AtomTransition(gCliffDeep.atn.ruleToStopState[0], 1));
+		gCliffDeep.atn.decisionToState.add(hopDec);
+		gCliffDeep.decisionLOOK.set(0, null); // L127 fallback
+		PerfLintReport cdRep = new PerfLintReport(gCliffDeep);
+		new LookaheadCliffLint().run(gCliffDeep, cdRep);
+		assertEquals("Expected 3 PL101 advisories on CliffDeep2: " + cdRep.render(), 3, cdRep.render().size());
+		assertTrue("Expected SLL(2) PL101 advisory on diam: " + cdRep.render(),
+			cdRep.render().toString().contains("PL101") && cdRep.render().toString().contains("in rule diam"));
+
+		Grammar gLrCliff = process("grammar LrCl; e : e '+' e | 'a' 'x' | 'a' 'y' ;", eq);
+		org.antlr.v4.tool.LeftRecursiveRule lr = (org.antlr.v4.tool.LeftRecursiveRule) gLrCliff.getRule("e");
+		org.antlr.v4.tool.ast.RuleAST origSaved = lr.getOriginalAST();
+		java.lang.reflect.Field origF = org.antlr.v4.tool.LeftRecursiveRule.class.getDeclaredField("originalAST");
+		origF.setAccessible(true);
+		origF.set(lr, new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE)); // 0 children -> L492 false!
+		PerfLintReport lrEmptyOrigRep = new PerfLintReport(gLrCliff);
+		new LookaheadCliffLint().run(gLrCliff, lrEmptyOrigRep);
+		assertTrue("Expected PL101 on left-recursive rule e with empty originalAST: " + lrEmptyOrigRep.render(),
+			lrEmptyOrigRep.render().toString().contains("PL101"));
+		origF.set(lr, null);
+		lr.ast = null;
+		PerfLintReport lrNullOrigRep = new PerfLintReport(gLrCliff);
+		new LookaheadCliffLint().run(gLrCliff, lrNullOrigRep);
+		assertTrue("Expected PL101 on left-recursive rule e with null originalAST/ast: " + lrNullOrigRep.render(),
+			lrNullOrigRep.render().toString().contains("PL101"));
+		origF.set(lr, origSaved);
+
+		// 2. LexerShadowingNfa L292-293 (startId < 0 at exact 512 state cap!) + L115/L151/L160/L165/L170/L176/L279/L285/L375/L379
+		org.antlr.v4.tool.LexerGrammar lexBase = (org.antlr.v4.tool.LexerGrammar) process(
+			"lexer grammar ShDeep;\n" +
+			"REC : F ;\n" +
+			"fragment F : 'a' F? ;\n" +
+			"OK : 'z' ;\n", eq);
+		assertNull(LexerShadowingNfa.build(lexBase.atn, lexBase.getRule("REC")));
+		assertNull(LexerShadowingNfa.build(lexBase.atn, new org.antlr.v4.tool.Rule(lexBase, "OOB", null, 999)));
+
+		// Exact 512-state rule 0 calling fragment rule 1 -> rule 1's b.addState() returns -1 -> hits L292-293!
+		ATN capAtn = new ATN(ATNType.LEXER, 128);
+		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
+		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0;
+		RuleStartState r1Start = new RuleStartState(); r1Start.ruleIndex = 1;
+		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1;
+		r0Start.stopState = r0Stop; r1Start.stopState = r1Stop;
+		capAtn.addState(r0Start);
+		org.antlr.v4.runtime.atn.ATNState prev = r0Start;
+		for (int i = 0; i < LexerShadowingNfa.MAX_RULE_NFA_STATES - 2; i++) {
+			BasicState bs = new BasicState(); bs.ruleIndex = 0;
+			capAtn.addState(bs);
+			prev.addTransition(new AtomTransition(bs, 'a'));
+			prev = bs;
+		}
+		capAtn.addState(r0Stop);
+		capAtn.addState(r1Start);
+		capAtn.addState(r1Stop);
+		prev.addTransition(new RuleTransition(r1Start, 1, 0, r0Stop));
+		r1Start.addTransition(new AtomTransition(r1Stop, 'b'));
+		capAtn.ruleToStartState = new RuleStartState[] { r0Start, r1Start };
+		capAtn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop };
+		assertNull("512-state caller invoking fragment must abort at startId < 0 (L293)",
+			LexerShadowingNfa.build(capAtn, new org.antlr.v4.tool.Rule(lexBase, "CAP512", null, 0)));
+
+		capAtn.ruleToStopState[1] = null;
+		assertNull(LexerShadowingNfa.build(capAtn, new org.antlr.v4.tool.Rule(lexBase, "NULLSTOP", null, 1)));
+
+		ATN mtAtn = new ATN(ATNType.LEXER, 128);
+		RuleStartState mStart = new RuleStartState(); mStart.ruleIndex = 0;
+		RuleStopState mStop = new RuleStopState(); mStop.ruleIndex = 0;
+		mStart.stopState = mStop;
+		mtAtn.addState(mStart); mtAtn.addState(mStop);
+		mtAtn.ruleToStartState = new RuleStartState[] { mStart };
+		mtAtn.ruleToStopState = new RuleStopState[] { mStop };
+		mStart.addTransition(new AtomTransition(mStop, -2));
+		mStart.addTransition(new AtomTransition(mStop, Character.MAX_CODE_POINT + 1));
+		mStart.addTransition(new org.antlr.v4.runtime.atn.RangeTransition(mStop, 10, 5));
+		mStart.addTransition(new org.antlr.v4.runtime.atn.SetTransition(mStop, null));
+		mStart.addTransition(new org.antlr.v4.runtime.atn.SetTransition(mStop, org.antlr.v4.runtime.misc.IntervalSet.of(-5, -2)));
+		mStart.addTransition(new org.antlr.v4.runtime.atn.Transition(mStop) {
+			@Override public int getSerializationType() { return 0; }
+			@Override public boolean matches(int s, int min, int max) { return false; }
+		});
+		LexerShadowingNfa mtNfa = LexerShadowingNfa.build(mtAtn, new org.antlr.v4.tool.Rule(lexBase, "MT", null, 0));
+		assertNotNull(mtNfa);
+		LexerShadowingNfa.buildMintermTransitions(java.util.Collections.singletonList(mtNfa));
+
+		java.lang.reflect.Method eofM = LexerShadowingNfa.class.getDeclaredMethod("matchesEof", org.antlr.v4.runtime.atn.Transition.class);
+		eofM.setAccessible(true);
+		assertEquals(Boolean.FALSE, eofM.invoke(null, new org.antlr.v4.runtime.atn.RangeTransition(mStop, -5, -2)));
+	}
+
+	@Test
+	public void testBasicSemanticCheckEngineAndPurityTransitiveBranches() {
+		// 1. BasicSemanticCheckEngine remaining branches:
+		//    - L319-322 (@bad without action block on non-parameterized rule), L483-487 (transitive baseContext),
+		//    - L519/L536/L544 (baseContext alt-label group mismatch + rule.ast == null),
+		//    - L651 (duplicate import), L691 (uppercase rule in parser grammar),
+		//    - L752 (lexer command inside nested block & multi-alt rule), L835/L857 (lexer rule option + null value)
+		String[] bscGrammars = {
+			"grammar BadAtRule; r @bad : 'a' ;",
+			"grammar BaseCtxTrans; a : 'a' ; b options { baseContext = a; } : 'b' ; c options { baseContext = b; } : 'c' ;",
+			"grammar BaseCtxLbl; a : 'a' #LblA | 'b' #LblB ; b options { baseContext = a; } : 'c' ;",
+			"grammar DupImp; import A; import B; s : 'a' ;",
+			"parser grammar UpperInP; BAD : 'a' ; s : 'a' ;",
+			"lexer grammar LexCmdPos; A : ('a' -> skip) ; B : 'b' -> skip | 'c' ;",
+			"lexer grammar LexRuleOpt; A options { caseInsensitive = true; } : 'a' ; B options { bogus = 1; } : 'b' ;"
+		};
+		for (int i = 0; i < bscGrammars.length; i++) {
+			ErrorQueue q = new ErrorQueue();
+			Grammar bg = process(bscGrammars[i], q);
+			assertNotNull(bg);
+			if (i != 6) {
+				assertFalse("expected diagnostic for BasicSemanticCheckEngine case " + i, q.errors.isEmpty() && q.warnings.isEmpty());
+			}
+		}
+
+		// Direct BasicSemanticCheckEngine L317 (actions == null), L319-322 (null item, empty AT, non-ActionAST child),
+		// L519 (empty altLabels list), L544 (rule.ast == null), L648/L651/L654 (checkNumPrequels nulls), L857 (valueAST == null)
+		ErrorQueue bscUnitEq = new ErrorQueue();
+		Grammar bscUnitG = process("grammar BscU; s : 'a' ;", bscUnitEq);
+		assertTrue("Base grammar should have 0 errors", bscUnitEq.errors.isEmpty());
+		BasicSemanticCheckEngine bsce = new BasicSemanticCheckEngine(bscUnitG, new RuleCollectorData(bscUnitG));
+		org.antlr.v4.tool.ast.GrammarAST sId = (org.antlr.v4.tool.ast.GrammarAST) bscUnitG.getRule("s").ast.getChild(0);
+		bsce.discoverRule(bscUnitG.getRule("s").ast, sId, null, null, null, null, null, null, null, null);
+		org.antlr.v4.tool.ast.GrammarAST emptyAt = new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		org.antlr.v4.tool.ast.GrammarAST bad2At = new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		bad2At.addChild(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "init")));
+		bad2At.addChild(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.SEMI, ";")));
+		bsce.discoverRule(bscUnitG.getRule("s").ast, sId, null, null, null, null, null, null,
+			java.util.Arrays.asList(null, emptyAt, bad2At), null);
+		bsce.checkNumPrequels(null, null, null);
+		assertEquals("Malformed @ actions on non-parameterized rule must emit 2 SYNTAX_ERRORs: " + bscUnitEq.errors,
+			2, bscUnitEq.errors.size());
+		bsce.checkOptions(bscUnitG.ast, new CommonToken(ANTLRParser.ID, Grammar.CASE_INSENSITIVE_OPTION_NAME), null);
+		bsce.checkOptions(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.RULE, "RULE")),
+			new CommonToken(ANTLRParser.ID, "bogusRuleOpt"), null);
+		assertEquals("Expected 1 additional option diagnostic from bogusRuleOpt (total 3)",
+			3, bscUnitEq.errors.size() + bscUnitEq.warnings.size());
+
+		// 2. ActionPredicatePurityLint L96-97/L127-129/L160/L212/L291 & PredicatePurityAnalyzer L266/L284-296/L326/L355/L377/L384
+		Grammar decAndTransG = process(
+			"grammar DecTrans;\n" +
+			"top : 'a' ('b' mid | 'c' 'd') | 'a' 'z' ;\n" +
+			"mid : epsRule leaf ;\n" +
+			"epsRule : ;\n" +
+			"leaf : 'x' { --cnt; ++cnt; } { cnt > 0 }? | ({ cnt > 0 }? 'y')+ ;\n", new ErrorQueue());
+		PerfLintReport dtRep = new PerfLintReport(decAndTransG);
+		new ActionPredicatePurityLint().run(decAndTransG, dtRep);
+		assertFalse("expected PL108/PL109 on DecTrans", dtRep.render().isEmpty());
+		boolean[] reaches = PredicatePurityAnalyzer.computeRuleReachesPostPred(decAndTransG);
+		assertTrue("mid should transitively reach leaf post-predicate", reaches[decAndTransG.getRule("mid").index]);
+
+		// LookaheadCliffLint L253/L261 (collectAfterToken RuleStopState with non-empty cur.ctx via nullable callee)
+		// & L432 (duplicate predIndex reached via two paths) & PredicatePurityAnalyzer edge guards
+		Grammar gNullableStep = process(
+			"grammar NullStep;\n" +
+			"s : (sub | sub) 'x' | 'a' 'y' ;\n" +
+			"sub : 'a' | ;\n" +
+			"pRule : ({p1()}? 'x' | 'y') | ({p1()}? 'x' | 'z') ;\n", new ErrorQueue());
+		PerfLintReport nsRep = new PerfLintReport(gNullableStep);
+		new LookaheadCliffLint().run(gNullableStep, nsRep);
+		assertTrue("Expected PL101 and PL105 lookahead advisories on NullStep: " + nsRep.render(),
+			nsRep.render().toString().contains("PL101") && nsRep.render().toString().contains("PL105"));
+
+		// PredicatePurityAnalyzer null/OOB/empty guards (L266, L284-287, L296, L377, L430, L682)
+		Grammar ppaEdge = process("grammar PpaEdge; s : 'a' {ok()}? | 'b' ;", new ErrorQueue());
+		ppaEdge.atn.states.add(null);
+		BasicState negState = new BasicState();
+		negState.ruleIndex = -1;
+		ppaEdge.atn.addState(negState);
+		BasicBlockStartState negRuleDec = new BasicBlockStartState(); negRuleDec.ruleIndex = -1;
+		negRuleDec.addTransition(new EpsilonTransition(negState));
+		negRuleDec.addTransition(new EpsilonTransition(negState));
+		ppaEdge.atn.addState(negRuleDec);
+		ppaEdge.atn.decisionToState.add(negRuleDec);
+		ppaEdge.atn.decisionToState.add(null);
+		assertTrue(PredicatePurityAnalyzer.check(ppaEdge) >= 1);
+		ppaEdge.atn.ruleToStartState = null;
+		assertEquals(0, PredicatePurityAnalyzer.computeRuleReachesPostPred(ppaEdge).length);
+		ppaEdge.atn = null;
+		assertEquals(0, PredicatePurityAnalyzer.computeRuleReachesPostPred(ppaEdge).length);
+	}
+
+	@Test
+	public void testIter4SemanticPipelineSymbolChecksAndActionsBranches() throws Exception {
+		// 1. SemanticPipeline:
+		//    - L175 & L179: hasDollar with ActionAST(token==null) and ActionAST(token text==null)
+		//    - L299: identifyStartRules referencing undefined rule (g.getRule(name) == null)
+		//    - L313: assignLexerTokenTypes with lowercase token name in tokens { lowerTok }
+		//    - L346: conflicting string literals across two lexer rules with edge values in stringLiteralToTypeMap
+		//    - L488: assignChannelTypes on non-LexerGrammar
+		java.lang.reflect.Method hasDollarM = SemanticPipeline.class.getDeclaredMethod(
+			"hasDollar", org.antlr.v4.tool.ast.ActionAST.class);
+		hasDollarM.setAccessible(true);
+		org.antlr.v4.tool.ast.ActionAST nullTokAct = new org.antlr.v4.tool.ast.ActionAST(new CommonToken(ANTLRParser.ACTION, "{}"));
+		nullTokAct.token = null;
+		assertEquals(Boolean.FALSE, hasDollarM.invoke(null, nullTokAct));
+		org.antlr.v4.tool.ast.ActionAST nullTextAct = new org.antlr.v4.tool.ast.ActionAST(new CommonToken(ANTLRParser.ACTION, (String) null));
+		assertEquals(Boolean.FALSE, hasDollarM.invoke(null, nullTextAct));
+
+		ErrorQueue spEq = new ErrorQueue();
+		Grammar undefRefG = process("grammar UndefRef;\ns : undefRule ;\n", spEq);
+		assertFalse(spEq.errors.isEmpty());
+		assertNotNull(undefRefG);
+
+		// assignLexerTokenTypes with lowercase name in tokensDefs (L313) & conflicting literals (L346)
+		org.antlr.v4.tool.LexerGrammar lexConf = (org.antlr.v4.tool.LexerGrammar) process(
+			"lexer grammar LexConf;\nA : 'x' ;\nB : 'x' ;\n", new ErrorQueue());
+		SemanticPipeline lexSp = new SemanticPipeline(lexConf);
+		// identifyStartRules with undefined rule ref (L299!)
+		java.lang.reflect.Method idStartM = SemanticPipeline.class.getDeclaredMethod("identifyStartRules", List.class);
+		idStartM.setAccessible(true);
+		idStartM.invoke(lexSp, java.util.Collections.singletonList(
+			new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "noSuchRule"))));
+		org.antlr.v4.tool.ast.GrammarAST lowerDef = new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "lowerName"));
+		// Case a: value == null (stringLiteralToTypeMap maps "'x'" -> null)
+		lexConf.stringLiteralToTypeMap.put("'x'", null);
+		lexSp.assignLexerTokenTypes(lexConf, java.util.Collections.singletonList(lowerDef));
+		// Case b: value == 0 (value > 0 false)
+		lexConf.stringLiteralToTypeMap.put("'x'", Integer.valueOf(0));
+		lexSp.assignLexerTokenTypes(lexConf, java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList());
+		// Case c: value >= typeToStringLiteralList.size()
+		lexConf.stringLiteralToTypeMap.put("'x'", Integer.valueOf(9999));
+		lexSp.assignLexerTokenTypes(lexConf, java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList());
+		// Case d: value valid index but typeToStringLiteralList.get(value) != "'x'"
+		while (lexConf.typeToStringLiteralList.size() <= 1) {
+			lexConf.typeToStringLiteralList.add(null);
+		}
+		lexConf.typeToStringLiteralList.set(1, "'other'");
+		lexConf.stringLiteralToTypeMap.put("'x'", Integer.valueOf(1));
+		lexSp.assignLexerTokenTypes(lexConf, java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList());
+		assertFalse(lexConf.stringLiteralToTypeMap.containsKey("'x'"));
+
+		// assignChannelTypes on parser (non-LexerGrammar) hits L488 false!
+		Grammar parserChanG = process("parser grammar PChan;\ns : 'a' ;\n", new ErrorQueue());
+		SemanticPipeline pSp = new SemanticPipeline(parserChanG);
+		java.lang.reflect.Method assignChM = SemanticPipeline.class.getDeclaredMethod("assignChannelTypes", Grammar.class, List.class);
+		assignChM.setAccessible(true);
+		assignChM.invoke(pSp, parserChanG, java.util.Collections.singletonList(
+			new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "CUSTOM_CH"))));
+		assertTrue(parserChanG.channelNameToValueMap.containsKey("CUSTOM_CH"));
+
+		// 2. SymbolChecks:
+		//    - L287: label conflict where 2nd rule label references undefined rule (x=a x=undef)
+		//    - L352: getBaseContextRule when baseRule not in nameToRuleMap (direct checkForLabelConflicts without process())
+		//    - L491 & L530: checkForTokensConflicts with autogenerated token (empty getSingleTokenValues) & 2-child alt ('a' 'b')
+		//    - L607 & L612: checkRuleArgs with undefined rule WITH arg and WITHOUT arg
+		ErrorQueue scEq = new ErrorQueue();
+		Tool scTool = ToolTestSupport.newQuietTool(scEq);
+		Grammar scUndefG = scTool.createGrammar(scTool.parse("ScUndef.g4", new ANTLRStringStream(
+			"grammar ScUndef;\n" +
+			"a : 'a' ;\n" +
+			"b : x=undefA x=a y=a y=undefB z=undefA[1] undefB ;\n")));
+		scUndefG.fileName = "ScUndef.g4";
+		RuleCollector scRc = new RuleCollector(scUndefG);
+		scRc.process(scUndefG.ast);
+		for (org.antlr.v4.tool.Rule r : scRc.rules.values()) {
+			scUndefG.defineRule(r);
+		}
+		SymbolCollector scCol = new SymbolCollector(scUndefG);
+		scCol.process(scUndefG.ast);
+		SymbolChecks scUndefChk = new SymbolChecks(scUndefG, scCol);
+		scUndefChk.checkForLabelConflicts(scUndefG.rules.values()); // hits g.getRule(prev)==null & g.getRule(cur)==null (L287!)
+		scUndefChk.checkRuleArgs(scUndefG, scCol.rulerefs);          // hits r==null with arg & without arg (L607, L612!)
+		assertFalse(scEq.errors.isEmpty());
+
+		Grammar scBaseG = process("grammar ScBase;\na : 'a' ;\nb options { baseContext = a; } : 'b' ;\n", new ErrorQueue());
+		SymbolChecks directSc = new SymbolChecks(scBaseG, new SymbolCollector(scBaseG));
+		// Calling checkForLabelConflicts directly leaves nameToRuleMap empty -> exercises g.getRule(baseContext) fallback (L352)!
+		directSc.checkForLabelConflicts(scBaseG.rules.values());
+		java.lang.reflect.Method getBaseM = SymbolChecks.class.getDeclaredMethod("getBaseContextRule", org.antlr.v4.tool.Rule.class);
+		getBaseM.setAccessible(true);
+		SymbolChecks nullGSc = new SymbolChecks(scBaseG, new SymbolCollector(scBaseG));
+		nullGSc.g = null;
+		assertEquals(null, getBaseM.invoke(nullGSc, scBaseG.getRule("b")));
+
+		// checkForTokensConflicts L491 (size == 0 from tokenStartIndex == -1) & L530 (2-child alt where child(0) is TerminalAST)
+		ErrorQueue tokConfEq = new ErrorQueue();
+		org.antlr.v4.tool.LexerGrammar tokConfLg = (org.antlr.v4.tool.LexerGrammar) process(
+			"lexer grammar TokConf;\n" +
+			"PAIR : 'a' 'b' ;\n" +
+			"AUTO : 'c' ;\n", tokConfEq);
+		tokConfLg.getRule("AUTO").alt[1].ast.setTokenStartIndex(-1);
+		SymbolChecks tokSc = new SymbolChecks(tokConfLg, new SymbolCollector(tokConfLg));
+		tokSc.checkForUnreachableTokens(tokConfLg);
+		assertTrue("Distinct lexer rules PAIR and AUTO must report zero unreachable-token warnings: " + tokConfEq.warnings,
+			tokConfEq.warnings.isEmpty());
+
+		// 3. BasicSemanticCheckEngine L487: targetRule with baseContext field != name (no AST option)
+		ErrorQueue bscBaseEq = new ErrorQueue();
+		Grammar bscBaseG = process(
+			"grammar BscBase;\n" +
+			"rootR : 'a' ;\n" +
+			"mid2 : 'c' ;\n" +
+			"c2 options { baseContext = mid2; } : 'e' ;\n", bscBaseEq);
+		assertTrue("Pre-mutation BscBase grammar should have 0 errors", bscBaseEq.errors.isEmpty());
+		// Set mid2's baseContext without AST option -> L487 !targetRule.name.equals(targetRule.getBaseContext())!
+		java.lang.reflect.Field bcField = org.antlr.v4.tool.Rule.class.getDeclaredField("baseContext");
+		bcField.setAccessible(true);
+		bcField.set(bscBaseG.getRule("mid2"), "rootR");
+		RuleCollectorData bscRcd = new RuleCollectorData(bscBaseG);
+		bscRcd.rules.putAll(bscBaseG.rules);
+		BasicSemanticCheckEngine bscCheck = new BasicSemanticCheckEngine(bscBaseG, bscRcd);
+		bscCheck.finishGrammar(bscBaseG.ast, null);
+		assertEquals("Expected BASE_CONTEXT_CANNOT_BE_TRANSITIVE error for c2", 1, bscBaseEq.errors.size());
+		assertEquals(org.antlr.v4.tool.ErrorType.BASE_CONTEXT_CANNOT_BE_TRANSITIVE,
+			bscBaseEq.errors.get(0).getErrorType());
+
+		// 4. RuleCollectorData L158 (bad action children), L202 (options with null children), L220 (null optionID/valueAST)
+		RuleCollectorData rcd = new RuleCollectorData(bscBaseG);
+		org.antlr.v4.tool.ast.GrammarAST shortAct = new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		org.antlr.v4.tool.ast.GrammarAST nonAct2 = new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.AT, "@"));
+		nonAct2.addChild(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "init")));
+		nonAct2.addChild(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.ID, "notAction")));
+		org.antlr.v4.tool.ast.RuleAST fakeRAst = new org.antlr.v4.tool.ast.RuleAST(ANTLRParser.RULE);
+		org.antlr.v4.tool.ast.BlockAST oneAltBlk = new org.antlr.v4.tool.ast.BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		oneAltBlk.addChild(new org.antlr.v4.tool.ast.AltAST(new CommonToken(ANTLRParser.ALT, "ALT")));
+		rcd.discoverRule(fakeRAst, new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "rcdR")),
+			java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList(), null, null, null, null, null,
+			java.util.Arrays.asList(shortAct, nonAct2), oneAltBlk);
+		// discoverLexerRule with empty OPTIONS node (getChildren() == null -> L202)
+		rcd.discoverLexerRule(fakeRAst, new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "RCD_T")),
+			java.util.Collections.<org.antlr.v4.tool.ast.GrammarAST>emptyList(),
+			new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.OPTIONS, "OPTIONS")), oneAltBlk);
+		java.lang.reflect.Method parseCiM = RuleCollectorData.class.getDeclaredMethod(
+			"parseCaseInsensitiveOption", org.antlr.v4.tool.ast.GrammarAST.class, org.antlr.v4.tool.ast.GrammarAST.class);
+		parseCiM.setAccessible(true);
+		assertEquals(null, parseCiM.invoke(null, null, new org.antlr.v4.tool.ast.GrammarAST(ANTLRParser.ID)));
+		assertEquals(null, parseCiM.invoke(null, new org.antlr.v4.tool.ast.GrammarAST(ANTLRParser.ID), null));
+
+		// 5. SymbolCollectorData L301, L316, L331 (stringRef/tokenRef/ruleRef when currentRule == null)
+		SymbolCollectorData scd = new SymbolCollectorData(bscBaseG);
+		scd.currentRule = null;
+		scd.stringRef(new org.antlr.v4.tool.ast.TerminalAST(new CommonToken(ANTLRParser.STRING_LITERAL, "'z'")));
+		scd.tokenRef(new org.antlr.v4.tool.ast.TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "Z")));
+		scd.ruleRef(new org.antlr.v4.tool.ast.GrammarAST(new CommonToken(ANTLRParser.RULE_REF, "z")), null);
+		assertEquals(2, scd.terminals.size());
+		assertEquals(1, scd.rulerefs.size());
+
+		// 6. UseDefAnalyzer L71 (null text) & L98 (non-PredAST ActionAST with non-attr '$'),
+		//    ActionSniffer L75 & L93 (null text), AttributeChecks L115 (null text) & L329 (non-Rule/non-Alt resolver)
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(nullTextAct));
+		org.antlr.v4.tool.ast.ActionAST literalDollarAct =
+			new org.antlr.v4.tool.ast.ActionAST(new CommonToken(ANTLRParser.ACTION, "{ String s = \"$\"; }"));
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(literalDollarAct));
+
+		CommonToken nullTextTok = new CommonToken(ANTLRParser.ACTION, (String) null);
+		org.antlr.v4.tool.Rule rootR = bscBaseG.getRule("rootR");
+		ActionSniffer sniffer = new ActionSniffer(bscBaseG, rootR, rootR.alt[1],
+			new org.antlr.v4.tool.ast.ActionAST(nullTextTok), nullTextTok);
+		sniffer.examineAction();
+		sniffer.processNested(nullTextTok);
+
+		AttributeChecks nullTextChecks = new AttributeChecks(bscBaseG, rootR, rootR.alt[1],
+			new org.antlr.v4.tool.ast.ActionAST(nullTextTok), nullTextTok);
+		nullTextChecks.examineAction();
+		org.antlr.v4.tool.ast.ActionAST qualAct = new org.antlr.v4.tool.ast.ActionAST(
+			new CommonToken(ANTLRParser.ACTION, "{ $foo.text; }"));
+		qualAct.resolver = null; // neither Grammar, Rule, nor Alternative -> L329 false!
+		AttributeChecks noResolverChecks = new AttributeChecks(bscBaseG, rootR, rootR.alt[1], qualAct, qualAct.token);
+		assertEquals(null, noResolverChecks.isolatedRuleRef("foo"));
 	}
 
 	private static boolean contains(List<String> lines, String code, String snippet) {

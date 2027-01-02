@@ -566,4 +566,138 @@ public class TestLegacyLeftRecRuleWalker {
 		dfaOwner.atom();
 		assertTrue(invokeDfaDescriptions(dfaOwner) > 0);
 	}
+
+	@Test
+	public void testRemainingBacktrackingFollowAndSuffixBranches() throws Exception {
+		// 1. Valid token() calls across all 6 forms at bt=1 (exercises state.backtracking==0 false branch)
+		Object[][] validTokenForms = {
+			{ tok(ANTLRParser.ASSIGN), down(), node(ANTLRParser.ID, "op"), str("'+'"), up() },
+			{ tok(ANTLRParser.PLUS_ASSIGN), down(), node(ANTLRParser.ID, "ops"), tref("ID"), up() },
+			{ str("'+'"), up() },
+			{ str("'a'"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "f"), up(), up() },
+			{ tref("ID"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "f"), up(), up() },
+			{ tref("ID"), up() }
+		};
+		for (Object[] form : validTokenForms) {
+			QuietLeftRecursiveRuleWalker w = new QuietLeftRecursiveRuleWalker(nodesOf(form), "e");
+			w.setBacktrackingLevel(1);
+			assertNull("token() must not assign return value while backtracking", w.token());
+			assertFalse(w.failed());
+		}
+
+		// 2. rec_rule() modifier lookahead > PUBLIC (WILDCARD), binary() trailing EPSILON
+		QuietLeftRecursiveRuleWalker wModHi = new QuietLeftRecursiveRuleWalker(
+			nodesOf(new RuleAST(ANTLRParser.RULE), down(), ruleRef("e"), tok(ANTLRParser.WILDCARD), up()), "e");
+		try {
+			wModHi.rec_rule();
+			fail("Expected RecognitionException for WILDCARD in rec_rule body");
+		}
+		catch (RecognitionException expected) {
+			assertNotNull(expected);
+		}
+		QuietLeftRecursiveRuleWalker wBinEps = new QuietLeftRecursiveRuleWalker(
+			nodesOf(alt(), down(), ruleRef("e"), str("'+'"), ruleRef("e"), tok(ANTLRParser.EPSILON), up()), "e");
+		wBinEps.binary();
+		assertTrue(wBinEps.errors.isEmpty());
+
+		// 3. suffix() loop17 covering every element-start token type
+		GrammarAST[] suffixElems = {
+			act("{}"),
+			tree(ANTLRParser.ASSIGN, "=", node(ANTLRParser.ID, "x"), tref("ID")),
+			tree(ANTLRParser.DOT, ".", node(ANTLRParser.ID, "Imp"), tref("ID")),
+			tree(ANTLRParser.NOT, "~", set(str("'a'"))),
+			tree(ANTLRParser.PLUS_ASSIGN, "+=", node(ANTLRParser.ID, "xs"), tref("ID")),
+			tree(ANTLRParser.RANGE, "..", str("'a'"), str("'z'")),
+			ruleRef("sub"),
+			pred("{ ok }?"),
+			str("'++'"),
+			tref("ID"),
+			block(alt(str("'a'"))),
+			tree(ANTLRParser.CLOSURE, "*", block(alt(str("'a'")))),
+			tok(ANTLRParser.EPSILON),
+			tree(ANTLRParser.OPTIONAL, "?", block(alt(str("'a'")))),
+			tree(ANTLRParser.POSITIVE_CLOSURE, "+", block(alt(str("'a'")))),
+			set(str("'a'")),
+			tok(ANTLRParser.WILDCARD)
+		};
+		for (GrammarAST elem : suffixElems) {
+			QuietLeftRecursiveRuleWalker ws = new QuietLeftRecursiveRuleWalker(
+				streamOf(alt(ruleRef("e"), elem)), "e");
+			ws.suffix();
+			assertTrue("Unexpected errors in suffix for " + elem.getText(), ws.errors.isEmpty());
+		}
+
+		// 4. EOF (< UP) NVAE follow checks in element() (RULE_REF) and atom() (STRING_LITERAL, TOKEN_REF, WILDCARD)
+		assertRecoveryBothBt(w -> w.element(), ruleRef("sub"), eof());
+		assertRecoveryBothBt(w -> w.atom(), str("'a'"), eof());
+		assertRecoveryBothBt(w -> w.atom(), tref("ID"), eof());
+		assertRecoveryBothBt(w -> w.atom(), tok(ANTLRParser.WILDCARD), eof());
+
+		// 5. All 17 remaining reachable state.failed returns at bt=1
+		Object[][] bt1FailCases = {
+			// rec_rule -> exceptionGroup -> exceptionHandler failure (L367, L328)
+			{ "rec_rule", new RuleAST(ANTLRParser.RULE), down(), ruleRef("e"),
+				tok(ANTLRParser.OPTIONS), down(), node(ANTLRParser.ID, "k"), up(),
+				new BlockAST(ANTLRParser.BLOCK), down(), new AltAST(ANTLRParser.ALT), down(), tref("ID"), up(), up(),
+				tok(ANTLRParser.CATCH), tok(ANTLRParser.COLON), up() },
+			// rec_rule -> exceptionGroup -> finallyClause failure (L389, L328)
+			{ "rec_rule", new RuleAST(ANTLRParser.RULE), down(), ruleRef("e"),
+				new BlockAST(ANTLRParser.BLOCK), down(), new AltAST(ANTLRParser.ALT), down(), tref("ID"), up(), up(),
+				tok(ANTLRParser.FINALLY), tok(ANTLRParser.COLON), up() },
+			// binary trailing epsilonElement failure (L718)
+			{ "binary", alt(), down(), ruleRef("e"), str("'+'"), ruleRef("e"),
+				act(), down(), tok(ANTLRParser.COLON), up(), up() },
+			// prefix trailing epsilonElement failure (L818)
+			{ "prefix", alt(), down(), str("'-'"), ruleRef("e"),
+				act(), down(), tok(ANTLRParser.COLON), up(), up() },
+			// suffix closing UP failure (L906)
+			{ "suffix", alt(), down(), ruleRef("e"), tok(ANTLRParser.EPSILON), tok(ANTLRParser.COLON) },
+			// nonLeftRecur closing UP failure (L979)
+			{ "nonLeftRecur", alt(), down(), tok(ANTLRParser.EPSILON), tok(ANTLRParser.COLON) },
+			// recurseNoLabel matching text but non-RULE_REF token (L1082)
+			{ "recurseNoLabel", node(ANTLRParser.ID, "e") },
+			// token ASSIGN & PLUS_ASSIGN closing UP failure (L1187, L1202)
+			{ "token", tok(ANTLRParser.ASSIGN), down(), node(ANTLRParser.ID, "x"),
+				str("'a'"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(), up(),
+				tok(ANTLRParser.COLON) },
+			{ "token", tok(ANTLRParser.PLUS_ASSIGN), down(), node(ANTLRParser.ID, "xs"),
+				tref("ID"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(), up(),
+				tok(ANTLRParser.COLON) },
+			// element RANGE, ASSIGN, PLUS_ASSIGN, SET closing UP failures (L1587, L1601, L1615, L1654)
+			{ "element", tok(ANTLRParser.RANGE), down(),
+				str("'a'"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(), up(),
+				str("'z'"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(), up(),
+				tok(ANTLRParser.COLON) },
+			{ "element", tok(ANTLRParser.ASSIGN), down(), node(ANTLRParser.ID, "x"),
+				tok(ANTLRParser.EPSILON), tok(ANTLRParser.COLON) },
+			{ "element", tok(ANTLRParser.PLUS_ASSIGN), down(), node(ANTLRParser.ID, "xs"),
+				tok(ANTLRParser.EPSILON), tok(ANTLRParser.COLON) },
+			{ "element", tok(ANTLRParser.SET), down(),
+				str("'a'"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(), up(),
+				tok(ANTLRParser.COLON) },
+			// atom ^(STRING_LITERAL opts), ^(TOKEN_REF opts), ^(DOT ID elem) closing UP failures (L2320, L2339, L2378)
+			{ "atom", str("'a'"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(),
+				tok(ANTLRParser.COLON) },
+			{ "atom", tref("ID"), down(), tok(ANTLRParser.ELEMENT_OPTIONS), down(), node(ANTLRParser.ID, "k"), up(),
+				tok(ANTLRParser.COLON) },
+			{ "atom", tok(ANTLRParser.DOT), down(), node(ANTLRParser.ID, "G"),
+				tok(ANTLRParser.EPSILON), tok(ANTLRParser.COLON) }
+		};
+		for (int i = 0; i < bt1FailCases.length; i++) {
+			String rule = (String) bt1FailCases[i][0];
+			Object[] nodes = Arrays.copyOfRange(bt1FailCases[i], 1, bt1FailCases[i].length);
+			QuietLeftRecursiveRuleWalker w = new QuietLeftRecursiveRuleWalker(nodesOf(nodes), "e");
+			w.setBacktrackingLevel(1);
+			if ("rec_rule".equals(rule)) w.rec_rule();
+			else if ("binary".equals(rule)) w.binary();
+			else if ("prefix".equals(rule)) w.prefix();
+			else if ("suffix".equals(rule)) w.suffix();
+			else if ("nonLeftRecur".equals(rule)) w.nonLeftRecur();
+			else if ("recurseNoLabel".equals(rule)) w.recurseNoLabel();
+			else if ("token".equals(rule)) w.token();
+			else if ("element".equals(rule)) w.element();
+			else w.atom();
+			assertTrue("Expected state.failed=true for case " + i + " (" + rule + ")", w.failed());
+		}
+	}
 }

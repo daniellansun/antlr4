@@ -46,6 +46,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -420,5 +421,291 @@ public class TestCovTreeFlatIter5 {
 		assertEquals(" ", tidx.getFullText(0)); // root includes trailing wsTok; nullTextTok skipped (L489)!
 		assertEquals(1, tidx.getTrailingTriviaEnd(0) - tidx.getTrailingTriviaStart(0)); // root tail range (L417, L435)!
 		assertEquals(1, tidx.getTrailingTriviaEnd(1) - tidx.getTrailingTriviaStart(1)); // non-root node (L417/L435 false arm!)
+	}
+
+	@Test
+	public void testFlatCstBuilderStandaloneGuardsThrowAndRecursionBranches() throws RecognitionException {
+		ATN parAtn = buildParserAtn(ATNType.PARSER);
+		BasicState predState = new BasicState();
+		predState.ruleIndex = 0;
+		parAtn.addState(predState);
+		predState.addTransition(new org.antlr.v4.runtime.atn.PredicateTransition(parAtn.ruleToStopState[0], 0, 0, false));
+
+		// 1. Standalone builder: setAlt errors, adaptivePredict/syncLa/laAt/match/consume with parser==null
+		CommonTokenStream cts = streamOf(T_A, T_B, T_A);
+		FlatCstBuilder standalone = FlatCstBuilder.create(cts, new String[] { "r0", "r1" });
+		try {
+			try { standalone.setAlt(1); fail("expected no active frame"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			standalone.enterRule(0, 1, -1, -1);
+			try { standalone.setAlt(-1); fail("expected negative altNum"); } catch (IllegalArgumentException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.setAlt(0x4000); fail("expected huge altNum"); } catch (IllegalArgumentException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.adaptivePredict(0); fail("expected requireParser"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.syncLa(0); fail("expected requireParser"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.laAt(0); fail("expected requireParser"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.match(T_A); fail("expected requireParser"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.match(0, T_A); fail("expected requireParser"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			try { standalone.consume(0); fail("expected requireParser"); } catch (IllegalStateException expected) { assertTrue(expected.getMessage() != null); }
+			standalone.exitRule();
+			assertNotNull(standalone.finish());
+		}
+		finally {
+			standalone.end();
+		}
+
+		// 2. Bound builder: throwNoViableAlt, throwFailedPredicate, enterRule slow/stack growth
+		Parser p = newParser(cts, parAtn);
+		p.setErrorHandler(new DefaultErrorStrategy());
+		FlatCstBuilder b = FlatCstBuilder.begin(p);
+		try {
+			b.enterRule(0, 1, parAtn.states.get(0).stateNumber, -1);
+			try { b.throwNoViableAlt(parAtn.states.get(1).stateNumber); fail("expected NoViableAltException"); } catch (RecognitionException expected) { assertSame(p, expected.getRecognizer()); }
+			try { b.throwFailedPredicate(predState.stateNumber, "p()"); fail("expected FailedPredicateException"); } catch (RecognitionException expected) { assertTrue(expected.getMessage().contains("p()")); }
+			try { b.throwFailedPredicate(predState.stateNumber, "p()", "msg"); fail("expected FailedPredicateException"); } catch (RecognitionException expected) { assertTrue(expected.getMessage().contains("msg")); }
+
+			b.nodeCount = b.kindAndPayload.length;
+			b.enterRule(1, 0, parAtn.states.get(0).stateNumber, 0);
+			b.exitRule();
+			for (int d = 0; d < 34; d++) {
+				b.enterRule(1, 0, parAtn.states.get(0).stateNumber, 0);
+			}
+			for (int d = 0; d < 34; d++) {
+				b.exitRule();
+			}
+			b.exitRule();
+			assertTrue(b.frameStack.length > (32 << FlatCstBuilder.FRAME_SHIFT));
+		}
+		finally {
+			b.end();
+		}
+
+		// 3. Recursion push/unroll, laAt/consume slow paths, sessionState==null, and matchEOF guards
+		CommonTokenStream cts2 = streamOf(T_A, T_B, T_A, T_B, T_A);
+		Parser p2 = newParser(cts2, parAtn);
+		p2.setErrorHandler(new DefaultErrorStrategy());
+		FlatCstBuilder b2 = FlatCstBuilder.begin(p2);
+		try {
+			b2.enterRule(0, 0, parAtn.states.get(0).stateNumber, -1);
+			b2.enterRule(1, 0, parAtn.states.get(0).stateNumber, 0);
+			b2.exitRule();
+			int m0 = b2.enterRecursionRule(1, parAtn.states.get(0).stateNumber, 0, 0);
+			b2.pushRecursion(1, 1, parAtn.states.get(0).stateNumber);
+			b2.unrollRecursion(m0);
+
+			b2.match(parAtn.states.get(3).stateNumber, T_A);
+			int m1 = b2.enterRecursionRule(1, parAtn.states.get(0).stateNumber, 0, 0);
+			b2.pushRecursion(1, 1, parAtn.states.get(0).stateNumber);
+			b2.match(parAtn.states.get(4).stateNumber, T_B);
+			b2.lastConsumedTokIdx = 0;
+			b2.pushRecursion(1, 2, parAtn.states.get(0).stateNumber);
+			b2.lastConsumedTokIdx = 1;
+			int pLastOff = ((b2.depth - 2) << FlatCstBuilder.FRAME_SHIFT) + FlatCstBuilder.OFF_LAST_CHILD;
+			int savedPLast = b2.frameStack[pLastOff];
+			b2.frameStack[pLastOff] = FlatCst.NONE;
+			b2.pushRecursion(1, 3, parAtn.states.get(0).stateNumber);
+			b2.deferredLivePrefix = b2.depth;
+			b2.pushRecursion(1, 4, parAtn.states.get(0).stateNumber);
+			b2.frameStack[pLastOff] = savedPLast;
+			b2.deferredLivePrefix = 0;
+			try { b2.pushRecursion(FlatCst.MAX_RULE_INDEX + 1, 0, 0); fail("expected IllegalArgumentException"); } catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("ruleIndex")); }
+			b2.lastConsumedTokIdx = 0;
+			b2.unrollRecursion(m1);
+			b2.lastConsumedTokIdx = 1;
+
+			int mFast = b2.enterRecursionRule(1, parAtn.states.get(0).stateNumber, 0, 0);
+			b2.consume(parAtn.states.get(3).stateNumber);
+			int pFastOff = ((b2.depth - 2) << FlatCstBuilder.FRAME_SHIFT) + FlatCstBuilder.OFF_LAST_CHILD;
+			int savedPFast = b2.frameStack[pFastOff];
+			b2.frameStack[pFastOff] = FlatCst.NONE;
+			b2.pushRecursion(1, 3, parAtn.states.get(0).stateNumber);
+			int savedN = b2.nodeCount;
+			b2.nodeCount = b2.kindAndPayload.length;
+			b2.pushRecursion(1, 4, parAtn.states.get(0).stateNumber);
+			b2.nodeCount = savedN;
+			b2.frameStack[pFastOff] = savedPFast;
+			b2.unrollRecursion(mFast);
+
+			p2.setErrorHandler(new DefaultErrorStrategy() {
+				@Override public void sync(Parser recognizer) {}
+			});
+			assertEquals(T_B, b2.laAt(parAtn.states.get(1).stateNumber));
+			b2.consume(parAtn.states.get(3).stateNumber);
+
+			org.antlr.v4.runtime.FlatCstParserSupport.SessionState savedSt = b2.sessionState;
+			b2.sessionState = null;
+			p2.setErrorHandler(new DefaultErrorStrategy());
+			assertEquals(T_A, b2.syncLa(parAtn.states.get(1).stateNumber));
+			assertEquals(T_A, b2.laAt(parAtn.states.get(1).stateNumber));
+			b2.match(T_A);
+			b2.sessionState = savedSt;
+
+			int mEof = b2.enterRecursionRule(1, parAtn.states.get(0).stateNumber, 0, 0);
+			b2.matchEOF(parAtn.states.get(5).stateNumber);
+			b2.pushRecursion(1, 0, parAtn.states.get(0).stateNumber);
+			b2.unrollRecursion(mEof);
+			b2.exitRule();
+			assertNotNull(b2.finish());
+		}
+		finally {
+			b2.end();
+		}
+	}
+
+	@Test
+	public void testFlatCstBuilderOpsReleaseScratchMaterializerAndHybridBranches() throws RecognitionException {
+		ATN parAtn = buildParserAtn(ATNType.PARSER);
+		CommonTokenStream cts = streamOf(T_A, T_B, T_A);
+
+		// 1. FlatCstBuilderOps cold guards: releaseScratch, syncOrRecoverSlow, matchKwSlow, materializeActiveSpine, neg-idx stream
+		FlatCstBuilder bRel = FlatCstBuilder.create(cts, new String[] { "r0" });
+		Object[] slot1 = new Object[1];
+		bRel.poolSlot = slot1;
+		bRel.poolBundle = null;
+		FlatCstBuilderOps.releaseScratch(bRel);
+		assertNull(bRel.poolSlot);
+		assertNull(bRel.poolBundle);
+		assertNull(slot1[0]);
+
+		Object[] slot2 = new Object[1];
+		Object[] bundle2 = new Object[7];
+		Object refMarker = new Object();
+		bundle2[6] = refMarker;
+		bRel.poolSlot = slot2;
+		bRel.poolBundle = bundle2;
+		bRel.kindAndPayload = null;
+		bRel.frameStack = null;
+		FlatCstBuilderOps.releaseScratch(bRel);
+		assertNull(bRel.poolSlot);
+		assertNull(bRel.poolBundle);
+		assertNull(bundle2[0]);
+		assertNull(bundle2[4]);
+		assertSame(refMarker, slot2[0]);
+
+		org.antlr.v4.runtime.BufferedTokenStream btsNull = new org.antlr.v4.runtime.BufferedTokenStream(
+			new ListTokenSource(Arrays.<Token>asList(new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>"))));
+		btsNull.fill();
+		Parser pBts = newParser(btsNull, parAtn);
+		pBts.setErrorHandler(new DefaultErrorStrategy());
+		FlatCstBuilder bBts = FlatCstBuilder.begin(pBts);
+		try {
+			bBts.enterRule(0, 0, parAtn.states.get(0).stateNumber, -1);
+			assertEquals(T_A, bBts.syncLa(parAtn.states.get(1).stateNumber));
+			assertEquals(T_A, bBts.syncLa(parAtn.states.get(1).stateNumber));
+			pBts.setErrorHandler(new DefaultErrorStrategy() {
+				@Override public Token recoverInline(Parser recognizer) {
+					CommonToken syn = new CommonToken(T_B, "<missing>");
+					syn.setTokenIndex(-1);
+					return syn;
+				}
+			});
+			bBts.matchKw(parAtn.states.get(4).stateNumber, T_B, "b");
+			btsNull.seek(1);
+			bBts.consume(parAtn.states.get(3).stateNumber);
+			bBts.exitRule();
+			assertNotNull(bBts.finish());
+		}
+		finally {
+			bBts.end();
+		}
+
+		Parser pNoToks = newParser(null, parAtn);
+		pNoToks.setErrorHandler(new ResilientErrorStrategy());
+		FlatCstBuilder bNoToks = FlatCstBuilder.begin(pNoToks);
+		try {
+			bNoToks.enterRule(0, 0, parAtn.states.get(0).stateNumber, -1);
+			assertNotNull(bNoToks.materializeActiveSpine());
+			bNoToks.exitRule();
+		}
+		finally {
+			bNoToks.end();
+		}
+
+		TokenStream negIdxStream = new UnbufferedTokenStream(
+			new ListTokenSource(Collections.<Token>singletonList(new CommonToken(Token.EOF, "<EOF>")))) {
+			@Override public int LA(int i) { return Token.EOF; }
+			@Override public Token LT(int i) { return null; }
+		};
+		Parser pNeg = newParser(negIdxStream, parAtn);
+		FlatCstBuilder bNeg = FlatCstBuilder.begin(pNeg);
+		try {
+			bNeg.enterRule(0, 0, parAtn.states.get(0).stateNumber, -1);
+			bNeg.consume(parAtn.states.get(3).stateNumber);
+			assertEquals(-1, bNeg.lastConsumedTokIdx);
+			bNeg.matchEOF(parAtn.ruleToStopState[0].stateNumber);
+			assertTrue(pNeg.isMatchedEOF());
+			bNeg.exitRule();
+			FlatCst negCst = bNeg.finish();
+			assertNotNull(negCst);
+			assertEquals(1, negCst.getNodeCount());
+		}
+		finally {
+			bNeg.end();
+		}
+
+		// 2. FlatCstMaterializer (L123/124/210/211/240), FlatCst (L231/248/251), FlatCstHybridSupport (L184/207)
+		FlatCst matEdge = new FlatCst(
+			new int[] {
+				(FlatCst.KIND_RULE << FlatCst.KIND_SHIFT),
+				(FlatCst.KIND_RULE << FlatCst.KIND_SHIFT),
+				(FlatCst.KIND_TERMINAL << FlatCst.KIND_SHIFT) | 0,
+				(FlatCst.KIND_TERMINAL << FlatCst.KIND_SHIFT) | 1,
+				(FlatCst.KIND_SYNTHETIC << FlatCst.KIND_SHIFT) | 0
+			},
+			new int[] { FlatCst.NONE, 0, 1, 0, 0 },
+			new int[] { 1, 2, FlatCst.NONE, FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, 3, FlatCst.NONE, 4, FlatCst.NONE },
+			0, null, new String[] { "r0" }, null,
+			new int[] { 0, 1 }, new int[] { -1, 0 }, new int[] { -1, -1 });
+		assertEquals("null", FlatCstMaterializer.getRuleText(matEdge, 1));
+		assertEquals("nullnullnull", FlatCstMaterializer.getRuleText(matEdge, 0));
+		assertNull(matEdge.getToken(4));
+		assertEquals(Token.INVALID_TYPE, matEdge.getTokenType(4));
+		assertEquals(Token.INVALID_TYPE, matEdge.getTokenType(0));
+		FlatCst negSpanWithToks = new FlatCst(
+			new int[] { (FlatCst.KIND_RULE << FlatCst.KIND_SHIFT) },
+			new int[] { FlatCst.NONE }, new int[] { FlatCst.NONE }, new int[] { FlatCst.NONE },
+			0, cts, new String[] { "r0" }, null,
+			new int[] { 0 }, new int[] { -1 }, new int[] { -1 });
+		ParserRuleContext negMat = FlatCstMaterializer.materialize(negSpanWithToks);
+		assertNull(negMat.start);
+		assertNull(negMat.stop);
+
+		ParserRuleContext customChildCtx = new ParserRuleContext();
+		customChildCtx.children = new ArrayList<org.antlr.v4.runtime.tree.ParseTree>();
+		customChildCtx.children.add(new org.antlr.v4.runtime.tree.ParseTree() {
+			@Override public org.antlr.v4.runtime.tree.ParseTree getParent() { return null; }
+			@Override public void setParent(org.antlr.v4.runtime.RuleContext parent) {}
+			@Override public Object getPayload() { return null; }
+			@Override public org.antlr.v4.runtime.tree.ParseTree getChild(int i) { return null; }
+			@Override public int getChildCount() { return 0; }
+			@Override public org.antlr.v4.runtime.misc.Interval getSourceInterval() { return org.antlr.v4.runtime.misc.Interval.INVALID; }
+			@Override public <T> T accept(org.antlr.v4.runtime.tree.ParseTreeVisitor<? extends T> visitor) { return null; }
+			@Override public String getText() { return ""; }
+			@Override public String toStringTree(Parser parser) { return ""; }
+			@Override public String toStringTree() { return ""; }
+		});
+		ATN noStartsAtn = new ATN(ATNType.PARSER, 1);
+		noStartsAtn.ruleToStartState = null;
+		ATN nullSlotAtn = buildParserAtn(ATNType.PARSER);
+		nullSlotAtn.ruleToStartState = new RuleStartState[] { null };
+		for (ATN wAtn : new ATN[] { null, noStartsAtn, parAtn, nullSlotAtn }) {
+			Parser wp = newParser(cts, wAtn);
+			FlatCstBuilder wb = FlatCstBuilder.begin(wp);
+			try {
+				ParserRuleContext ctx = new ParserRuleContext() {
+					@Override public int getRuleIndex() { return wAtn == parAtn ? 99 : 0; }
+				};
+				if (wAtn == null) {
+					ctx.children = customChildCtx.children;
+				}
+				FlatCstHybridSupport.spliceSubtree(wb, ctx);
+				FlatCst spliced = wb.finish();
+				assertNotNull(spliced);
+				assertEquals(1, spliced.getNodeCount());
+				assertEquals(FlatCst.NONE, spliced.getFirstChild(spliced.getRootIndex()));
+			}
+			finally {
+				wb.end();
+			}
+		}
 	}
 }

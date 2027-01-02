@@ -469,4 +469,256 @@ public class TestPrecedenceLL1GoldenAndFilter {
 		assertEquals(1, fMulti.get(0).getAlt());
 		assertEquals(1, fMulti.get(1).getAlt());
 	}
+
+	private static void addStates(ATN atn, int ruleIndex, ATNState... states) {
+		for (ATNState st : states) {
+			st.ruleIndex = ruleIndex;
+			atn.addState(st);
+		}
+	}
+
+	private static RuleStartState addRule(ATN atn, int ruleIndex, boolean precedence) {
+		RuleStartState rs = new RuleStartState();
+		rs.isPrecedenceRule = precedence;
+		RuleStopState stop = new RuleStopState();
+		rs.stopState = stop;
+		addStates(atn, ruleIndex, rs, stop);
+		return rs;
+	}
+
+	@Test
+	public void testPrecedenceLl1AnalyzerRemainingBudgetAndStructuralBranches() {
+		// 1. L183: totalBytes + tableBytesL > MAX_TOTAL_STATIC_PRECEDENCE_BYTES (1 MiB)
+		ATN bigPrec = new ATN(ATNType.PARSER, 3000);
+		int nPrecRules = 15;
+		bigPrec.ruleToStartState = new RuleStartState[nPrecRules];
+		bigPrec.ruleToStopState = new RuleStopState[nPrecRules];
+		for (int i = 0; i < nPrecRules; i++) {
+			RuleStartState rs = addRule(bigPrec, i, true);
+			StarLoopEntryState sle = new StarLoopEntryState();
+			sle.precedenceRuleDecision = true;
+			LoopEndState le = new LoopEndState();
+			BasicState arm = new BasicState();
+			StarLoopbackState slb = new StarLoopbackState();
+			addStates(bigPrec, i, sle, le, arm, slb);
+			bigPrec.defineDecisionState(sle);
+			bigPrec.ruleToStartState[i] = rs;
+			bigPrec.ruleToStopState[i] = rs.stopState;
+			eps(rs, sle);
+			sle.addTransition(new PrecedencePredicateTransition(arm, 25));
+			sle.addTransition(new EpsilonTransition(le));
+			arm.addTransition(new AtomTransition(slb, 1));
+			eps(slb, sle);
+			eps(le, rs.stopState);
+		}
+		ATNDeserializationOptimizer.freezeAndFinalize(bigPrec);
+		assertNotNull(bigPrec.staticSummary);
+		assertNotNull(bigPrec.staticSummary.precedenceSeedTemplates);
+		int builtPrecTables = 0;
+		for (ATN.PrecedenceTable pt : bigPrec.staticSummary.precedenceSeedTemplates) {
+			if (pt != null) {
+				builtPrecTables++;
+			}
+		}
+		assertTrue("expected 1 MiB budget cap to populate some but not all 15 precedence tables (got " + builtPrecTables + ")",
+			builtPrecTables > 0 && builtPrecTables < nPrecRules);
+
+		// 2. L257 (noAction == false & eStruct == false), L598 (isDirectSelfLoopback), L729, L756, L558
+		ATN pAtn = new ATN(ATNType.PARSER, 8);
+		RuleStartState r0 = addRule(pAtn, 0, true);
+		RuleStopState s0 = r0.stopState;
+		RuleStartState rNull = addRule(pAtn, 1, false);
+		RuleStopState sNull = rNull.stopState;
+		RuleStartState rNonNull = addRule(pAtn, 2, false);
+		RuleStopState sNonNull = rNonNull.stopState;
+		RuleStartState rAct = addRule(pAtn, 3, true);
+		RuleStopState sAct = rAct.stopState;
+		pAtn.ruleToStartState = new RuleStartState[] { r0, rNull, rNonNull, rAct };
+		pAtn.ruleToStopState = new RuleStopState[] { s0, sNull, sNonNull, sAct };
+		eps(rNull, sNull);
+		rNonNull.addTransition(new AtomTransition(sNonNull, 4));
+
+		StarLoopEntryState sle0 = new StarLoopEntryState();
+		sle0.precedenceRuleDecision = true;
+		LoopEndState le0 = new LoopEndState();
+		BasicState enter0 = new BasicState();
+		BasicState sharedBlocked = new BasicState();
+		BasicState p1 = new BasicState();
+		BasicState p2 = new BasicState();
+		BasicState callNull = new BasicState();
+		BasicState folNull = new BasicState();
+		BasicState callNonNull = new BasicState();
+		BasicState folNonNull = new BasicState();
+		BasicState deadEnd = new BasicState();
+		StarLoopbackState slb0 = new StarLoopbackState();
+		addStates(pAtn, 0, sle0, le0, enter0, sharedBlocked, p1, p2, callNull, folNull, callNonNull, folNonNull, deadEnd, slb0);
+		pAtn.defineDecisionState(sle0);
+		eps(r0, sle0);
+		eps(sle0, enter0);
+		eps(sle0, le0);
+		eps(le0, s0);
+		enter0.addTransition(new PrecedencePredicateTransition(sharedBlocked, 1));
+		enter0.addTransition(new PrecedencePredicateTransition(sharedBlocked, 2));
+		enter0.addTransition(new PrecedencePredicateTransition(p1, 5));
+		eps(p1, callNull);
+		callNull.addTransition(new RuleTransition(rNull, 1, 0, folNull));
+		folNull.addTransition(new AtomTransition(slb0, 1));
+		eps(p1, callNonNull);
+		callNonNull.addTransition(new RuleTransition(rNonNull, 2, 0, folNonNull));
+		folNonNull.addTransition(new AtomTransition(slb0, 2));
+		sharedBlocked.addTransition(new AtomTransition(slb0, 3));
+		eps(slb0, sle0);
+		eps(s0, deadEnd);
+		eps(s0, sNull);
+
+		StarLoopEntryState sleAct = new StarLoopEntryState();
+		sleAct.precedenceRuleDecision = true;
+		BasicState actEnter = new BasicState();
+		BasicState actPost = new BasicState();
+		BasicState nonLoopExit = new BasicState();
+		addStates(pAtn, 3, sleAct, actEnter, actPost, nonLoopExit);
+		pAtn.defineDecisionState(sleAct);
+		eps(rAct, sleAct);
+		eps(sleAct, actEnter);
+		eps(sleAct, nonLoopExit);
+		actEnter.addTransition(new ActionTransition(actPost, 3, 0, false));
+		actPost.addTransition(new PrecedencePredicateTransition(actPost, 2));
+		eps(nonLoopExit, sAct);
+
+		BasicBlockStartState pureBlk = new BasicBlockStartState();
+		BlockEndState pureEnd = new BlockEndState();
+		pureBlk.endState = pureEnd;
+		pureEnd.startState = pureBlk;
+		BasicState precBranch = new BasicState();
+		BasicState precTarget = new BasicState();
+		addStates(pAtn, 0, pureBlk, pureEnd, precBranch, precTarget);
+		pAtn.defineDecisionState(pureBlk);
+		pureBlk.addTransition(new PrecedencePredicateTransition(precTarget, 3));
+		precTarget.addTransition(new AtomTransition(pureEnd, 5));
+		pureBlk.addTransition(new RuleTransition(rNull, 1, 0, null));
+		pureBlk.addTransition(new RuleTransition(rNonNull, 2, 0, pureEnd));
+		eps(pureEnd, s0);
+
+		ATNDeserializationOptimizer.freezeAndFinalize(pAtn);
+		assertNotNull(pAtn.staticSummary);
+		byte[] seededTemplate = new byte[pAtn.decisionToState.size() * (pAtn.maxTokenType + 2)];
+		java.util.Arrays.fill(seededTemplate, (byte) 1);
+		PrecedenceLL1Analyzer precAn = new PrecedenceLL1Analyzer(
+			StaticLL1Analyzer.createForSummary(pAtn.staticSummary),
+			pAtn.staticSummary.ruleFirstOver,
+			pAtn.staticSummary.nullableRules,
+			pAtn.staticSummary.ruleFirstOver,
+			pAtn.staticSummary.nullableRules,
+			pAtn.staticSummary.ruleFollowOver,
+			pAtn.staticSummary.ruleFollowOver,
+			new boolean[pAtn.staticSummary.ruleCount],
+			new boolean[pAtn.staticSummary.ruleCount]);
+		ATN.PrecedenceTable[] computed = precAn.computeStaticPrecedenceTables(pAtn, pAtn.ruleToStopState,
+			pAtn.staticSummary.ruleCount, pAtn.decisionToState.size(), pAtn.maxTokenType + 2, seededTemplate);
+		assertNotNull(computed);
+		assertNull("action-bearing non-loop-exit decision must be rejected", computed[sleAct.decision]);
+		ATN.PrecedenceTable pureTbl = computed[pureBlk.decision];
+		assertNotNull("pure precedence block must produce a static precedence table", pureTbl);
+		assertEquals(1, pureTbl.data[0 * pureTbl.stride + 5] & 0xFF);
+		assertEquals(3, pureTbl.data[4 * pureTbl.stride + 4] & 0xFF);
+		assertEquals((byte) 1, seededTemplate[1]);
+	}
+
+	@Test
+	public void testPrecedenceLl1TemplateCtxFollowCalleePredNullAndLoopbackStop() {
+		ATN atn = new ATN(ATNType.PARSER, 6);
+		RuleStartState r0 = addRule(atn, 0, true);
+		RuleStopState s0 = r0.stopState;
+		RuleStartState r1 = addRule(atn, 1, false);
+		RuleStopState s1 = r1.stopState;
+		BasicState r1Pred = new BasicState();
+		BasicState r1After = new BasicState();
+		addStates(atn, 1, r1Pred, r1After);
+		RuleStartState r2 = addRule(atn, 2, false);
+		RuleStopState s2 = r2.stopState;
+		BasicState r2Pred = new BasicState();
+		BasicState dead2 = new BasicState();
+		addStates(atn, 2, r2Pred, dead2);
+		atn.ruleToStartState = new RuleStartState[] { r0, r1, r2 };
+		atn.ruleToStopState = new RuleStopState[] { s0, s1, s2 };
+		eps(r1, s1);
+		eps(r1, r1Pred);
+		r1Pred.addTransition(new PredicateTransition(r1After, 1, 0, false));
+		r1After.addTransition(new AtomTransition(s1, 3));
+		r2.addTransition(new PredicateTransition(r2Pred, 2, 0, false));
+		r2Pred.addTransition(new AtomTransition(s2, 4));
+		eps(s2, dead2);
+
+		StarLoopEntryState sle = new StarLoopEntryState();
+		sle.precedenceRuleDecision = true;
+		LoopEndState le = new LoopEndState();
+		StarLoopbackState slb = new StarLoopbackState();
+		BasicState enter = new BasicState();
+		BasicState callR1 = new BasicState();
+		BasicState folR1 = new BasicState();
+		BasicState callR2 = new BasicState();
+		BasicState folR2 = new BasicState();
+		BasicState pArm = new BasicState();
+		addStates(atn, 0, sle, le, slb, enter, callR1, folR1, callR2, folR2, pArm);
+		atn.defineDecisionState(sle);
+		eps(r0, sle);
+		eps(sle, enter);
+		eps(sle, le);
+		eps(le, s0);
+		enter.addTransition(new PrecedencePredicateTransition(pArm, 2));
+		pArm.addTransition(new AtomTransition(slb, 1));
+		eps(enter, callR1);
+		callR1.addTransition(new RuleTransition(r1, 1, 0, folR1));
+		folR1.addTransition(new AtomTransition(slb, 2));
+		eps(enter, callR2);
+		callR2.addTransition(new RuleTransition(r2, 2, 0, folR2));
+		folR2.addTransition(new AtomTransition(slb, 6));
+		eps(slb, sle);
+		eps(s0, s2);
+
+		BasicBlockStartState blk = new BasicBlockStartState();
+		BlockEndState be = new BlockEndState();
+		blk.endState = be;
+		be.startState = blk;
+		BasicState b1 = new BasicState();
+		BasicState b1Tok = new BasicState();
+		BasicState b1Eof = new BasicState();
+		BasicState b2 = new BasicState();
+		addStates(atn, 0, blk, be, b1, b1Tok, b1Eof, b2);
+		atn.defineDecisionState(blk);
+		blk.addTransition(new PrecedencePredicateTransition(b1, 2));
+		eps(b1, b1Tok);
+		b1Tok.addTransition(new AtomTransition(be, 5));
+		eps(b1, b1Eof);
+		b1Eof.addTransition(new AtomTransition(be, Token.EOF));
+		eps(blk, b2);
+		b2.addTransition(new AtomTransition(be, 6));
+		eps(be, s0);
+
+		ATNDeserializationOptimizer.freezeAndFinalize(atn);
+		assertNotNull(atn.staticSummary);
+
+		// L558: pre-fill ll1Template with LL1_CHECK_CTX_FOLLOW so markLl1TemplatePrecedenceSlots upgrades it to LL1_CHECK_PRECEDENCE!
+		int stride = atn.maxTokenType + 2;
+		byte[] ctxFollowTemplate = new byte[atn.decisionToState.size() * stride];
+		java.util.Arrays.fill(ctxFollowTemplate, (byte) ATN.LL1_CHECK_CTX_FOLLOW);
+		boolean[] reachesPred = new boolean[atn.staticSummary.ruleCount];
+		reachesPred[1] = true;
+		reachesPred[2] = true;
+		PrecedenceLL1Analyzer precAn = new PrecedenceLL1Analyzer(
+			StaticLL1Analyzer.createForSummary(atn.staticSummary),
+			atn.staticSummary.ruleFirstOver,
+			atn.staticSummary.nullableRules,
+			atn.staticSummary.ruleFirstOver,
+			atn.staticSummary.nullableRules,
+			atn.staticSummary.ruleFollowOver,
+			atn.staticSummary.ruleFollowOver,
+			reachesPred,
+			new boolean[atn.staticSummary.ruleCount]);
+		ATN.PrecedenceTable[] tables = precAn.computeStaticPrecedenceTables(
+			atn, atn.ruleToStopState, atn.staticSummary.ruleCount, atn.decisionToState.size(), stride, ctxFollowTemplate);
+		assertNotNull(tables);
+		assertNotNull(tables[1]);
+		assertEquals((byte) ATN.LL1_CHECK_PRECEDENCE, ctxFollowTemplate[stride + 5]);
+	}
 }

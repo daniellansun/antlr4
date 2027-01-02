@@ -575,6 +575,108 @@ public class TestATNConfigAndConfigSet {
 			&& cd.detect(bigConflict, null) != null);
 	}
 
+	@Test
+	public void configSetClearUnmergedPruneShadowedStopsAndNonIdenticalSemMergeBranches() throws Exception {
+		// 1. L595: add() with two distinct equal SemanticContext instances (ls != rs && equalsNonIdentical == true)
+		//    and L757: mergeAndJoin with contextCache == null!
+		ATN atn = buildParserAorB();
+		ATNState s0 = atn.states.get(0);
+		SemanticContext pA = new SemanticContext.Predicate(1, 2, false);
+		SemanticContext pB = new SemanticContext.Predicate(1, 2, false); // distinct instance, equal value
+		PredictionContext c1 = sc(PredictionContext.EMPTY_FULL, 10);
+		PredictionContext c2 = sc(PredictionContext.EMPTY_FULL, 20);
+		ATNConfigSet semSet = new ATNConfigSet();
+		semSet.add(ATNConfig.create(s0, 1, c1, pA), null);
+		semSet.add(ATNConfig.create(s0, 1, c2, pB), null); // hits L595 ls!=rs && equalsNonIdentical && L757 contextCache==null!
+		assertEquals(1, semSet.size());
+
+		// 2. L898: clear() when size == 0 while unmerged is non-empty, and when size == 0 while mergedConfigs is non-empty
+		ATNConfigSet unmOnly = new ATNConfigSet();
+		java.util.ArrayList<ATNConfig> unm = new java.util.ArrayList<ATNConfig>();
+		unm.add(ATNConfig.create(s0, 1, PredictionContext.EMPTY_LOCAL));
+		ReflectTestSupport.setField(unmOnly, "unmerged", unm);
+		unmOnly.clear();
+		assertTrue(unm.isEmpty());
+
+		ATNConfigSet mergedOnly = new ATNConfigSet();
+		mergedOnly.add(ATNConfig.create(s0, 1, PredictionContext.EMPTY_LOCAL));
+		ReflectTestSupport.setField(mergedOnly, "size", Integer.valueOf(0));
+		mergedOnly.clear();
+		assertEquals(0, mergedOnly.size());
+
+		// 3. L940, L958, L960: pruneShadowedLexerStops with stop state having epsilon transition (noNonEpsilon==true, optCount>0)
+		//    and with non-empty context stop state after dropIdx!
+		RuleStopState stopClean = new RuleStopState(); stopClean.stateNumber = 1;
+		stopClean.freezeOptimizedTransitions();
+		RuleStopState stopWithEps = new RuleStopState(); stopWithEps.stateNumber = 2;
+		stopWithEps.addTransition(new EpsilonTransition(s0));
+		stopWithEps.addOptimizedTransition(stopWithEps.transition(0));
+		stopWithEps.freezeOptimizedTransitions();
+		assertTrue(stopWithEps.noNonEpsilonOptimizedTransitions && stopWithEps.getNumberOfOptimizedTransitions() == 1);
+		ATNConfigSet lexStops = new ATNConfigSet();
+		lexStops.add(ATNConfig.create(stopWithEps, 1, PredictionContext.EMPTY_LOCAL)); // L940 optCount != 0
+		lexStops.add(ATNConfig.create(stopClean, 2, PredictionContext.EMPTY_LOCAL));   // firstStop
+		lexStops.add(ATNConfig.create(stopClean, 3, PredictionContext.EMPTY_LOCAL));   // dropIdx
+		lexStops.add(ATNConfig.create(stopClean, 4, c1));                              // L958 !isEmpty() after dropIdx
+		lexStops.add(ATNConfig.create(stopWithEps, 5, PredictionContext.EMPTY_LOCAL)); // L960 optCount != 0 after dropIdx
+		lexStops.pruneShadowedLexerStops();
+		assertEquals(4, lexStops.size());
+
+		// 4. L1195 & L1206: unmerged non-empty in hashCode/equals/toString/clone paths via custom FlipKeySet
+		FlipKeySet fk = new FlipKeySet();
+		fk.add(ATNConfig.create(s0, 1, c1));
+		fk.flip = true;
+		fk.add(ATNConfig.create(s0, 1, c2)); // lands in unmerged
+		fk.add(ATNConfig.create(s0, 2, c2));
+		fk.optimizeConfigs(new ParserATNSimulator(atn));
+		assertTrue(fk.size() >= 2);
+	}
+
+	@Test
+	public void testAddTransformedEqualSemCtxNullCacheMergeAndUnmergedRemoveLoopExit() {
+		ATN atn = new ATN(ATNType.PARSER, 4);
+		BasicState s0 = new BasicState(); s0.stateNumber = 0; atn.addState(s0);
+		BasicState s1 = new BasicState(); s1.stateNumber = 1; atn.addState(s1);
+		PredictionContext c1 = PredictionContext.EMPTY_LOCAL.getChild(10);
+		PredictionContext c2 = PredictionContext.EMPTY_LOCAL.getChild(20);
+
+		// 1. L595: addTransformed where ls != rs AND SemanticContext.equalsNonIdentical(ls, rs) == true!
+		ATNConfigSet set = new ATNConfigSet();
+		SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 1, false);
+		SemanticContext.Predicate p1Equal = new SemanticContext.Predicate(0, 1, false);
+		ATNConfig first = ATNConfig.create(s0, 1, c1, p1);
+		set.add(first);
+		ATNConfig tmplSameSem = ATNConfig.create(s1, 1, c2, p1Equal);
+		assertTrue(set.addTransformed(s0, tmplSameSem, c2, new PredictionContextCache()));
+		assertEquals(1, set.size());
+
+		// 2. L757: mergeConfigContext with contextCache == null (uses PredictionContext.join(..., UNCACHED))
+		ATNConfig existing = ATNConfig.create(s0, 1, c1);
+		ATNConfig incoming = ATNConfig.create(s0, 1, c2);
+		boolean unchanged = (Boolean) ReflectTestSupport.invoke(set, "mergeConfigContext",
+			new Class<?>[] { ATNConfig.class, PredictionContext.class, PredictionContextCache.class, ATNConfig.class },
+			incoming, c2, null, existing);
+		assertFalse(unchanged);
+
+		// 3. L1195: remove(config) where config is in mergedConfigs, unmerged != null,
+		//    and unmerged holds ONLY a config with a DIFFERENT (state, alt) key -> loop finishes without replacement!
+		ATNConfigSet rmSet = new ATNConfigSet();
+		SemanticContext.Predicate pA = new SemanticContext.Predicate(0, 2, false);
+		SemanticContext.Predicate pB = new SemanticContext.Predicate(0, 3, false);
+		ATNConfig k0Primary = ATNConfig.create(s0, 1, c1, pA);
+		ATNConfig k1Primary = ATNConfig.create(s1, 1, c1, pA);
+		ATNConfig k1Unmerged = ATNConfig.create(s1, 1, c1, pB); // forces unmerged != null with key (s1, 1) != (s0, 1)!
+		rmSet.add(k0Primary);
+		rmSet.add(k1Primary);
+		rmSet.add(k1Unmerged);
+		assertEquals(3, rmSet.size());
+		java.util.Iterator<ATNConfig> rmIt = rmSet.iterator();
+		assertEquals(k0Primary, rmIt.next());
+		rmIt.remove(); // hits L1195 loop over unmerged (only k1Unmerged -> key mismatch) -> exits loop & indexRemove!
+		assertEquals(2, rmSet.size());
+		assertTrue(rmSet.contains(k1Primary) && rmSet.contains(k1Unmerged));
+	}
+
 	private static final class FlipKeySet extends ATNConfigSet {
 		boolean flip;
 		@Override protected long getKey(ATNConfig e) {

@@ -815,4 +815,128 @@ public class TestCovRuntimeCoreRepairAndResilientBranches {
 		assertFalse(ResilientErrorStrategy.hasUnclosedOpenerOnStack(outer, T_LP, T_RP));
 		assertNull(ResilientErrorStrategy.collectUnclosedCloserBits(null, dt));
 	}
+
+	private static void addStates(ATN atn, int ruleIndex, ATNState... states) {
+		for (ATNState st : states) {
+			st.ruleIndex = ruleIndex;
+			st.stateNumber = atn.states.size();
+			atn.addState(st);
+		}
+	}
+
+	@Test
+	public void testMissingSymbolNullInputAndResilientSyncNullStreamBranches() {
+		ATN seqAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState s0 = new RuleStartState();
+		BasicState s1 = new BasicState();
+		BasicState s2 = new BasicState();
+		BasicState s3 = new BasicState();
+		BasicState s4 = new BasicState();
+		RuleStopState stop = new RuleStopState();
+		s0.stopState = stop;
+		addStates(seqAtn, 0, s0, s1, s2, s3, s4, stop);
+		s0.addTransition(new AtomTransition(s1, T_A));
+		s1.addTransition(new AtomTransition(s2, T_B));
+		s2.addTransition(new AtomTransition(s3, T_C));
+		s3.addTransition(new AtomTransition(s4, T_D));
+		s4.addTransition(new AtomTransition(stop, Token.EOF));
+		seqAtn.ruleToStartState = new RuleStartState[] { s0 };
+		seqAtn.ruleToStopState = new RuleStopState[] { stop };
+
+		// BoundedRepairErrorStrategy.createExactMissingSymbol with input==null (current!=null and current==null -> L517, L525, L531)
+		for (final boolean nullCurrent : new boolean[] { false, true }) {
+			List<Token> toks = Arrays.<Token>asList(
+				new CommonToken(T_B, "b"), new CommonToken(T_C, "c"), new CommonToken(T_D, "d"));
+			final boolean[] inCreate = { false };
+			CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(toks));
+			cts.fill();
+			Parser p = new Parser(cts) {
+				{
+					setInterpreter(new org.antlr.v4.runtime.atn.ParserATNSimulator(this, seqAtn));
+					removeErrorListeners();
+					_ctx = new ParserRuleContext();
+				}
+				@Override public ATN getATN() { return seqAtn; }
+				@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+				@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+				@Override public Vocabulary getVocabulary() { return VOCAB; }
+				@Override public String getGrammarFileName() { return "R.g4"; }
+				@Override public void notifyErrorListeners(Token offendingToken, String msg, RecognitionException e) {
+					inCreate[0] = true;
+					super.notifyErrorListeners(offendingToken, msg, e);
+				}
+				@Override public TokenStream getInputStream() {
+					return inCreate[0] ? null : super.getInputStream();
+				}
+				@Override public Token getCurrentToken() {
+					return nullCurrent && inCreate[0] ? null : super.getCurrentToken();
+				}
+			};
+			BoundedRepairErrorStrategy br = new BoundedRepairErrorStrategy();
+			p.setErrorHandler(br);
+			p.setState(0);
+			assertEquals(T_A, br.recoverInline(p).getType());
+		}
+
+		// ResilientErrorStrategy L204 (fresh table with null vocab/ATN), L389 (null input after super.sync), L436 (null state slot)
+		ATN optAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState oStart = new RuleStartState();
+		org.antlr.v4.runtime.atn.BasicBlockStartState oBlk = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		BasicState oA = new BasicState();
+		org.antlr.v4.runtime.atn.BlockEndState oEnd = new org.antlr.v4.runtime.atn.BlockEndState();
+		RuleStopState oStop = new RuleStopState();
+		oStart.stopState = oStop;
+		oBlk.endState = oEnd;
+		addStates(optAtn, 0, oStart, oBlk, oA, oEnd, oStop);
+		int nullStateIdx = optAtn.states.size();
+		optAtn.states.add(null);
+		org.antlr.v4.runtime.atn.StarLoopbackState lbEps = new org.antlr.v4.runtime.atn.StarLoopbackState();
+		addStates(optAtn, 0, lbEps);
+		lbEps.addTransition(new EpsilonTransition(oStop));
+		oBlk.decision = 0;
+		optAtn.decisionToState.add(oBlk);
+		oStart.addTransition(new EpsilonTransition(oBlk));
+		oBlk.addTransition(new EpsilonTransition(oA));
+		oBlk.addTransition(new EpsilonTransition(oEnd));
+		oA.addTransition(new AtomTransition(oEnd, T_A));
+		oEnd.addTransition(new EpsilonTransition(oStop));
+		optAtn.ruleToStartState = new RuleStartState[] { oStart };
+		optAtn.ruleToStopState = new RuleStopState[] { oStop };
+		CommonTokenStream optCts = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(new CommonToken(T_B, "b"))));
+		optCts.fill();
+		final ResilientErrorStrategy res = new ResilientErrorStrategy();
+		final int[] atnCalls = { 0 };
+		Parser pOpt = new Parser(optCts) {
+			{
+				setInterpreter(new org.antlr.v4.runtime.atn.ParserATNSimulator(this, optAtn));
+				removeErrorListeners();
+				_ctx = new ParserRuleContext();
+			}
+			@Override public ATN getATN() { return ++atnCalls[0] == 1 ? null : optAtn; }
+			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return VOCAB; }
+			@Override public String getGrammarFileName() { return "O.g4"; }
+			@Override public TokenStream getInputStream() {
+				return res.nextTokensContext != null ? null : super.getInputStream();
+			}
+		};
+		pOpt.setErrorHandler(res);
+		pOpt.setState(nullStateIdx);
+		assertEquals(Token.INVALID_TYPE, res.findMissingSeparatorOnSync(pOpt));
+		pOpt.setState(lbEps.stateNumber);
+		assertEquals(Token.INVALID_TYPE, res.findMissingSeparatorOnSync(pOpt)); // L436 next.contains(EPSILON)!
+		atnCalls[0] = 0;
+		pOpt.setState(oBlk.stateNumber);
+		res.sync(pOpt); // skips summary via 1st getATN()==null, super.sync latches nextTokensContext, L389 sees in==null!
+		assertNotNull(res.nextTokensContext);
+		Parser pNullMeta = new Parser(optCts) {
+			@Override public ATN getATN() { return null; }
+			@Override public String[] getRuleNames() { return new String[0]; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return null; }
+			@Override public String getGrammarFileName() { return "N.g4"; }
+		};
+		assertNotNull(new ResilientErrorStrategy().resolveDelimiterTable(pNullMeta)); // L204 cachedDelimiterTable == null!
+	}
 }

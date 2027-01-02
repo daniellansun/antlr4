@@ -6,6 +6,8 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.Lexer;
+import org.antlr.v4.runtime.misc.IntegerList;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.Tuple2;
 import org.junit.Test;
@@ -365,44 +367,58 @@ public class TestCovAtnDeserColdAndOptimizer {
 		}
 	}
 
+	private static BasicState addBasic(ATN atn, int ruleIndex) {
+		BasicState bs = new BasicState();
+		bs.ruleIndex = ruleIndex;
+		atn.addState(bs);
+		return bs;
+	}
+
+	private static void addStates(ATN atn, int ruleIndex, ATNState... states) {
+		for (ATNState st : states) {
+			st.ruleIndex = ruleIndex;
+			atn.addState(st);
+		}
+	}
+
 	@Test
 	public void testOptimizerInlineSetsChainedEpsilonsAndConvergence() {
 		// 1. inlineSetRules: ATOM, RANGE, SET inlined; NOT_SET and WILDCARD skipped; epsilon cycle skipped;
 		//    multiple transitions around inlined call retained.
 		ATN atn = newParserAtn(6, 20);
-		// Rule 1: ATOM(1) -> postState -> stop1 (inlineSetRules requires matchTarget -> eps -> RuleStopState!)
-		BasicState r1m = new BasicState(); r1m.ruleIndex = 1; atn.addState(r1m);
-		BasicState r1p = new BasicState(); r1p.ruleIndex = 1; atn.addState(r1p);
+		// Rule 1: ATOM(1) -> postState -> stop1
+		BasicState r1m = addBasic(atn, 1);
+		BasicState r1p = addBasic(atn, 1);
 		atn.ruleToStartState[1].addTransition(new EpsilonTransition(r1m));
 		r1m.addTransition(new AtomTransition(r1p, 1));
 		r1p.addTransition(new EpsilonTransition(atn.ruleToStopState[1]));
 		// Rule 2: RANGE(2..4) -> postState -> stop2
-		BasicState r2m = new BasicState(); r2m.ruleIndex = 2; atn.addState(r2m);
-		BasicState r2p = new BasicState(); r2p.ruleIndex = 2; atn.addState(r2p);
+		BasicState r2m = addBasic(atn, 2);
+		BasicState r2p = addBasic(atn, 2);
 		atn.ruleToStartState[2].addTransition(new EpsilonTransition(r2m));
 		r2m.addTransition(new RangeTransition(r2p, 2, 4));
 		r2p.addTransition(new EpsilonTransition(atn.ruleToStopState[2]));
 		// Rule 3: SET({5, 7}) -> postState -> stop3
-		BasicState r3m = new BasicState(); r3m.ruleIndex = 3; atn.addState(r3m);
-		BasicState r3p = new BasicState(); r3p.ruleIndex = 3; atn.addState(r3p);
+		BasicState r3m = addBasic(atn, 3);
+		BasicState r3p = addBasic(atn, 3);
 		atn.ruleToStartState[3].addTransition(new EpsilonTransition(r3m));
 		IntervalSet s3 = IntervalSet.of(5);
 		s3.add(7);
 		r3m.addTransition(new SetTransition(r3p, s3));
 		r3p.addTransition(new EpsilonTransition(atn.ruleToStopState[3]));
 		// Rule 4: NOT_SET (not inlined)
-		BasicState r4m = new BasicState(); r4m.ruleIndex = 4; atn.addState(r4m);
-		BasicState r4p = new BasicState(); r4p.ruleIndex = 4; atn.addState(r4p);
+		BasicState r4m = addBasic(atn, 4);
+		BasicState r4p = addBasic(atn, 4);
 		atn.ruleToStartState[4].addTransition(new EpsilonTransition(r4m));
 		r4m.addTransition(new NotSetTransition(r4p, IntervalSet.of(8)));
 		r4p.addTransition(new EpsilonTransition(atn.ruleToStopState[4]));
 		// Rule 5: epsilon cycle (steps > maxSteps)
-		BasicState cyc = new BasicState(); cyc.ruleIndex = 5; atn.addState(cyc);
+		BasicState cyc = addBasic(atn, 5);
 		atn.ruleToStartState[5].addTransition(new EpsilonTransition(cyc));
 		cyc.addTransition(new EpsilonTransition(atn.ruleToStartState[5]));
 
 		// Rule 0 calls rules 4 (not inlined), 1, 2, 3, and 5 from a single decision-like state.
-		BasicState caller = new BasicState(); caller.ruleIndex = 0; atn.addState(caller);
+		BasicState caller = addBasic(atn, 0);
 		atn.ruleToStartState[0].addTransition(new EpsilonTransition(caller));
 		caller.addTransition(new RuleTransition(atn.ruleToStartState[4], 4, 0, atn.ruleToStopState[0]));
 		caller.addTransition(new RuleTransition(atn.ruleToStartState[1], 1, 0, atn.ruleToStopState[0]));
@@ -410,39 +426,30 @@ public class TestCovAtnDeserColdAndOptimizer {
 		caller.addTransition(new RuleTransition(atn.ruleToStartState[3], 3, 0, atn.ruleToStopState[0]));
 		caller.addTransition(new RuleTransition(atn.ruleToStartState[5], 5, 0, atn.ruleToStopState[0]));
 
-		// Also add a DecisionState with multi-interval atoms -> BlockEndState to test optimizeSets producing
-		// SetTransition (line 606!), RangeTransition, AtomTransition, and skipping NotSetTransition.
 		BasicBlockStartState decSet = new BasicBlockStartState();
-		decSet.ruleIndex = 0;
-		atn.addState(decSet);
 		BlockEndState beSet = new BlockEndState();
-		beSet.ruleIndex = 0;
-		atn.addState(beSet);
 		decSet.endState = beSet;
 		beSet.startState = decSet;
+		addStates(atn, 0, decSet, beSet);
 		atn.defineDecisionState(decSet);
-		BasicState altA = new BasicState(); altA.ruleIndex = 0; atn.addState(altA);
-		BasicState altB = new BasicState(); altB.ruleIndex = 0; atn.addState(altB);
-		BasicState altC = new BasicState(); altC.ruleIndex = 0; atn.addState(altC);
+		BasicState altA = addBasic(atn, 0);
+		BasicState altB = addBasic(atn, 0);
+		BasicState altC = addBasic(atn, 0);
 		altA.addTransition(new AtomTransition(beSet, 10));
-		altB.addTransition(new AtomTransition(beSet, 14)); // non-adjacent -> SetTransition!
-		altC.addTransition(new NotSetTransition(beSet, IntervalSet.of(15))); // skipped by optimizeSets
+		altB.addTransition(new AtomTransition(beSet, 14));
+		altC.addTransition(new NotSetTransition(beSet, IntervalSet.of(15)));
 		decSet.addTransition(new EpsilonTransition(altA));
 		decSet.addTransition(new EpsilonTransition(altB));
 		decSet.addTransition(new EpsilonTransition(altC));
 
-		// Also a DecisionState where two alts share identical AtomTransition(11) -> single-element AtomTransition!
 		BasicBlockStartState decAtom = new BasicBlockStartState();
-		decAtom.ruleIndex = 0;
-		atn.addState(decAtom);
 		BlockEndState beAtom = new BlockEndState();
-		beAtom.ruleIndex = 0;
-		atn.addState(beAtom);
 		decAtom.endState = beAtom;
 		beAtom.startState = decAtom;
+		addStates(atn, 0, decAtom, beAtom);
 		atn.defineDecisionState(decAtom);
-		BasicState a1 = new BasicState(); a1.ruleIndex = 0; atn.addState(a1);
-		BasicState a2 = new BasicState(); a2.ruleIndex = 0; atn.addState(a2);
+		BasicState a1 = addBasic(atn, 0);
+		BasicState a2 = addBasic(atn, 0);
 		a1.addTransition(new AtomTransition(beAtom, 11));
 		a2.addTransition(new AtomTransition(beAtom, 11));
 		decAtom.addTransition(new EpsilonTransition(a1));
@@ -455,8 +462,8 @@ public class TestCovAtnDeserColdAndOptimizer {
 
 		// 2. combineChainedEpsilons fan-out limit > 1024 -> throws IllegalStateException (line 515!).
 		ATN fanOutAtn = newParserAtn(1, 5);
-		BasicState fanStart = new BasicState(); fanStart.ruleIndex = 0; fanOutAtn.addState(fanStart);
-		BasicState fanMid = new BasicState(); fanMid.ruleIndex = 0; fanOutAtn.addState(fanMid);
+		BasicState fanStart = addBasic(fanOutAtn, 0);
+		BasicState fanMid = addBasic(fanOutAtn, 0);
 		for (int i = 0; i < 600; i++) {
 			BasicState sink = new BasicState();
 			sink.ruleIndex = 0;
@@ -602,5 +609,271 @@ public class TestCovAtnDeserColdAndOptimizer {
 		}
 		assertTrue(ATNDeserializationOptimizer.testTailCallDfs(wideFollow, false, scratch));
 		assertTrue(scratch.stack.length >= 32);
+	}
+
+	@Test
+	public void testSerializerInvalidLexerActionDeserializerFactoryAndOptimizerBranches() {
+		// 1. ATNSerializer.packLexerActionArgs & invalidLexerActionType (L526, L529, L552-553)
+		LexerAction nullTypeAction = new LexerAction() {
+			@Override public LexerActionType getActionType() { return null; }
+			@Override public boolean isPositionDependent() { return false; }
+			@Override public void execute(Lexer lexer) { }
+		};
+		try {
+			ATNSerializer.packLexerActionArgs(nullTypeAction);
+			fail("Expected IllegalArgumentException for null LexerActionType");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("not valid"));
+		}
+
+		// 2. ATNDeserializer.lexerActionFactory(null, 0, 0) rejects null type cleanly with NullPointerException
+		ATNDeserializer deser = new ATNDeserializer();
+		try {
+			deser.lexerActionFactory(null, 0, 0);
+			fail("Expected NullPointerException for null LexerActionType in lexerActionFactory");
+		}
+		catch (NullPointerException expected) {
+			assertEquals("type", expected.getMessage());
+		}
+
+		// 3. ATNSerializer.getDecoded with null tokenNames, out-of-range ruleNames, and lexer mode ATN (L314, L847, L878)
+		ATNTestHelpers.AtnBuilder lb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState m0 = lb.mode("DEFAULT_MODE");
+		RuleStartState lr0 = lb.lexerRule(0, 1);
+		ATNTestHelpers.eps(m0, lr0);
+		ATNTestHelpers.atom(lr0, lr0.stopState, 'a');
+		ATN lexAtn = lb.build();
+		IntegerList lexData = ATNSerializer.getSerialized(lexAtn, Collections.<String>emptyList());
+		String decodedNullToks = ATNSerializer.getDecoded(lexAtn, null, null);
+		assertTrue(decodedNullToks.contains("mode 0"));
+		String decodedShortToks = ATNSerializer.getDecoded(lexAtn, Collections.singletonList("EOF_ONLY"), Collections.<String>emptyList());
+		assertNotNull(decodedShortToks);
+		assertTrue(lexData.size() > 0);
+		// Also serialize with null ruleNames
+		assertTrue(ATNSerializer.getSerialized(lexAtn, null).size() > 0);
+
+		// 4. ATNDeserializationOptimizer extra branches:
+		//    - markPrecedenceDecisions: LoopEndState with 0 transitions (L225), RuleStopState with descending loopback stateNumbers,
+		//      non-epsilon / outermostPrecedenceReturn != -1 / negative target stateNumber (L244, L260, L263)
+		//    - inlineSetRules: epsilon cycle exceeding maxSteps (L336, L345)
+		//    - combineChainedEpsilons: target with negative stateNumber (L518) and outermostPrecedenceReturn != -1 (L542)
+		//    - optimizeSets: WildcardTransition & NotSetTransition inside decision (L580)
+		ATN optAtn = newParserAtn(2, 8);
+		optAtn.ruleToStartState[0].isPrecedenceRule = true;
+		StarLoopEntryState sle = new StarLoopEntryState(); sle.ruleIndex = 0;
+		LoopEndState emptyLe = new LoopEndState(); emptyLe.ruleIndex = 0;
+		optAtn.addState(sle); optAtn.addState(emptyLe);
+		optAtn.defineDecisionState(sle);
+		sle.addTransition(new EpsilonTransition(emptyLe)); // emptyLe has 0 transitions -> L225 false!
+		// RuleStopState with higher then lower stateNumber loopback, plus outermostPrecedenceReturn != -1 & non-epsilon & negative stateNumber
+		BasicState hi = new BasicState(); hi.ruleIndex = 0;
+		BasicState lo = new BasicState(); lo.ruleIndex = 0;
+		optAtn.addState(lo); optAtn.addState(hi); // hi.stateNumber > lo.stateNumber
+		optAtn.ruleToStopState[0].addTransition(new EpsilonTransition(hi));
+		optAtn.ruleToStopState[0].addTransition(new EpsilonTransition(lo)); // sn <= maxState (L244 false!)
+		optAtn.ruleToStopState[0].addTransition(new EpsilonTransition(lo, 0)); // outermostPrecedenceReturn != -1!
+		BasicState negTarget = new BasicState(); negTarget.stateNumber = -1;
+		optAtn.ruleToStopState[0].addTransition(new EpsilonTransition(negTarget)); // sn < 0 (L263 false!)
+		// Separate precedence rule 1 stopState with a single non-epsilon transition (no mixed-transition stderr warning!)
+		optAtn.ruleToStartState[1].isPrecedenceRule = true;
+		optAtn.ruleToStopState[1].addTransition(new AtomTransition(lo, 1)); // non-epsilon on stopState (L260 false!)
+		ATNDeserializationOptimizer.markPrecedenceDecisions(optAtn);
+
+		// combineChainedEpsilons with negative target stateNumber (L518) + outermostPrecedenceReturn != -1 (L542)
+		BasicState cStart = addBasic(optAtn, 0);
+		BasicState cMid = addBasic(optAtn, 0);
+		BasicState cEnd = addBasic(optAtn, 0);
+		cStart.addTransition(new EpsilonTransition(cEnd, 0));
+		cStart.addTransition(new EpsilonTransition(cMid));
+		cMid.addTransition(new EpsilonTransition(negTarget));
+		cMid.addTransition(new EpsilonTransition(cEnd));
+
+		// optimizeSets with WildcardTransition & NotSetTransition & AtomTransition & RangeTransition & SetTransition (L580)
+		BasicBlockStartState setDec = new BasicBlockStartState();
+		BlockEndState setEnd = new BlockEndState();
+		setDec.endState = setEnd;
+		setEnd.startState = setDec;
+		addStates(optAtn, 0, setDec, setEnd);
+		optAtn.defineDecisionState(setDec);
+		BasicState bAtom = addBasic(optAtn, 0);
+		BasicState bRange = addBasic(optAtn, 0);
+		BasicState bWild = addBasic(optAtn, 0);
+		BasicState bNotSet = addBasic(optAtn, 0);
+		setDec.addTransition(new EpsilonTransition(bAtom));
+		bAtom.addTransition(new AtomTransition(setEnd, 1));
+		setDec.addTransition(new EpsilonTransition(bRange));
+		bRange.addTransition(new RangeTransition(setEnd, 3, 5));
+		setDec.addTransition(new EpsilonTransition(bWild));
+		bWild.addTransition(new WildcardTransition(setEnd));
+		setDec.addTransition(new EpsilonTransition(bNotSet));
+		bNotSet.addTransition(new NotSetTransition(setEnd, IntervalSet.of(2)));
+
+		ATNDeserializationOptimizer.optimize(optAtn);
+		assertTrue(setDec.isOptimized());
+
+		// Separate epsilon self-cycle ATN exercises inlineSetRules steps > maxSteps (L336, L345) & non-convergence guard
+		ATN cycAtn = newParserAtn(1, 4);
+		BasicState cyc1 = addBasic(cycAtn, 0);
+		BasicState cyc2 = addBasic(cycAtn, 0);
+		cycAtn.ruleToStartState[0].addTransition(new EpsilonTransition(cyc1));
+		cyc1.addTransition(new EpsilonTransition(cyc2));
+		cyc2.addTransition(new EpsilonTransition(cyc1));
+		try {
+			ATNDeserializationOptimizer.optimize(cycAtn);
+			fail("Expected IllegalStateException on oscillating epsilon cycle");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("did not converge"));
+		}
+	}
+
+	@Test
+	public void testOptimizerAndColdSupportRemainingGuardBranches() {
+		// 1. ATNDeserializationOptimizer.resolveDeferredStateLinks L44 (loopBack == null, PlusLoopbackState, StarLoopbackState)
+		ATN linkAtn = newParserAtn(1, 4);
+		linkAtn.states.add(null);
+		int nullSlot = linkAtn.states.size() - 1;
+		LoopEndState leNull = new LoopEndState(); linkAtn.addState(leNull);
+		LoopEndState lePlus = new LoopEndState(); linkAtn.addState(lePlus);
+		LoopEndState leStar = new LoopEndState(); linkAtn.addState(leStar);
+		PlusLoopbackState plb = new PlusLoopbackState(); linkAtn.addState(plb);
+		StarLoopbackState slb = new StarLoopbackState(); linkAtn.addState(slb);
+		ATNDeserializationOptimizer.resolveDeferredStateLinks(linkAtn,
+			java.util.Arrays.asList(
+				org.antlr.v4.runtime.misc.Tuple.create(leNull, nullSlot),
+				org.antlr.v4.runtime.misc.Tuple.create(lePlus, plb.stateNumber),
+				org.antlr.v4.runtime.misc.Tuple.create(leStar, slb.stateNumber)),
+			Collections.<org.antlr.v4.runtime.misc.Tuple2<BlockStartState, Integer>>emptyList());
+		org.junit.Assert.assertNull(leNull.loopBackState);
+		assertEquals(plb, lePlus.loopBackState);
+		assertEquals(slb, leStar.loopBackState);
+
+		// 2. wireRuleStopStates L67 (ruleIndex < 0 AND ruleIndex >= nrules)
+		for (int badIdx : new int[] { -1, 5 }) {
+			ATN badStopAtn = newParserAtn(1, 4);
+			RuleStopState badStop = new RuleStopState();
+			badStop.ruleIndex = badIdx;
+			badStopAtn.addState(badStop);
+			try {
+				ATNDeserializationOptimizer.wireRuleStopStates(badStopAtn);
+				fail("Expected IllegalArgumentException for badStop ruleIndex=" + badIdx);
+			}
+			catch (IllegalArgumentException expected) {
+				assertTrue(expected.getMessage().contains("Invalid rule index"));
+			}
+		}
+
+		// 3. wirePostEdgeGraph -> wireRuleTransitionReturn L109 (targetRuleIndex < 0, >= length, startState == null)
+		for (int mode = 0; mode < 3; mode++) {
+			ATN badRetAtn = newParserAtn(2, 4);
+			BasicState call = new BasicState(); badRetAtn.addState(call);
+			BasicState fol = new BasicState(); badRetAtn.addState(fol);
+			RuleStartState fakeTarget = new RuleStartState();
+			if (mode == 0) {
+				fakeTarget.ruleIndex = -1;
+			}
+			else if (mode == 1) {
+				fakeTarget.ruleIndex = 9;
+			}
+			else {
+				fakeTarget.ruleIndex = 1;
+				badRetAtn.ruleToStartState[1] = null;
+			}
+			call.addTransition(new RuleTransition(fakeTarget, 0, 0, fol));
+			try {
+				ATNDeserializationOptimizer.wirePostEdgeGraph(badRetAtn);
+				fail("Expected IllegalArgumentException for mode=" + mode);
+			}
+			catch (IllegalArgumentException expected) {
+				assertTrue(expected.getMessage().contains("Invalid target rule index"));
+			}
+		}
+
+		// 4. markPrecedenceDecisions L260 (non-epsilon & outermostPrecedenceReturn != -1 on a rule WITH valid loopback!)
+		ATN precAtn = newParserAtn(1, 4);
+		precAtn.ruleToStartState[0].isPrecedenceRule = true;
+		StarLoopEntryState sle = new StarLoopEntryState();
+		LoopEndState le = new LoopEndState();
+		BasicState lbTarget = new BasicState();
+		addStates(precAtn, 0, sle, le, lbTarget);
+		precAtn.defineDecisionState(sle);
+		sle.addTransition(new EpsilonTransition(le));
+		le.addTransition(new EpsilonTransition(precAtn.ruleToStopState[0]));
+		precAtn.ruleToStopState[0].addTransition(new EpsilonTransition(lbTarget)); // sets maxState >= 0!
+		precAtn.ruleToStopState[0].addTransition(new EpsilonTransition(lbTarget, 0)); // outermostPrecedenceReturn != -1!
+		precAtn.ruleToStopState[0].transitions.add(new AtomTransition(lbTarget, 1)); // non-epsilon without stderr warning!
+		ATNDeserializationOptimizer.markPrecedenceDecisions(precAtn);
+		assertTrue(sle.precedenceLoopbackStates.get(lbTarget.stateNumber));
+
+		// 5. inlineSetRules L336/L345 (null entry in ruleToStartState -> middleState == null)
+		ATN nullRuleAtn = newParserAtn(2, 4);
+		nullRuleAtn.ruleToStartState[1] = null;
+		ATNDeserializationOptimizer.optimize(nullRuleAtn);
+
+		// 6. ATNDeserializationColdSupport L79 (ruleToStopState == null & ruleIndex >= length),
+		//    L116 (precedence LoopEndState with 0 transitions), L191 (null state in atn.states),
+		//    L289/L312/L367 (non-canonical targets: sn < 0, sn >= stateCount, states.get(sn) != target).
+		ATN coldAtn1 = newParserAtn(1, 4);
+		coldAtn1.ruleToTokenType = new int[] { 1 };
+		coldAtn1.ruleToStopState = null;
+		try {
+			ATNDeserializationColdSupport.generateRuleBypassTransitions(coldAtn1);
+			fail("Expected IllegalArgumentException when ruleToStopState == null");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Missing stop state"));
+		}
+		ATN coldAtn2 = newParserAtn(2, 4);
+		coldAtn2.ruleToTokenType = new int[] { 1, 2 };
+		coldAtn2.ruleToStopState = new RuleStopState[] { coldAtn2.ruleToStopState[0] }; // length 1 < ruleIndex 1
+		try {
+			ATNDeserializationColdSupport.generateRuleBypassTransitions(coldAtn2);
+			fail("Expected IllegalArgumentException when ruleIndex >= ruleToStopState.length");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Missing stop state"));
+		}
+		ATN coldPrec = newParserAtn(1, 4);
+		coldPrec.ruleToTokenType = new int[] { 1 };
+		coldPrec.ruleToStartState[0].isPrecedenceRule = true;
+		StarLoopEntryState csle = new StarLoopEntryState(); csle.ruleIndex = 0;
+		LoopEndState cle = new LoopEndState(); cle.ruleIndex = 0; // 0 transitions -> L116 false!
+		coldPrec.addState(csle); coldPrec.addState(cle);
+		csle.addTransition(new EpsilonTransition(cle));
+		try {
+			ATNDeserializationColdSupport.generateRuleBypassTransitions(coldPrec);
+			fail("Expected UnsupportedOperationException when LoopEndState has 0 transitions");
+		}
+		catch (UnsupportedOperationException expected) {
+			assertTrue(expected.getMessage().contains("prefix section"));
+		}
+
+		// L191, L289, L312, L367: reverse BFS with null slot, sn < 0, sn >= stateCount, and imposter state with same sn
+		ATN bfsAtn = newParserAtn(1, 4);
+		bfsAtn.states.add(null); // null state -> L191 false!
+		BasicState src = new BasicState(); bfsAtn.addState(src);
+		BasicState negT = new BasicState(); negT.stateNumber = -1;
+		BasicState oobT = new BasicState(); oobT.stateNumber = 9999;
+		BasicState imposterT = new BasicState(); imposterT.stateNumber = 0; // states.get(0) != imposterT!
+		src.addTransition(new EpsilonTransition(negT));
+		src.addTransition(new EpsilonTransition(oobT));
+		src.addTransition(new EpsilonTransition(imposterT));
+		BasicState caller = new BasicState(); bfsAtn.addState(caller);
+		caller.addTransition(new RuleTransition(bfsAtn.ruleToStartState[0], 0, 0, oobT));
+		caller.addTransition(new RuleTransition(bfsAtn.ruleToStartState[0], 0, 0, imposterT));
+		ATNDeserializationColdSupport.identifyTailCallsReverseBfs(bfsAtn);
+		assertFalse(((RuleTransition) caller.transition(0)).tailCall);
+		// Negative followState stateNumber hits L367 fsn >= 0 false and rejects in DFS fallback.
+		ATN negFolAtn = newParserAtn(1, 4);
+		BasicState negCaller = new BasicState(); negFolAtn.addState(negCaller);
+		negCaller.addTransition(new RuleTransition(negFolAtn.ruleToStartState[0], 0, 0, negT));
+		try {
+			ATNDeserializationColdSupport.identifyTailCallsReverseBfs(negFolAtn);
+			fail("Expected IllegalArgumentException for negative followState stateNumber");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Negative ATN stateNumber"));
+		}
 	}
 }

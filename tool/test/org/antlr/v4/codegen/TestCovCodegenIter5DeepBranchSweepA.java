@@ -596,4 +596,284 @@ public class TestCovCodegenIter5DeepBranchSweepA {
 		}
 		f.delete();
 	}
+
+	public static final class NoBaseHdrTargetProvider implements TargetProvider {
+		@Override public String getLanguage() { return "NoBaseHdr"; }
+		@Override public Target createTarget(CodeGenerator gen) { return new NoBaseHdrTarget(gen); }
+	}
+
+	private static final class NoBaseHdrTarget extends JavaTarget {
+		static volatile boolean failHeaderTemplate;
+
+		NoBaseHdrTarget(CodeGenerator gen) { super(gen); }
+		@Override public String getLanguage() { return "NoBaseHdr"; }
+		@Override public boolean needsHeader() { return true; }
+		@Override public boolean wantsBaseListener() { return false; }
+		@Override public boolean wantsBaseVisitor() { return false; }
+		@Override public String getRecognizerFileName(boolean header) {
+			return super.getRecognizerFileName(header).replace(".java", header ? ".h" : ".cpp");
+		}
+		@Override public String getListenerFileName(boolean header) {
+			return super.getListenerFileName(header).replace(".java", header ? ".h" : ".cpp");
+		}
+		@Override public String getBaseListenerFileName(boolean header) {
+			return super.getBaseListenerFileName(header).replace(".java", header ? ".h" : ".cpp");
+		}
+		@Override public String getVisitorFileName(boolean header) {
+			return super.getVisitorFileName(header).replace(".java", header ? ".h" : ".cpp");
+		}
+		@Override public String getBaseVisitorFileName(boolean header) {
+			return super.getBaseVisitorFileName(header).replace(".java", header ? ".h" : ".cpp");
+		}
+		@Override
+		protected STGroup loadTemplates() {
+			final STGroup base = new JavaTarget(getCodeGenerator()).getTemplates();
+			return new STGroup() {
+				@Override
+				public ST getInstanceOf(String name) {
+					if ("headerFileExtension".equals(name) || "/headerFileExtension".equals(name)) {
+						return new ST(".h");
+					}
+					if (failHeaderTemplate && "ParserFileHeader".equals(name)) {
+						return null;
+					}
+					if (name != null && name.endsWith("Header")) {
+						ST s = base.getInstanceOf(name.substring(0, name.length() - 6));
+						if (s != null) return s;
+					}
+					return base.getInstanceOf(name);
+				}
+				@Override
+				public boolean isDefined(String name) {
+					if ("headerFileExtension".equals(name) || "/headerFileExtension".equals(name)) {
+						return true;
+					}
+					if (failHeaderTemplate && "ParserFileHeader".equals(name)) {
+						return false;
+					}
+					if (name != null && name.endsWith("Header")
+							&& base.isDefined(name.substring(0, name.length() - 6))) {
+						return true;
+					}
+					return base.isDefined(name);
+				}
+			};
+		}
+	}
+
+	@Test
+	public void testIter4SurgicalPipelineControllerAndLeftRecBranches() throws Exception {
+		// 1) CodeGenPipeline L90 (header error), L118 (wantsBaseListener==false), L143 (wantsBaseVisitor==false)
+		ClassLoader prevCl = Thread.currentThread().getContextClassLoader();
+		try {
+			Thread.currentThread().setContextClassLoader(
+				createProviderClassLoader(prevCl, NoBaseHdrTargetProvider.class.getName()));
+			MemoryToolFileSystem memFs = MemoryToolFileSystem.create();
+			Tool nbTool = new Tool(new String[] {
+				"-Dlanguage=NoBaseHdr", "-listener", "-visitor", "-o", "/out"
+			}, memFs);
+			nbTool.removeListeners();
+			nbTool.addListener(new ANTLRToolListener() {
+				@Override public void info(String msg) { }
+				@Override public void error(ANTLRMessage msg) { }
+				@Override public void warning(ANTLRMessage msg) { }
+			});
+			Grammar nbG = nbTool.createGrammar(nbTool.parseGrammarFromString(
+				"grammar NoBaseP;\nstart : A ;\nA : 'a' ;\n"));
+			nbG.fileName = "/NoBaseP.g4";
+			nbTool.process(nbG, true);
+			Map<String, String> outMap = memFs.snapshotText();
+			assertTrue(outMap.containsKey("/out/NoBasePParser.h"));
+			assertTrue(outMap.containsKey("/out/NoBasePListener.cpp"));
+			assertFalse(outMap.containsKey("/out/NoBasePBaseListener.cpp"));
+			assertFalse(outMap.containsKey("/out/NoBasePBaseVisitor.cpp"));
+
+			// Now fail ParserFileHeader template -> generateParser(true) adds error -> L90 false!
+			NoBaseHdrTarget.failHeaderTemplate = true;
+			try {
+				MemoryToolFileSystem errFs = MemoryToolFileSystem.create();
+				Tool errHdrTool = new Tool(new String[] { "-Dlanguage=NoBaseHdr", "-o", "/out" }, errFs);
+				errHdrTool.removeListeners();
+				errHdrTool.addListener(new ANTLRToolListener() {
+					@Override public void info(String msg) { }
+					@Override public void error(ANTLRMessage msg) { }
+					@Override public void warning(ANTLRMessage msg) { }
+				});
+				Grammar errG = errHdrTool.createGrammar(errHdrTool.parseGrammarFromString(
+					"grammar FailHdrP;\nstart : A ;\nA : 'a' ;\n"));
+				errG.fileName = "/FailHdrP.g4";
+				errHdrTool.process(errG, true);
+				assertTrue(errHdrTool.errMgr.getNumErrors() > 0);
+				assertFalse(errFs.exists("/out/FailHdrPParser.h"));
+			}
+			finally {
+				NoBaseHdrTarget.failHeaderTemplate = false;
+			}
+		}
+		finally {
+			Thread.currentThread().setContextClassLoader(prevCl);
+		}
+
+		// 2) CodeGenPipeline L164: compile_error_messages fails while gen_ast=true (errorCount mismatch)
+		//    AND ast_spec != null with gen_ast == false!
+		MemoryToolFileSystem postFs = MemoryToolFileSystem.create();
+		Tool postErrTool = new Tool(new String[] {
+			"-compile-error-messages", "/missing.messages", "-gen-ast", "-o", "/out"
+		}, postFs);
+		postErrTool.removeListeners();
+		postErrTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		Grammar postG = postErrTool.createGrammar(postErrTool.parseGrammarFromString(
+			"grammar PostErr;\nstart : A ;\nA : 'a' ;\n"));
+		postG.fileName = "/PostErr.g4";
+		postErrTool.process(postG, true);
+		assertTrue(postErrTool.errMgr.getNumErrors() > 0);
+		assertFalse(postFs.exists("/out/PostErrAst.java"));
+
+		// ast_spec != null with gen_ast == false -> L164 short-circuit second operand!
+		MemoryToolFileSystem specFs = MemoryToolFileSystem.create();
+		try (java.io.Writer sw = specFs.openWriter("/s.ast", "UTF-8")) {
+			sw.write("prune ';';\n");
+		}
+		Tool specOnlyTool = new Tool(new String[] { "-ast-spec", "/s.ast", "-o", "/out" }, specFs);
+		specOnlyTool.removeListeners();
+		specOnlyTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		Grammar specG = specOnlyTool.createGrammar(specOnlyTool.parseGrammarFromString(
+			"grammar SpecOnlyPipe;\nstart : A ';' ;\nA : 'a' ;\n"));
+		specG.fileName = "/SpecOnlyPipe.g4";
+		specOnlyTool.process(specG, true);
+		assertTrue(specFs.exists("/out/SpecOnlyPipeAst.java"));
+
+		// 3) OutputModelController L155-156, L205, L208, L502
+		Tool ctrlTool = new Tool();
+		ctrlTool.removeListeners();
+		ctrlTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		// Pure non-left-rec grammar so g.sempreds is empty -> hits L155 (sempredFuncs==null) & L156 (sempredFuncs non-empty)!
+		Grammar plainSpG = ctrlTool.createGrammar(ctrlTool.parseGrammarFromString(
+			"grammar PlainSp;\nstart : A ;\nA:'a';\n"));
+		ctrlTool.process(plainSpG, false);
+		ParserFactory plainPf1 = new ParserFactory(new CodeGenerator(plainSpG));
+		OutputModelController plainCtrl1 = new OutputModelController(plainPf1);
+		plainPf1.setController(plainCtrl1);
+		plainCtrl1.addExtension(new CodeGeneratorExtension(plainPf1) {
+			@Override
+			public org.antlr.v4.codegen.model.Parser parser(org.antlr.v4.codegen.model.Parser p) {
+				p.sempredFuncs = null;
+				return p;
+			}
+		});
+		assertNotNull(plainCtrl1.buildParserOutputModel(false));
+
+		ParserFactory plainPf2 = new ParserFactory(new CodeGenerator(plainSpG));
+		OutputModelController plainCtrl2 = new OutputModelController(plainPf2);
+		plainPf2.setController(plainCtrl2);
+		plainCtrl2.addExtension(new CodeGeneratorExtension(plainPf2) {
+			@Override
+			public org.antlr.v4.codegen.model.Parser parser(org.antlr.v4.codegen.model.Parser p) {
+				Rule r = plainSpG.getRule("start");
+				p.sempredFuncs.put(r, new org.antlr.v4.codegen.model.RuleSempredFunction(plainPf2, r, "StartContext"));
+				return p;
+			}
+		});
+		assertNotNull(plainCtrl2.buildParserOutputModel(false));
+
+		// L502: isDeferrableDirectLeftRecRule with primaryAltBlock.label != null, preamble == null, and preamble non-empty
+		Grammar spG = ctrlTool.createGrammar(ctrlTool.parseGrammarFromString(
+			"grammar CtrlBranches;\nstart : e ;\ne : e '+' e #add | A #a | B #b ;\nA:'a'; B:'b';\n"));
+		ctrlTool.process(spG, false);
+		ParserFactory spPf = new ParserFactory(new CodeGenerator(spG));
+		OutputModelController spCtrl = new OutputModelController(spPf);
+		spPf.setController(spCtrl);
+		LeftRecursiveRule lr = (LeftRecursiveRule) spG.getRule("e");
+		org.antlr.v4.tool.ast.GrammarAST lrBlk = (org.antlr.v4.tool.ast.GrammarAST)
+			lr.ast.getFirstChildWithType(ANTLRParser.BLOCK);
+		AltBlock abLbl = new AltBlock(spPf, lrBlk, Collections.<CodeBlockForAlt>emptyList());
+		abLbl.label = new Decl(spPf, "x", "Token x");
+		AltBlock abNullPre = new AltBlock(spPf, lrBlk, Collections.<CodeBlockForAlt>emptyList());
+		abNullPre.preamble = null;
+		AltBlock abPre = new AltBlock(spPf, lrBlk, Collections.<CodeBlockForAlt>emptyList());
+		abPre.addPreambleOp(new org.antlr.v4.codegen.model.CaptureNextTokenType(spPf, "_la"));
+		Map<String, org.antlr.v4.codegen.model.decl.AltLabelStructDecl> lblMap =
+			Collections.singletonMap("a", new org.antlr.v4.codegen.model.decl.AltLabelStructDecl(spPf, lr, "a"));
+		java.lang.reflect.Method mDefer = OutputModelController.class.getDeclaredMethod(
+			"isDeferrableDirectLeftRecRule", Target.class, LeftRecursiveRule.class, SrcOp.class, Map.class);
+		mDefer.setAccessible(true);
+		assertFalse((Boolean) mDefer.invoke(spCtrl, spPf.getTarget(), lr, abLbl, lblMap));
+		assertTrue((Boolean) mDefer.invoke(spCtrl, spPf.getTarget(), lr, abNullPre, lblMap));
+		assertFalse((Boolean) mDefer.invoke(spCtrl, spPf.getTarget(), lr, abPre, lblMap));
+
+		// L205, L208: lexer with null actionFuncs & sempredFuncs via OutputModelController.lexer override
+		org.antlr.v4.tool.LexerGrammar lxG = (org.antlr.v4.tool.LexerGrammar) ctrlTool.createGrammar(
+			ctrlTool.parseGrammarFromString("lexer grammar CtrlLexNull;\nA : 'a' ;\n"));
+		ctrlTool.process(lxG, false);
+		LexerFactory lxF = new LexerFactory(new CodeGenerator(lxG));
+		OutputModelController lxCtrl = new OutputModelController(lxF) {
+			@Override
+			public org.antlr.v4.codegen.model.Lexer lexer(org.antlr.v4.codegen.model.LexerFile file) {
+				org.antlr.v4.codegen.model.Lexer l = super.lexer(file);
+				l.actionFuncs = null;
+				l.sempredFuncs = null;
+				return l;
+			}
+		};
+		lxF.setController(lxCtrl);
+		assertNotNull(lxCtrl.buildLexerOutputModel(false));
+
+		// 4) LeftRecursiveOutputModelSupport L116, L118, L210, L247:
+		//    - e3 unlabeled non-LL(1) multi-primary left-rec rule -> primaryStuff is AltBlock, altLabelCtxs==null (L118!)
+		//      AND canOmitPrevCtx==true with recRuleSetPrevCtx(dummy) lacking omitPrevCtx (L210!)
+		Grammar lrG = ctrlTool.createGrammar(ctrlTool.parseGrammarFromString(
+			"grammar LrSupportEdges;\n" +
+			"e1 : xs+=e1 '+' e1 #add | x=e1 '*' e1 #mul | A #a | B #b ;\n" +
+			"e2 : e2 '+' e2 #add2 | A #onlyPrim ;\n" +
+			"e3 : e3 '+' e3 | A B | A C ;\n" +
+			"A:'a'; B:'b'; C:'c';\n"));
+		ctrlTool.process(lrG, false);
+		final STGroup realJavaStg = new JavaTarget(new CodeGenerator(lrG)).getTemplates();
+		final org.stringtemplate.v4.STGroupString overrideStg = new org.stringtemplate.v4.STGroupString(
+			"recRuleDeferredAltInit(ctxName, decState, hasLabel) ::= <</* <ctxName> <decState> <hasLabel> */>>\n" +
+			"recRuleSetPrevCtx(dummy) ::= <</* prev */>>\n" +
+			"recRuleLabeledAltStartAction(ruleName, currentAltLabel, ctxName, label) ::= <</* <ruleName> <ctxName> <label> */>>\n" +
+			"recRuleAltStartAction(ruleName, ctxName, label) ::= <</* <ruleName> <ctxName> <label> */>>\n");
+		CodeGenerator slimTplCg = new CodeGenerator(lrG) {
+			private Target slimTarget;
+			@Override
+			public Target getTarget() {
+				if (slimTarget == null) {
+					slimTarget = new JavaTarget(this) {
+						@Override
+						protected STGroup loadTemplates() {
+							return new STGroup() {
+								@Override
+								public ST getInstanceOf(String name) {
+									if (overrideStg.isDefined(name)) {
+										return overrideStg.getInstanceOf(name);
+									}
+									return realJavaStg.getInstanceOf(name);
+								}
+							};
+						}
+					};
+				}
+				return slimTarget;
+			}
+		};
+		ParserFactory slimPf = new ParserFactory(slimTplCg);
+		OutputModelController slimCtrl = new OutputModelController(slimPf);
+		slimPf.setController(slimCtrl);
+		assertNotNull(slimCtrl.buildParserOutputModel(false));
+		assertTrue("Missing isListLabel formal arg on list-labeled LR alt must report CODE_TEMPLATE_ARG_ISSUE",
+			ctrlTool.errMgr.getNumErrors() > 0);
+	}
 }

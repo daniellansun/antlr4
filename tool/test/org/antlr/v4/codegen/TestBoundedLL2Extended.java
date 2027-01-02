@@ -430,4 +430,356 @@ public class TestBoundedLL2Extended {
 			return "Outcome{errors=" + errors + ", events=" + events + ", bailed=" + bailed + ", tree=" + tree + "}";
 		}
 	}
+
+	@Test
+	public void testBoundedLL2OptimizerLookaheadPrecedenceAndOutputOptimizerEdges() throws Exception {
+		// 1. BoundedLL2PrecedenceOptimizer: null/force_atn/superClass/alreadyOptimized/nonPureEpsilon/altCount<2/precOutOfRange/firstBounds
+		Grammar lrG = CodegenTestSupport.buildGrammar(
+			"grammar Ll2PrecEdge;\n" +
+			"e : e '+' e | e '-' e | A ;\n" +
+			"A : 'a' ;\n", false, false, false);
+		CodeGenerator lrGen = new CodeGenerator(lrG);
+		OutputModelController lrCtrl = CodegenTestSupport.createController(lrGen, false);
+		ParserFactory lrPf = (ParserFactory) lrCtrl.delegate;
+		org.antlr.v4.codegen.model.ParserFile lrModel = (org.antlr.v4.codegen.model.ParserFile) lrCtrl.buildParserOutputModel(false);
+		org.antlr.v4.codegen.model.LeftRecursiveRuleFunction lrf =
+			(org.antlr.v4.codegen.model.LeftRecursiveRuleFunction) lrModel.parser.funcs.get(0);
+		org.antlr.v4.runtime.atn.LL1Analyzer ll1 = new org.antlr.v4.runtime.atn.LL1Analyzer(lrG.atn);
+		Target target = lrGen.getTarget();
+
+		BoundedLL2PrecedenceOptimizer.optimize(null, lrPf, lrG, target, ll1);
+		BoundedLL2PrecedenceOptimizer.optimize(lrf, lrPf, null, target, ll1);
+		org.antlr.v4.codegen.model.StarBlock.DirectPrecSwitch savedDps = lrf.directPrecSwitch;
+		lrf.directPrecSwitch = null;
+		lrG.tool.force_atn = true;
+		try {
+			BoundedLL2PrecedenceOptimizer.optimize(lrf, lrPf, lrG, target, ll1);
+			assertNull(lrf.directPrecSwitch);
+		}
+		finally {
+			lrG.tool.force_atn = false;
+		}
+
+		// superClass option blocks BoundedLL2PrecedenceOptimizer (L64)
+		Grammar supG = CodegenTestSupport.buildGrammar(
+			"grammar Ll2Sup; options { superClass = Parser; } e : e '+' e | e '-' e | A ; A : 'a' ;", false, false, false);
+		OutputModelController supCtrl = CodegenTestSupport.createController(new CodeGenerator(supG), false);
+		org.antlr.v4.codegen.model.ParserFile supPf = (org.antlr.v4.codegen.model.ParserFile) supCtrl.buildParserOutputModel(false);
+		org.antlr.v4.codegen.model.LeftRecursiveRuleFunction supLrf =
+			(org.antlr.v4.codegen.model.LeftRecursiveRuleFunction) supPf.parser.funcs.get(0);
+		supLrf.directPrecSwitch = null;
+		BoundedLL2PrecedenceOptimizer.optimize(supLrf, supCtrl.delegate, supG, new CodeGenerator(supG).getTarget(),
+			new org.antlr.v4.runtime.atn.LL1Analyzer(supG.atn));
+		assertNull(supLrf.directPrecSwitch);
+
+		// Build a fresh LeftRecursiveRuleFunction whose inner AltBlock has NOT been stripped by JavaPrecedenceSwitchOptimizer
+		Grammar rawLrG = CodegenTestSupport.buildGrammar(
+			"grammar RawLrPrec;\n" +
+			"e : e '+' e | e '-' e | A ;\n" +
+			"A : 'a' ;\n", false, false, false);
+		CodeGenerator rawGen = new CodeGenerator(rawLrG) {
+			@Override public Target getTarget() {
+				return new CodegenTestSupport.ConfigurableJavaTarget(this)
+					.set(CodegenTestSupport.TargetFlag.DIRECT_PRECEDENCE_SWITCH, false)
+					.set(CodegenTestSupport.TargetFlag.COMPACT_SYNC_LA, false);
+			}
+		};
+		OutputModelController rawCtrl = CodegenTestSupport.createController(rawGen, false);
+		org.antlr.v4.codegen.model.ParserFile rawPf = (org.antlr.v4.codegen.model.ParserFile) rawCtrl.buildParserOutputModel(false);
+		org.antlr.v4.codegen.model.LeftRecursiveRuleFunction rawLrf =
+			(org.antlr.v4.codegen.model.LeftRecursiveRuleFunction) rawPf.parser.funcs.get(0);
+		org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt rawOuter =
+			(org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt) rawLrf.code.get(0);
+		org.antlr.v4.codegen.model.StarBlock rawStar =
+			JavaPrecedenceSwitchOptimizer.findEligibleStar(rawOuter.ops, rawLrf.rule.index);
+		assertNotNull(rawStar);
+		org.antlr.v4.codegen.model.AltBlock rawInner =
+			JavaPrecedenceSwitchOptimizer.extractEligibleInnerAlt(rawStar.alts.get(0));
+		assertNotNull(rawInner);
+		org.antlr.v4.runtime.atn.LL1Analyzer rawLl1 = new org.antlr.v4.runtime.atn.LL1Analyzer(rawLrG.atn);
+
+		// (a) altCount > MAX_ALT_COUNT (L85-86): innerState transition count must match rawInner.alts.size() (256)
+		org.antlr.v4.runtime.atn.BlockStartState innerSt = (org.antlr.v4.runtime.atn.BlockStartState) rawInner.ast.atnState;
+		List<org.antlr.v4.codegen.model.CodeBlockForAlt> origInnerAlts = rawInner.alts;
+		int origInnerTrCount = innerSt.getNumberOfTransitions();
+		try {
+			while (innerSt.getNumberOfTransitions() < 256) {
+				innerSt.addTransition(innerSt.transition(0));
+			}
+			rawInner.alts = java.util.Collections.nCopies(256, origInnerAlts.get(0));
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			assertNull(rawLrf.directPrecSwitch);
+		}
+		finally {
+			rawInner.alts = origInnerAlts;
+			while (innerSt.getNumberOfTransitions() > origInnerTrCount) {
+				innerSt.removeTransition(innerSt.getNumberOfTransitions() - 1);
+			}
+		}
+
+		// (a2) L62-64 guard branches: directPrecSwitch != null, g.atn == null, code == null, code.size() != 1, non-outerAlt
+		org.antlr.v4.runtime.atn.ATN origRawAtn = rawLrG.atn;
+		List<org.antlr.v4.codegen.model.SrcOp> origRawCode = rawLrf.code;
+		try {
+			rawLrf.directPrecSwitch = savedDps;
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			rawLrf.directPrecSwitch = null;
+
+			rawLrG.atn = null;
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			rawLrG.atn = origRawAtn;
+
+			rawLrf.code = null;
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			rawLrf.code = java.util.Collections.emptyList();
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			rawLrf.code = java.util.Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(
+				new org.antlr.v4.codegen.model.CaptureNextToken(rawCtrl.delegate, "t"));
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			assertNull(rawLrf.directPrecSwitch);
+		}
+		finally {
+			rawLrG.atn = origRawAtn;
+			rawLrf.code = origRawCode;
+			rawLrf.directPrecSwitch = null;
+		}
+
+		// (b) reachesOnlyTargetPureEpsilon returns false (L80-82): interpose a branching BasicState before innerSt
+		org.antlr.v4.runtime.atn.StarLoopEntryState rawStarSt = (org.antlr.v4.runtime.atn.StarLoopEntryState) rawStar.ast.atnState;
+		org.antlr.v4.runtime.atn.Transition origStarT0 = rawStarSt.transition(0);
+		int origStateCount = rawLrG.atn.states.size();
+		org.antlr.v4.runtime.atn.BasicState midSt = new org.antlr.v4.runtime.atn.BasicState();
+		org.antlr.v4.runtime.atn.BasicState deadSt = new org.antlr.v4.runtime.atn.BasicState();
+		rawLrG.atn.addState(midSt);
+		rawLrG.atn.addState(deadSt);
+		midSt.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(origStarT0.target));
+		midSt.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(deadSt));
+		rawStarSt.setTransition(0, new org.antlr.v4.runtime.atn.EpsilonTransition(midSt));
+		try {
+			BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+			assertNull(rawLrf.directPrecSwitch);
+		}
+		finally {
+			rawStarSt.setTransition(0, origStarT0);
+			while (rawLrG.atn.states.size() > origStateCount) {
+				rawLrG.atn.states.remove(rawLrG.atn.states.size() - 1);
+			}
+		}
+
+		// (c) prec <= 0, prec > MAX_PRECEDENCE, first.getMinElement() <= 0, first.getMaxElement() > MAX_TABLE_TOKEN_TYPE (L96-102)
+		org.antlr.v4.runtime.atn.ATNState alt0St = innerSt.transition(0).target;
+		org.antlr.v4.runtime.atn.PrecedencePredicateTransition precTr = null;
+		for (int ti = 0; ti < alt0St.getNumberOfTransitions(); ti++) {
+			if (alt0St.transition(ti) instanceof org.antlr.v4.runtime.atn.PrecedencePredicateTransition) {
+				precTr = (org.antlr.v4.runtime.atn.PrecedencePredicateTransition) alt0St.transition(ti);
+				break;
+			}
+		}
+		if (precTr != null) {
+			int origPrec = precTr.precedence;
+			try {
+				CodegenTestSupport.setField(precTr, "precedence", Integer.valueOf(0));
+				BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+				assertNull(rawLrf.directPrecSwitch);
+				CodegenTestSupport.setField(precTr, "precedence", Integer.valueOf(200));
+				BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+				assertNull(rawLrf.directPrecSwitch);
+			}
+			finally {
+				CodegenTestSupport.setField(precTr, "precedence", Integer.valueOf(origPrec));
+			}
+			// Mutate operator AtomTransition label to Token.EOF (-1) and 600 (> MAX_TABLE_TOKEN_TYPE)
+			org.antlr.v4.runtime.atn.ATNState afterPrec = precTr.target;
+			for (int ti = 0; ti < afterPrec.getNumberOfTransitions(); ti++) {
+				if (afterPrec.transition(ti) instanceof org.antlr.v4.runtime.atn.AtomTransition) {
+					org.antlr.v4.runtime.atn.AtomTransition atomTr =
+						(org.antlr.v4.runtime.atn.AtomTransition) afterPrec.transition(ti);
+					int origLbl = atomTr.label;
+					try {
+						CodegenTestSupport.setField(atomTr, "label", Integer.valueOf(Token.EOF));
+						BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+						assertNull(rawLrf.directPrecSwitch);
+						CodegenTestSupport.setField(atomTr, "label", Integer.valueOf(600));
+						BoundedLL2PrecedenceOptimizer.optimize(rawLrf, rawCtrl.delegate, rawLrG, target, rawLl1);
+						assertNull(rawLrf.directPrecSwitch);
+					}
+					finally {
+						CodegenTestSupport.setField(atomTr, "label", Integer.valueOf(origLbl));
+					}
+					break;
+				}
+			}
+		}
+		lrf.directPrecSwitch = savedDps;
+
+		// 2. BoundedLL2Optimizer & BoundedLL2Lookahead defensive edge guards
+		assertNull(BoundedLL2Optimizer.tryBuildMaskCase(lrPf, org.antlr.v4.runtime.misc.IntervalSet.of(Token.EOF), 1, "_la"));
+		assertNull(BoundedLL2Optimizer.tryBuildMaskCase(lrPf, org.antlr.v4.runtime.misc.IntervalSet.of(-2), 1, "_la"));
+		assertNull(BoundedLL2Lookahead.buildSyntheticEmptyActionRules(null));
+		Grammar emptyRulesG = CodegenTestSupport.buildGrammar("grammar Ll2Look; s : A B | A C ; A:'a'; B:'b'; C:'c';", false, false, false);
+		assertNull(BoundedLL2Lookahead.buildSyntheticEmptyActionRules(emptyRulesG));
+		assertNotNull(BoundedLL2Lookahead.buildSyntheticEmptyActionRules(lrG));
+		CodeGenerator ll2Gen = new CodeGenerator(emptyRulesG);
+		OutputModelController ll2Ctrl = CodegenTestSupport.createController(ll2Gen, false);
+		ParserFactory ll2Pf = (ParserFactory) ll2Ctrl.delegate;
+		org.antlr.v4.codegen.model.ParserFile ll2PfModel = (org.antlr.v4.codegen.model.ParserFile) ll2Ctrl.buildParserOutputModel(false);
+		org.antlr.v4.codegen.model.RuleFunction ll2Rf = ll2PfModel.parser.funcs.get(0);
+		org.antlr.v4.tool.ast.GrammarAST ll2BlkAst = (org.antlr.v4.tool.ast.GrammarAST)
+			emptyRulesG.getRule("s").ast.getFirstChildWithType(org.antlr.v4.parse.ANTLRParser.BLOCK);
+
+		// Choice rejection guards: label != null, preamble non-empty, alts empty, directLl2 != null, nonGreedy ds, mismatched stateNumber
+		org.antlr.v4.codegen.model.AltBlock abGuard = new org.antlr.v4.codegen.model.AltBlock(
+			ll2Pf, ll2BlkAst, Arrays.asList(new org.antlr.v4.codegen.model.CodeBlockForAlt(ll2Pf), new org.antlr.v4.codegen.model.CodeBlockForAlt(ll2Pf)));
+		abGuard.label = new org.antlr.v4.codegen.model.decl.TokenDecl(ll2Pf, "lbl");
+		org.antlr.v4.codegen.model.RuleFunction guardRf = new org.antlr.v4.codegen.model.RuleFunction(ll2Pf, emptyRulesG.getRule("s"));
+		guardRf.code = java.util.Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(abGuard);
+		BoundedLL2Optimizer.optimize(guardRf, ll2Pf, emptyRulesG);
+		assertNull(abGuard.directLl2);
+
+		abGuard.label = null;
+		abGuard.preamble = java.util.Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(new org.antlr.v4.codegen.model.CaptureNextToken(ll2Pf, "t"));
+		BoundedLL2Optimizer.optimize(guardRf, ll2Pf, emptyRulesG);
+		assertNull(abGuard.directLl2);
+
+		abGuard.preamble = java.util.Collections.emptyList();
+		abGuard.stateNumber = 99999; // ds.stateNumber != c.stateNumber
+		BoundedLL2Optimizer.optimize(guardRf, ll2Pf, emptyRulesG);
+		assertNull(abGuard.directLl2);
+
+		// 3. JavaOutputModelOptimizer & LeftRecursiveOutputModelSupport flag & precondition edges
+		Grammar optEdgeG = CodegenTestSupport.buildGrammar(
+			"grammar OptEdgeG;\n" +
+			"e @init { int k = 0; } : e '+' e # Add | A # Atom ;\n" +
+			"baseR : A # BaseA ;\n" +
+			"subR options { baseContext = baseR; } : subR '*' subR # Mul | A # Id ;\n" +
+			"setArm : (A | B) C | (C | D) A ;\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d';\n", false, false, false);
+		CodeGenerator noPrecGen = new CodeGenerator(optEdgeG) {
+			@Override public Target getTarget() {
+				return new CodegenTestSupport.ConfigurableJavaTarget(this)
+					.set(CodegenTestSupport.TargetFlag.DIRECT_PRECEDENCE_SWITCH, false);
+			}
+		};
+		assertNotNull(CodegenTestSupport.createController(noPrecGen, false).buildParserOutputModel(false));
+		CodeGenerator noSyncGen = new CodeGenerator(optEdgeG) {
+			@Override public Target getTarget() {
+				return new CodegenTestSupport.ConfigurableJavaTarget(this)
+					.set(CodegenTestSupport.TargetFlag.COMPACT_SYNC_LA, false);
+			}
+		};
+		assertNotNull(CodegenTestSupport.createController(noSyncGen, false).buildParserOutputModel(false));
+		assertNotNull(ll2Rf);
+	}
+
+	@Test
+	public void testBoundedLL2OptimizerAndLookaheadDeepBranchSweep() throws Exception {
+		Grammar g = CodegenTestSupport.buildGrammar(
+			"grammar Ll2DeepSw;\n" +
+			"@members { int _ll2Predict_0; }\n" +
+			"s : A B | A C ;\n" +
+			"ng : (A B | A C)*? D ;\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d';\n", false, false, false);
+		CodeGenerator gen = new CodeGenerator(g);
+		OutputModelController ctrl = CodegenTestSupport.createController(gen, false);
+		ParserFactory pf = (ParserFactory) ctrl.delegate;
+		org.antlr.v4.codegen.model.ParserFile pfModel = (org.antlr.v4.codegen.model.ParserFile) ctrl.buildParserOutputModel(false);
+		org.antlr.v4.codegen.model.RuleFunction sRf = pfModel.parser.funcs.get(0);
+		org.antlr.v4.tool.ast.GrammarAST blkAst = (org.antlr.v4.tool.ast.GrammarAST)
+			g.getRule("s").ast.getFirstChildWithType(org.antlr.v4.parse.ANTLRParser.BLOCK);
+		org.antlr.v4.tool.ast.GrammarAST ngStarAst = (org.antlr.v4.tool.ast.GrammarAST)
+			g.getRule("ng").ast.getFirstDescendantWithType(org.antlr.v4.parse.ANTLRParser.CLOSURE);
+
+		// BoundedLL2Optimizer choice guards: alts==null, alts.isEmpty(), directLl2!=null, null alt, nonGreedy ds,
+		// tryBuildMaskCase > MAX_MASK_TERMS, allocateHelperName colliding with @members, buildMaskAssistedArm/tryAppendMaskArm
+		org.antlr.v4.codegen.model.AltBlock ab = new org.antlr.v4.codegen.model.AltBlock(
+			pf, blkAst, Arrays.asList(null, new org.antlr.v4.codegen.model.CodeBlockForAlt(pf)));
+		org.antlr.v4.codegen.model.RuleFunction rf = new org.antlr.v4.codegen.model.RuleFunction(pf, g.getRule("s"));
+		rf.code = java.util.Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(ab);
+		BoundedLL2Optimizer.optimize(rf, pf, g);
+		ab.alts = null;
+		BoundedLL2Optimizer.optimize(rf, pf, g);
+		ab.alts = java.util.Collections.emptyList();
+		BoundedLL2Optimizer.optimize(rf, pf, g);
+		ab.alts = Arrays.asList(new org.antlr.v4.codegen.model.CodeBlockForAlt(pf), new org.antlr.v4.codegen.model.CodeBlockForAlt(pf));
+		ab.directLl2 = new org.antlr.v4.codegen.model.DirectLL2Switch(pf, 0, 1, "_x", null, null);
+		BoundedLL2Optimizer.optimize(rf, pf, g);
+		ab.directLl2 = null;
+
+		// Non-greedy StarBlock rejected at L176
+		org.antlr.v4.codegen.model.StarBlock ngStar = new org.antlr.v4.codegen.model.StarBlock(
+			pf, ngStarAst, Arrays.asList(new org.antlr.v4.codegen.model.CodeBlockForAlt(pf)));
+		rf.code = java.util.Collections.<org.antlr.v4.codegen.model.SrcOp>singletonList(ngStar);
+		BoundedLL2Optimizer.optimize(rf, pf, g);
+		assertNull(ngStar.directLl2);
+
+		// tryBuildMaskCase: > MAX_MASK_TERMS (5 disjoint 64-bit buckets) -> null (L623)
+		org.antlr.v4.runtime.misc.IntervalSet manyWords = new org.antlr.v4.runtime.misc.IntervalSet();
+		for (int w = 0; w < 5; w++) {
+			manyWords.add(w * 64 + 1, w * 64 + 5);
+		}
+		assertNull(BoundedLL2Optimizer.tryBuildMaskCase(pf, manyWords, 1, "_la"));
+
+		// allocateHelperName skips name mentioned in @members (L639!)
+		String hName = (String) CodegenTestSupport.invokeStatic(BoundedLL2Optimizer.class, "allocateHelperName",
+			new Class<?>[]{int.class, java.util.Set.class, Grammar.class},
+			Integer.valueOf(0), new java.util.HashSet<String>(), g);
+		assertEquals("_ll2Predict_0_1", hName);
+
+		// buildMaskAssistedArm with null factory & empty uniqueArms (L507) + tryAppendMaskArm with precedenceMode & EOF (L578-579)
+		BoundedLL2Optimizer.CollisionArmSpec nullFacSpec = new BoundedLL2Optimizer.CollisionArmSpec(
+			null, g, gen.getTarget(), null, false);
+		assertNull(CodegenTestSupport.invokeStatic(BoundedLL2Optimizer.class, "buildMaskAssistedArm",
+			new Class<?>[]{BoundedLL2Optimizer.CollisionArmSpec.class, String.class, List.class, int.class, boolean.class},
+			nullFacSpec, "A", java.util.Collections.emptyList(), Integer.valueOf(0), Boolean.FALSE));
+		BoundedLL2Optimizer.CollisionArmSpec precSpec = new BoundedLL2Optimizer.CollisionArmSpec(
+			pf, g, gen.getTarget(), null, true);
+		org.antlr.v4.runtime.misc.IntervalSet eofPlus = org.antlr.v4.runtime.misc.IntervalSet.of(Token.EOF);
+		eofPlus.add(1, 4);
+		Class<?> atCls = Class.forName("org.antlr.v4.codegen.BoundedLL2Optimizer$AltTokens");
+		Object atObj = CodegenTestSupport.newInstance(atCls,
+			new Class<?>[]{int.class, int.class, org.antlr.v4.runtime.misc.IntervalSet.class},
+			Integer.valueOf(1), Integer.valueOf(1), eofPlus);
+		assertEquals(0, ((Integer) CodegenTestSupport.invokeStatic(BoundedLL2Optimizer.class, "tryAppendMaskArm",
+			new Class<?>[]{BoundedLL2Optimizer.CollisionArmSpec.class, atCls, List.class},
+			precSpec, atObj, new java.util.ArrayList<Object>())).intValue());
+
+		// BoundedLL2Lookahead deep branches: empty rules, null/empty rule actions, ctx-dep PredicateTransition,
+		// SetTransition with null set, StepNode.equals null vs non-null ctx
+		assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(null));
+		org.antlr.v4.tool.Rule sRule = g.getRule("s");
+		List<org.antlr.v4.tool.ast.ActionAST> origActs = sRule.actions;
+		try {
+			sRule.actions = null;
+			assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(sRule));
+			sRule.actions = java.util.Collections.emptyList();
+			assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(sRule));
+		}
+		finally {
+			sRule.actions = origActs;
+		}
+		org.antlr.v4.runtime.atn.PredicateTransition ctxPred =
+			new org.antlr.v4.runtime.atn.PredicateTransition(new org.antlr.v4.runtime.atn.BasicState(), 0, 0, true);
+		org.antlr.v4.runtime.atn.PredicateTransition nonCtxPred =
+			new org.antlr.v4.runtime.atn.PredicateTransition(new org.antlr.v4.runtime.atn.BasicState(), 0, 0, false);
+		assertFalse(((Boolean) CodegenTestSupport.invokeStatic(BoundedLL2Lookahead.class, "isBlockedPredicate",
+			new Class<?>[]{org.antlr.v4.runtime.atn.Transition.class, int.class}, ctxPred, Integer.valueOf(1))).booleanValue());
+		assertTrue(((Boolean) CodegenTestSupport.invokeStatic(BoundedLL2Lookahead.class, "isBlockedPredicate",
+			new Class<?>[]{org.antlr.v4.runtime.atn.Transition.class, int.class}, nonCtxPred, Integer.valueOf(1))).booleanValue());
+		org.antlr.v4.runtime.atn.SetTransition nullSetTr =
+			new org.antlr.v4.runtime.atn.SetTransition(new org.antlr.v4.runtime.atn.BasicState(), null);
+		CodegenTestSupport.setField(nullSetTr, "set", null);
+		org.antlr.v4.runtime.misc.IntervalSet dstSet = new org.antlr.v4.runtime.misc.IntervalSet();
+		CodegenTestSupport.invokeStatic(BoundedLL2Lookahead.class, "addTerminalTokens",
+			new Class<?>[]{org.antlr.v4.runtime.atn.ATN.class, org.antlr.v4.runtime.atn.Transition.class, org.antlr.v4.runtime.misc.IntervalSet.class},
+			g.atn, nullSetTr, dstSet);
+		assertTrue(dstSet.isNil());
+
+		// StepNode.equals: null ctx vs non-null ctx
+		org.antlr.v4.runtime.atn.ATNState st0 = g.atn.states.get(0);
+		BoundedLL2Lookahead.StepNode snNull = new BoundedLL2Lookahead.StepNode(st0, null, 0);
+		BoundedLL2Lookahead.StepNode snNonNull = new BoundedLL2Lookahead.StepNode(st0, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL, 0);
+		assertFalse(snNull.equals(snNonNull));
+		assertTrue(snNull.equals(new BoundedLL2Lookahead.StepNode(st0, null, 0)));
+		assertNotNull(sRf);
+	}
 }

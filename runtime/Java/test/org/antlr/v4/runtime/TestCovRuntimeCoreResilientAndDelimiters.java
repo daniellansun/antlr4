@@ -550,4 +550,383 @@ public class TestCovRuntimeCoreResilientAndDelimiters {
 		strat.consumeUntil(pBal, IntervalSet.of(T_ID));
 		assertEquals(T_SEMI, pBal.getInputStream().LA(1)); // stopped at outer ';', skipped inner ';' inside '()'
 	}
+
+	private static void addStates(ATN atn, int ruleIndex, ATNState... states) {
+		for (ATNState st : states) {
+			st.ruleIndex = ruleIndex;
+			atn.addState(st);
+		}
+	}
+
+	private static ATN buildEofAtomAtn() throws Exception {
+		ATN eofAtomAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState eaStart = new RuleStartState();
+		BasicState ea0 = new BasicState();
+		BasicState ea1 = new BasicState();
+		BasicState ea2 = new BasicState();
+		RuleStopState eaStop = new RuleStopState();
+		eaStart.stopState = eaStop;
+		addStates(eofAtomAtn, 0, eaStart, ea0, ea1, ea2, eaStop);
+		eaStart.addTransition(new EpsilonTransition(ea0));
+		ea0.addTransition(new AtomTransition(ea1, T_ID));
+		RuntimeCoreTestSupport.captureErr(new RuntimeCoreTestSupport.ThrowingAction() {
+			@Override public void run() {
+				ea1.addTransition(new EpsilonTransition(ea2));
+				ea1.addTransition(new AtomTransition(ea2, T_COMMA));
+			}
+		});
+		ea2.addTransition(new AtomTransition(eaStop, Token.EOF));
+		eofAtomAtn.ruleToStartState = new RuleStartState[] { eaStart };
+		eofAtomAtn.ruleToStopState = new RuleStopState[] { eaStop };
+		return eofAtomAtn;
+	}
+
+	@Test
+	public void testAtnRepairSimulatorRootStopChainedCloserAndFanOutBranches() throws Exception {
+		List<String> errs = new ArrayList<String>();
+		DelimiterRecoveryTable dt = DelimiterRecoveryTable.builder().pair(T_LP, T_RP).build();
+
+		// 1. startState == RuleStopState (count==0 && reachedRootStop==true, L167)
+		ATN rootStopAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState rs0 = new RuleStartState();
+		RuleStopState st0 = new RuleStopState();
+		rs0.stopState = st0;
+		addStates(rootStopAtn, 0, rs0, st0);
+		rs0.addTransition(new EpsilonTransition(st0));
+		rootStopAtn.ruleToStartState = new RuleStartState[] { rs0 };
+		rootStopAtn.ruleToStopState = new RuleStopState[] { st0 };
+		Parser pStop = makeParser(rootStopAtn, VOCAB, new String[] { "r0" }, toks(T_ID), errs);
+		pStop.setState(st0.stateNumber);
+		assertNotNull(AtnRepairSimulator.findRepair(pStop, dt, false, 1, 2, 32, 64, new int[1]));
+
+		// 2. Chained insert & shift with unclosed closer T_RP (L226, L287)
+		ATN chainAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState cStart = new RuleStartState();
+		BasicState cs0 = new BasicState();
+		BasicState cs1 = new BasicState();
+		BasicState cs2 = new BasicState();
+		BasicState cs3 = new BasicState();
+		BasicState cs4 = new BasicState();
+		RuleStopState cStop = new RuleStopState();
+		cStart.stopState = cStop;
+		addStates(chainAtn, 0, cStart, cs0, cs1, cs2, cs3, cs4, cStop);
+		cStart.addTransition(new EpsilonTransition(cs0));
+		cs0.addTransition(new AtomTransition(cs1, T_RP));
+		cs1.addTransition(new AtomTransition(cs2, T_ID));
+		cs2.addTransition(new AtomTransition(cs3, T_COMMA));
+		cs3.addTransition(new AtomTransition(cs4, T_SEMI));
+		cs4.addTransition(new AtomTransition(cStop, Token.EOF));
+		chainAtn.ruleToStartState = new RuleStartState[] { cStart };
+		chainAtn.ruleToStopState = new RuleStopState[] { cStop };
+		Parser pChain = makeParser(chainAtn, VOCAB, new String[] { "r0" }, toks(T_COMMA, T_SEMI), errs);
+		ParserRuleContext openLpCtx = new ParserRuleContext();
+		openLpCtx.addChild(new TerminalNodeImpl(new CommonToken(T_LP, "(")));
+		pChain._ctx = openLpCtx;
+		pChain.setState(cs0.stateNumber);
+		AtnRepairSimulator.RepairPlan chainPlan = AtnRepairSimulator.findRepair(pChain, dt, false, 2, 2, 128, 256, new int[1]);
+		assertNotNull(chainPlan);
+		assertEquals(2, chainPlan.insertCount);
+		assertEquals(T_RP, chainPlan.insertTypes[0]);
+		assertEquals(T_ID, chainPlan.insertTypes[1]);
+
+		// 3. canAcceptEof with AtomTransition(EOF) and epsilon+non-EOF state (L307, L341)
+		ATN eofAtomAtn = buildEofAtomAtn();
+		Parser pEofAtom = makeParser(eofAtomAtn, VOCAB, new String[] { "r0" }, toks(), errs);
+		pEofAtom.setState(1);
+		AtnRepairSimulator.RepairPlan eofPlan = AtnRepairSimulator.findRepair(pEofAtom, dt, false, 2, 2, 64, 128, new int[1]);
+		assertNotNull(eofPlan);
+		assertEquals(1, eofPlan.insertCount);
+		assertEquals(T_ID, eofPlan.insertTypes[0]);
+
+		// 4. Fan-out ATN with 36 matching T_ID transitions + >130 epsilon states (MAX_CONFIGS_PER_NODE & ClosureWork cap)
+		ATN fanAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState fStart = new RuleStartState();
+		org.antlr.v4.runtime.atn.BasicBlockStartState fDec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		BlockEndState fEnd = new BlockEndState();
+		fDec.endState = fEnd;
+		fEnd.startState = fDec;
+		RuleStopState fStop = new RuleStopState();
+		fStart.stopState = fStop;
+		addStates(fanAtn, 0, fStart, fDec, fEnd, fStop);
+		fanAtn.defineDecisionState(fDec);
+		fStart.addTransition(new EpsilonTransition(fDec));
+		for (int i = 0; i < 36; i++) {
+			BasicState branch = new BasicState();
+			addStates(fanAtn, 0, branch);
+			fDec.addTransition(new EpsilonTransition(branch));
+			branch.addTransition(new AtomTransition(fEnd, T_ID));
+			branch.addTransition(new AtomTransition(fEnd, T_COMMA));
+		}
+		for (int i = 0; i < 135; i++) {
+			BasicState epsLeaf = new BasicState();
+			addStates(fanAtn, 0, epsLeaf);
+			fEnd.addTransition(new EpsilonTransition(epsLeaf));
+			epsLeaf.addTransition(new AtomTransition(fStop, T_SEMI));
+		}
+		fanAtn.ruleToStartState = new RuleStartState[] { fStart };
+		fanAtn.ruleToStopState = new RuleStopState[] { fStop };
+		Parser pFan = makeParser(fanAtn, VOCAB, new String[] { "r0" }, toks(T_BAD, T_ID, T_SEMI), errs);
+		pFan.setState(fStart.stateNumber);
+		int[] fanExpanded = new int[1];
+		AtnRepairSimulator.RepairPlan fanPlan = AtnRepairSimulator.findRepair(pFan, dt, false, 1, 2, 16, 32, fanExpanded);
+		assertNotNull(fanPlan);
+		assertEquals(1, fanPlan.deleteCount);
+		assertEquals(0, fanPlan.insertCount);
+		assertTrue(fanExpanded[0] > 0);
+	}
+
+	@Test
+	public void testAtnRepairSimulatorRecursionCloseRuleStopAndSearchTableBranches() throws Exception {
+		List<String> errs = new ArrayList<String>();
+		DelimiterRecoveryTable dt = DelimiterRecoveryTable.builder().pair(T_LP, T_RP).build();
+
+		// 1. Precedence rule, empty _precedenceStack (L458), deep recursion >=16 (L481),
+		//    RuleTransition followState==null (L481), closeRuleStop OOB & null ruleToStartState[1] (L417/431/485)
+		ATN recAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState r0 = new RuleStartState();
+		r0.isPrecedenceRule = true;
+		RuleStopState r0Stop = new RuleStopState();
+		r0.stopState = r0Stop;
+		BasicState r0CallSelf = new BasicState();
+		BasicState r0NullFollow = new BasicState();
+		BasicState r0PrecPred = new BasicState();
+		BasicState r0After = new BasicState();
+		RuleStartState r1 = new RuleStartState();
+		RuleStopState r1Stop = new RuleStopState();
+		r1.stopState = r1Stop;
+		addStates(recAtn, 0, r0, r0CallSelf, r0NullFollow, r0PrecPred, r0After, r0Stop);
+		addStates(recAtn, 1, r1);
+		addStates(recAtn, 5, r1Stop); // ruleIndex >= ruleToStartState.length -> L417!
+		r0.addTransition(new EpsilonTransition(r0CallSelf));
+		r0.addTransition(new EpsilonTransition(r0NullFollow));
+		r0.addTransition(new EpsilonTransition(r0PrecPred));
+		r0CallSelf.addTransition(new org.antlr.v4.runtime.atn.RuleTransition(r0, 0, 1, r0After));
+		r0NullFollow.addTransition(new org.antlr.v4.runtime.atn.RuleTransition(r1, 1, 0, null));
+		r0PrecPred.addTransition(new org.antlr.v4.runtime.atn.PrecedencePredicateTransition(r0After, 0));
+		r0After.addTransition(new AtomTransition(r0Stop, T_ID));
+		r1.addTransition(new EpsilonTransition(r1Stop));
+		recAtn.ruleToStartState = new RuleStartState[] { r0, null };
+		recAtn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop };
+		Parser pRec = makeParser(recAtn, VOCAB, new String[] { "r0", "r1" }, toks(T_BAD, T_ID, T_ID), errs);
+		pRec._precedenceStack.clear();
+		pRec.setState(r0.stateNumber);
+		int[] recExpanded = new int[1];
+		assertNull(AtnRepairSimulator.findRepair(pRec, dt, false, 1, 2, 16, 32, recExpanded));
+		assertTrue(recExpanded[0] > 0);
+
+		BasicState callR1 = new BasicState();
+		BasicState afterR1 = new BasicState();
+		addStates(recAtn, 0, callR1, afterR1);
+		callR1.addTransition(new org.antlr.v4.runtime.atn.RuleTransition(r1, 1, 0, afterR1));
+		afterR1.addTransition(new AtomTransition(r0Stop, T_ID));
+		ParserRuleContext outerR0 = new ParserRuleContext(null, -1);
+		ParserRuleContext innerR1 = new ParserRuleContext(outerR0, callR1.stateNumber);
+		pRec._ctx = innerR1;
+		pRec.setState(r1Stop.stateNumber);
+		int[] oobExpanded = new int[1];
+		assertNull(AtnRepairSimulator.findRepair(pRec, dt, false, 1, 2, 16, 32, oobExpanded));
+		assertTrue(oobExpanded[0] > 0);
+
+		int nullFollowIdx = afterR1.stateNumber;
+		recAtn.states.set(nullFollowIdx, null);
+		assertNull(AtnRepairSimulator.findRepair(pRec, dt, false, 1, 2, 16, 32, new int[1]));
+		recAtn.states.set(nullFollowIdx, afterR1);
+
+		r1Stop.ruleIndex = -1;
+		int[] negExpanded = new int[1];
+		assertNull(AtnRepairSimulator.findRepair(pRec, dt, false, 1, 2, 16, 32, negExpanded));
+		assertTrue(negExpanded[0] > 0);
+
+		r1Stop.ruleIndex = 1; // ruleToStartState[1] == null -> L417!
+		int[] nullStartExpanded = new int[1];
+		assertNull(AtnRepairSimulator.findRepair(pRec, dt, false, 1, 2, 16, 32, nullStartExpanded));
+		assertTrue(nullStartExpanded[0] > 0);
+
+		org.antlr.v4.runtime.atn.RuleTransition nullTargetRt = new org.antlr.v4.runtime.atn.RuleTransition(r1, 1, 0, r0After);
+		nullTargetRt.target = null;
+		BasicState nullRtState = new BasicState();
+		addStates(recAtn, 0, nullRtState);
+		nullRtState.addTransition(nullTargetRt);
+		pRec._ctx = new ParserRuleContext();
+		pRec.setState(nullRtState.stateNumber);
+		assertNull(AtnRepairSimulator.findRepair(pRec, dt, false, 1, 2, 16, 32, new int[1]));
+
+		// 2. AtnRepairSearchTable remaining branches (L193, L278, L338, L395, L396, L417)
+		ATN eofAtomAtn = buildEofAtomAtn();
+		AtnRepairSearchTable.ClosureResult emptyCl = new AtnRepairSearchTable.ClosureResult(
+			new AtnRepairSearchTable.SimConfig[0], 0, false, false, false);
+		AtnRepairSearchTable.SearchNode nEdit1 = new AtnRepairSearchTable.SearchNode(
+			emptyCl, 0, 2, 0, 1, 0, 0, 0, null, 0, false, false, false, 1);
+		AtnRepairSearchTable.SearchNode nEdit2 = new AtnRepairSearchTable.SearchNode(
+			emptyCl, 0, 2, 0, 2, 0, 0, 0, null, 0, false, false, false, 2);
+		assertTrue(AtnRepairSearchTable.isBetter(nEdit1, nEdit2));
+		assertFalse(AtnRepairSearchTable.isBetter(nEdit2, nEdit1));
+
+		final BasicState wcState = new BasicState();
+		wcState.stateNumber = 0;
+		RuntimeCoreTestSupport.captureErr(new RuntimeCoreTestSupport.ThrowingAction() {
+			@Override public void run() {
+				wcState.addTransition(new EpsilonTransition(wcState));
+				wcState.addTransition(new AtomTransition(wcState, Token.EOF));
+				wcState.addTransition(new org.antlr.v4.runtime.atn.WildcardTransition(wcState));
+			}
+		});
+		AtnRepairSearchTable.ClosureResult wcCl = new AtnRepairSearchTable.ClosureResult(
+			new AtnRepairSearchTable.SimConfig[] {
+				new AtnRepairSearchTable.SimConfig(wcState, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL, null, 0, false)
+			}, 1, false, false, false);
+		long[] unclosedBits = new long[] { (1L << T_RP) | (1L << T_BAD) };
+		int[] tinyDst = new int[1];
+		assertEquals(1, AtnRepairSearchTable.collectInsertCandidates(wcCl, eofAtomAtn, null, unclosedBits, dt, tinyDst));
+		assertEquals(T_RP, tinyDst[0]);
+	}
+
+	@Test
+	public void testBoundedRepairSyncBudgetResilientAndErrorMessageContextBranches() throws Exception {
+		List<String> errs = new ArrayList<String>();
+		ATN eofAtomAtn = buildEofAtomAtn();
+
+		// 1. BoundedRepairErrorStrategy: sync() with atn == null & input == null (L271, L300)
+		BoundedRepairErrorStrategy br = new BoundedRepairErrorStrategy();
+		br.setMaxEdits(2);
+		br.setShiftHorizon(2);
+		Parser pNullAtn = new Parser(new CommonTokenStream(new ListTokenSource(toks(T_ID)))) {
+			@Override public ATN getATN() { return null; }
+			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return VOCAB; }
+			@Override public String getGrammarFileName() { return "N.g4"; }
+		};
+		pNullAtn.setErrorHandler(br);
+		pNullAtn.removeErrorListeners();
+		pNullAtn.setState(0);
+		pNullAtn._input = null;
+		try {
+			br.sync(pNullAtn);
+			fail("expected NullPointerException from super.sync when ATN and input are null");
+		}
+		catch (NullPointerException expected) {
+			assertNull(pNullAtn.getInputStream());
+		}
+		Parser pNullIn = makeParser(eofAtomAtn, VOCAB, new String[] { "r0" }, toks(T_ID), errs);
+		pNullIn.setErrorHandler(br);
+		pNullIn._input = null;
+		try {
+			br.sync(pNullIn);
+			fail("expected NullPointerException from super.sync when input is null");
+		}
+		catch (NullPointerException expected) {
+			assertNull(pNullIn.getInputStream());
+		}
+
+		// Exhaust remainingBudget & repairsAtCurrentIndex on BoundedRepairErrorStrategy.sync() (L300)
+		int[] listStates = new int[4];
+		ATN listAtn = buildCommaListAtn(listStates);
+		int[] badTypes = new int[64];
+		Arrays.fill(badTypes, 0, 61, T_BAD);
+		badTypes[61] = T_COMMA;
+		badTypes[62] = T_ID;
+		badTypes[63] = T_SEMI;
+		Parser pBud = makeParser(listAtn, VOCAB, new String[] { "r0" }, toks(badTypes), errs);
+		BoundedRepairErrorStrategy brBud = new BoundedRepairErrorStrategy();
+		brBud.setMaxEdits(1);
+		brBud.setMaxExpandedNodes(256);
+		brBud.setMaxTotalRepairNodesPerParse(256);
+		pBud.setErrorHandler(brBud);
+		pBud.setState(listStates[0]);
+		brBud.sync(pBud);
+		int nodesAfterFirst = brBud.getTotalNodesExpandedThisParse();
+		assertTrue("expected bounded sync search to expand nodes", nodesAfterFirst > 0);
+		brBud.endErrorCondition(pBud);
+		// Retry at index 0 > maxEdits (1) -> canAttemptRepairAt(curIdx) == false (L300)!
+		pBud.getInputStream().seek(0);
+		brBud.sync(pBud);
+		assertEquals("same-index retry past maxEdits must not expand search nodes",
+			nodesAfterFirst, brBud.getTotalNodesExpandedThisParse());
+		brBud.endErrorCondition(pBud);
+		// Burn through the 256-node per-parse budget over distinct indices so remainingBudget <= 0 -> L300!
+		brBud.setMaxEdits(4);
+		for (int i = 0; i < 58; i++) {
+			pBud.getInputStream().seek(i);
+			brBud.sync(pBud);
+			brBud.endErrorCondition(pBud);
+		}
+		int nodesAtCap = brBud.getTotalNodesExpandedThisParse();
+		assertTrue("expected per-parse repair node budget to be exhausted (got " + nodesAtCap + ")", nodesAtCap >= 256);
+		pBud.getInputStream().seek(58);
+		brBud.sync(pBud);
+		assertEquals("no further nodes may expand after budget exhaustion",
+			nodesAtCap, brBud.getTotalNodesExpandedThisParse());
+		brBud.endErrorCondition(pBud);
+
+		// Multi-token delete (deleteCount=2) on custom stream where LT(2) returns null -> reportExtraneousRange L457
+		TokenStream nullLt2 = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_BAD, "?"), new CommonToken(T_BAD, "?"),
+			new CommonToken(T_ID, "x"), new CommonToken(T_COMMA, ","), new CommonToken(Token.EOF, "<EOF>")
+		))) {
+			@Override public int LA(int i) { return super.LT(i).getType(); }
+			@Override public Token LT(int k) { return k == 2 ? null : super.LT(k); }
+		};
+		((CommonTokenStream) nullLt2).fill();
+		Parser pLt2 = makeParser(eofAtomAtn, VOCAB, new String[] { "r0" }, toks(T_ID), errs);
+		pLt2.setInputStream(nullLt2);
+		pLt2._ctx = new ParserRuleContext();
+		BoundedRepairErrorStrategy br2 = new BoundedRepairErrorStrategy();
+		br2.setMaxEdits(2);
+		br2.setShiftHorizon(2);
+		pLt2.setErrorHandler(br2);
+		pLt2.setState(1);
+		assertEquals(T_ID, br2.recoverInline(pLt2).getType());
+
+		// Case C at EOF with index == 0 (lookback == null) & Case A deleting 1 bad token right before EOF (L414)
+		Parser pCaseCEof0 = makeParser(eofAtomAtn, VOCAB, new String[] { "r0" }, toks(), errs);
+		BoundedRepairErrorStrategy brEof = new BoundedRepairErrorStrategy();
+		pCaseCEof0.setErrorHandler(brEof);
+		pCaseCEof0.setState(1);
+		assertEquals(T_ID, brEof.recoverInline(pCaseCEof0).getType());
+		Parser pDelToEof = makeParser(eofAtomAtn, VOCAB, new String[] { "r0" }, toks(T_BAD), errs);
+		BoundedRepairErrorStrategy brDelEof = new BoundedRepairErrorStrategy();
+		pDelToEof.setErrorHandler(brDelEof);
+		pDelToEof.setState(3);
+		assertEquals(Token.EOF, brDelEof.recoverInline(pDelToEof).getType());
+
+		// 2. ResilientErrorStrategy remaining branches (L204, L408, L436, L567, L768)
+		ResilientErrorStrategy res = new ResilientErrorStrategy();
+		res.setMessageCatalog(new ErrorMessageCatalog() {
+			@Override public String format(ErrorMessageContext ctx) { return "R:" + ctx.getRuleIndex(); }
+		});
+		int[] lexStates = new int[4];
+		ATN noSumLoopAtn = buildCommaListAtn(lexStates);
+		ATN nullSlotAtn = new ATN(ATNType.LEXER, T_BAD);
+		for (ATNState st : noSumLoopAtn.states) {
+			nullSlotAtn.addState(st);
+		}
+		nullSlotAtn.states.set(lexStates[2], null);
+		Parser pNullSlot = makeParser(nullSlotAtn, VOCAB, new String[] { "r0" }, toks(T_COMMA, T_ID), errs);
+		pNullSlot._ctx = null;
+		assertEquals("R:-1", res.formatWithCatalog(pNullSlot, lexStates[2], ErrorMessageContext.SiteKind.MATCH, T_ID, null, null));
+		pNullSlot.setErrorHandler(res);
+		pNullSlot.setState(lexStates[0]);
+		res.sync(pNullSlot);
+		assertEquals(T_COMMA, pNullSlot.getInputStream().LA(1));
+		pNullSlot.setState(lexStates[1]);
+		assertEquals(Token.INVALID_TYPE, res.findMissingSeparatorOnSync(pNullSlot));
+		ParserRuleContext emptyListCtx = new ParserRuleContext();
+		emptyListCtx.children = java.util.Collections.<org.antlr.v4.runtime.tree.ParseTree>emptyList();
+		assertFalse(ResilientErrorStrategy.hasUnclosedOpenerOnStack(emptyListCtx, T_LP, T_RP));
+
+		// 3. ErrorMessageContext remaining branches (L279, L321, L379)
+		Parser pNullVocab = new Parser(new CommonTokenStream(new ListTokenSource(toks(T_ID)))) {
+			@Override public ATN getATN() { return eofAtomAtn; }
+			@Override public String[] getRuleNames() { return new String[] { null }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return null; }
+			@Override public String getGrammarFileName() { return "NV.g4"; }
+		};
+		ErrorMessageContext emc = new ErrorMessageContext(
+			pNullVocab, 0, 0, -1, 0, ErrorMessageContext.SiteKind.MATCH, T_ID, T_BAD, null, null, null);
+		assertEquals(String.valueOf(T_ID), emc.formatExpected());
+		assertEquals("", emc.formatRule());
+		assertEquals("abc\\ud83d", ErrorMessageContext.sanitize("abc\uD83D", 32));
+	}
 }

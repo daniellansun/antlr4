@@ -429,4 +429,310 @@ public class TestCovToolCoreConflictWitnesses {
 		zeroTok.atn.ruleToStopState = new RuleStopState[0];
 		assertTrue(AtnConflictWitnessFinder.findCandidates(zeroTok, MinDerivationTable.build(zeroTok)).isEmpty());
 	}
+
+	@Test
+	public void testVerifierIdenticalTreesMultiDecisionSuffixLoopsAndUnreachablePrefix() {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. Same-rule identical-tree ambiguity ('a' 'b' | 'a' 'b'): Pass 1 detects ambiguity,
+		//    confirmDualParseTrees gets identical rendered trees -> distinct.size() < 2 -> returns null (L191, L382)
+		Grammar sameTreeG = process(
+			"grammar SameTreeAmbig;\n" +
+			"s : 'a' 'b' | 'a' 'b' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> sameCands =
+			AtnConflictWitnessFinder.findCandidates(sameTreeG, MinDerivationTable.build(sameTreeG));
+		assertFalse(sameCands.isEmpty());
+		List<ConflictWitnessVerifier.VerificationResult> sameRes =
+			ConflictWitnessVerifier.verifyAll(sameTreeG, sameCands);
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT, sameRes.get(0).verdict);
+
+		// 2. Two ambiguous decisions along the same witness path -> dfa.decision != targetDecision (L311, L320)
+		Grammar twoDecG = process(
+			"grammar TwoDecAmbig;\n" +
+			"s : (a1 | a2) (b1 | b2) ;\n" +
+			"a1 : 'a' ; a2 : 'a' ;\n" +
+			"b1 : 'b' ; b2 : 'b' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> twoCands =
+			AtnConflictWitnessFinder.findCandidates(twoDecG, MinDerivationTable.build(twoDecG));
+		assertTrue("expected >= 2 candidate decisions", twoCands.size() >= 2);
+		List<ConflictWitnessVerifier.VerificationResult> twoRes =
+			ConflictWitnessVerifier.verifyAll(twoDecG, twoCands);
+		assertEquals(twoCands.size(), twoRes.size());
+
+		// 3. Ambiguous grammar with allow-listed predicate evaluated inside confirmDualParseTrees (L358, L373)
+		Grammar allowPredAmbig = process(
+			"grammar AllowPredAmbig;\n" +
+			"s : {_input.LA(1) == A}? p1 | p2 ;\n" +
+			"p1 : A ; p2 : A ;\n" +
+			"A : 'a' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> allowCands =
+			AtnConflictWitnessFinder.findCandidates(allowPredAmbig, MinDerivationTable.build(allowPredAmbig));
+		assertFalse(allowCands.isEmpty());
+		List<ConflictWitnessVerifier.VerificationResult> allowRes =
+			ConflictWitnessVerifier.verifyAll(allowPredAmbig, allowCands);
+		assertEquals(ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY, allowRes.get(0).verdict);
+
+		// 4. Witness with trailing unconsumed token -> cleanEof == false (L328)
+		AtnConflictWitnessFinder.CandidateWitness extraTokCw = new AtnConflictWitnessFinder.CandidateWitness(
+			sameTreeG.atn.decisionToState.get(0), 0,
+			new int[] { sameTreeG.getTokenType("'a'") },
+			new int[] { sameTreeG.getTokenType("'a'") },
+			new int[0], new java.util.BitSet(), true, false);
+		List<ConflictWitnessVerifier.VerificationResult> trailRes =
+			ConflictWitnessVerifier.verifyAll(sameTreeG, java.util.Collections.singletonList(extraTokCw));
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT, trailRes.get(0).verdict);
+
+		// 5. Unreachable decision after uninhabited right-rec rule -> prefix == null, startRule == -1 (Finder L229)
+		Grammar unreachDec = process(
+			"grammar UnreachDec;\n" +
+			"s : dead target | 'q' ;\n" +
+			"dead : 'x' dead ;\n" +
+			"target : 'a' 'b' | 'a' 'b' ;\n", eq);
+		assertFalse(AtnConflictWitnessFinder.findCandidates(unreachDec, MinDerivationTable.build(unreachDec)).isEmpty());
+
+		// 6. AtnConflictSuffixFinder: loop revisiting (n1, n2) (L93 false), tight budget in reps loop (L81),
+		//    uninhabited state tail == null (L68 & L78), and completeConfigToStop length cap > 128 (L113)
+		Grammar loopSufG = process("grammar LoopSuf; s : 'a' 'b' ;", eq);
+		MinDerivationTable loopTbl = MinDerivationTable.build(loopSufG);
+		ATN loopAtn = new ATN(ATNType.PARSER, 4);
+		BasicState la = new BasicState(); la.ruleIndex = 0; loopAtn.addState(la);
+		BasicState lb = new BasicState(); lb.ruleIndex = 0; loopAtn.addState(lb);
+		BasicState lm = new BasicState(); lm.ruleIndex = 0; loopAtn.addState(lm);
+		la.addTransition(new AtomTransition(la, 1)); // self-loop revisits (la, lb) -> visited.add == false (L93!)
+		lb.addTransition(new AtomTransition(lb, 1));
+		// Also test tight stepBudget=2 hitting stepBudget[0] <= 0 inside reps loop (L81!)
+		assertNull(AtnConflictSuffixFinder.findUnifyingSuffix(
+			loopAtn,
+			org.antlr.v4.runtime.atn.ATNConfig.create(la, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			org.antlr.v4.runtime.atn.ATNConfig.create(lb, 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			loopTbl, new int[] { 1, 2 }, new int[] { 100 }));
+		assertNull(AtnConflictSuffixFinder.findUnifyingSuffix(
+			loopAtn,
+			org.antlr.v4.runtime.atn.ATNConfig.create(la, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			org.antlr.v4.runtime.atn.ATNConfig.create(lb, 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			loopTbl, new int[] { 1, 2 }, new int[] { 2 }));
+		// Converging on state with null minSuffix -> L68 & L78 tail == null!
+		BasicState deadA = new BasicState(); deadA.stateNumber = 999;
+		BasicState deadB = new BasicState(); deadB.stateNumber = 998;
+		BasicState deadJoin = new BasicState(); deadJoin.stateNumber = 997;
+		deadA.addTransition(new AtomTransition(deadJoin, 1));
+		deadB.addTransition(new AtomTransition(deadJoin, 1));
+		int[] nullTailRes = AtnConflictSuffixFinder.findUnifyingSuffix(
+			loopAtn,
+			org.antlr.v4.runtime.atn.ATNConfig.create(deadA, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			org.antlr.v4.runtime.atn.ATNConfig.create(deadB, 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			loopTbl, new int[] { 1 }, new int[] { 100 });
+		assertNotNull(nullTailRes);
+		assertEquals(1, nullTailRes.length);
+		BasicState epsDeadA = new BasicState(); epsDeadA.stateNumber = 996;
+		BasicState epsDeadB = new BasicState(); epsDeadB.stateNumber = 995;
+		epsDeadA.addTransition(new EpsilonTransition(deadJoin));
+		epsDeadB.addTransition(new EpsilonTransition(deadJoin));
+		int[] nullEpsTailRes = AtnConflictSuffixFinder.findUnifyingSuffix(
+			loopAtn,
+			org.antlr.v4.runtime.atn.ATNConfig.create(epsDeadA, 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			org.antlr.v4.runtime.atn.ATNConfig.create(epsDeadB, 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL),
+			loopTbl, new int[] { 1 }, new int[] { 100 });
+		assertNotNull(nullEpsTailRes);
+		assertEquals(0, nullEpsTailRes.length);
+
+		// completeConfigToStop with seq.length + retTail.length > MAX_MIN_DERIVATION_LEN (L113!)
+		StringBuilder long100 = new StringBuilder("grammar Long100; s : ");
+		for (int i = 0; i < 80; i++) {
+			long100.append("'a' ");
+		}
+		long100.append(";");
+		Grammar longG = process(long100.toString(), eq);
+		MinDerivationTable longTbl = MinDerivationTable.build(longG);
+		RuleStartState longStart = longG.atn.ruleToStartState[0];
+		org.antlr.v4.runtime.atn.PredictionContext longCtx =
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL.getChild(longStart.stateNumber);
+		int[] cappedSeq = AtnConflictSuffixFinder.completeConfigToStop(
+			org.antlr.v4.runtime.atn.ATNConfig.create(longStart, 1, longCtx), longTbl);
+		assertNotNull(cappedSeq);
+		assertEquals("80 + 80 = 160 > 128 must skip appending retTail", 80, cappedSeq.length);
+	}
+
+	@Test
+	public void testConflictWitnessVerifierRemainingBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. 3-way ambiguous grammar -> trees.size() >= 3 hits distinct.size() < MAX_TREES false (L382)
+		Grammar triG = process(
+			"grammar TriAmbig;\n" +
+			"s : a1 | a2 | a3 ;\n" +
+			"a1 : 'a' ; a2 : 'a' ; a3 : 'a' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> triCands =
+			AtnConflictWitnessFinder.findCandidates(triG, MinDerivationTable.build(triG));
+		List<ConflictWitnessVerifier.VerificationResult> triRes = ConflictWitnessVerifier.verifyAll(triG, triCands);
+		assertEquals(ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY, triRes.get(0).verdict);
+		assertEquals(2, triRes.get(0).derivationTrees.size());
+
+		// 2. Direct confirmDualParseTrees edge branches:
+		//    - non-ambiguous witness -> trees.size() == 1 < 2 -> returns null (L377)
+		//    - unparseable witness -> !res.isSuccess() -> returns null (L373)
+		//    - EOF semantic predicate -> exercises lookahead at EOF in PredicateEvaluator (L358, L361)
+		java.lang.reflect.Method confirmM = ConflictWitnessVerifier.class.getDeclaredMethod(
+			"confirmDualParseTrees", Grammar.class, ATN.class, int[].class, int.class,
+			org.antlr.v4.semantics.GrammarPredicateAllowList.class, java.util.Map.class, boolean[].class);
+		confirmM.setAccessible(true);
+		Grammar unambG = process("grammar Unamb; s : 'a' ;", eq);
+		ATN unambIso = new org.antlr.v4.runtime.atn.ATNDeserializer().deserialize(
+			org.antlr.v4.runtime.atn.ATNSerializer.getSerializedAsChars(
+				unambG.atn, java.util.Arrays.asList(unambG.getRuleNames())));
+		int aTok = unambG.getTokenType("'a'");
+		boolean[] unallowed = new boolean[1];
+		assertNull(confirmM.invoke(null, unambG, unambIso, new int[] { aTok }, 0,
+			org.antlr.v4.semantics.GrammarPredicateAllowList.forGrammar(unambG),
+			java.util.Collections.<Integer, String>emptyMap(), unallowed));
+		assertNull(confirmM.invoke(null, unambG, unambIso, new int[] { aTok, aTok }, 0,
+			org.antlr.v4.semantics.GrammarPredicateAllowList.forGrammar(unambG),
+			java.util.Collections.<Integer, String>emptyMap(), unallowed));
+
+		// 3. Ambiguous grammar with allow-listed predicate evaluated at EOF
+		Grammar eofPredG = process(
+			"grammar EofPredAmbig;\n" +
+			"s : p1 | p2 ;\n" +
+			"p1 : A {_input.LA(1) == EOF}? ;\n" +
+			"p2 : A ;\n" +
+			"A : 'a' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> eofCands =
+			AtnConflictWitnessFinder.findCandidates(eofPredG, MinDerivationTable.build(eofPredG));
+		assertFalse(eofCands.isEmpty());
+		List<ConflictWitnessVerifier.VerificationResult> eofRes = ConflictWitnessVerifier.verifyAll(eofPredG, eofCands);
+		assertEquals(ConflictWitnessVerifier.Verdict.VERIFIED_AMBIGUITY, eofRes.get(0).verdict);
+
+		// 4. Two SLL->LL failover decisions along same witness -> reportAttemptingFullContext dfa.decision != targetDecision (L320)
+		Grammar twoSllG = process(
+			"grammar TwoSll;\n" +
+			"s : ('a' b 'x' | 'b' b 'y') ('c' d 'p' | 'd' d 'q') ;\n" +
+			"b : 'k' 'm' | 'k' ;\n" +
+			"d : 'r' 's' | 'r' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> twoSllCands =
+			AtnConflictWitnessFinder.findCandidates(twoSllG, MinDerivationTable.build(twoSllG));
+		List<ConflictWitnessVerifier.VerificationResult> twoSllRes = ConflictWitnessVerifier.verifyAll(twoSllG, twoSllCands);
+		assertEquals(twoSllCands.size(), twoSllRes.size());
+	}
+
+	@Test
+	public void testIter4WitnessBuilderVerifierAndMinDerivBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. WitnessSentenceBuilder L216 (malformed literal names), L250 (ruleIdx >= ruleToStartState.length),
+		//    L265 (BFS > 256 states), L274 (null transition target), L284 (lexeme length >= 32), L303 (punctuation & control-only)
+		final org.antlr.v4.runtime.VocabularyImpl weirdVocab = new org.antlr.v4.runtime.VocabularyImpl(
+			new String[] { null, "'", "ab", "'a" },
+			new String[] { null, "T1", "T2", "T3" });
+		Tool vTool = ToolTestSupport.newQuietTool(eq);
+		GrammarRootAST vRoot = vTool.parse("WeirdVoc.g4", new ANTLRStringStream("grammar WeirdVoc; s : 'a' ;"));
+		Grammar weirdG = new Grammar(vTool, vRoot) {
+			@Override
+			public org.antlr.v4.runtime.Vocabulary getVocabulary() {
+				return weirdVocab;
+			}
+		};
+		assertNotNull(WitnessSentenceBuilder.sampleTextForToken(weirdG, 1));
+		assertNotNull(WitnessSentenceBuilder.sampleTextForToken(weirdG, 2));
+		assertNotNull(WitnessSentenceBuilder.sampleTextForToken(weirdG, 3));
+
+		// Lexer with: 35-char token (L284 cur.length() >= 32), punctuation-only token '!' (L303 true),
+		// control-only token '\u0001' (L303 false -> -1)
+		StringBuilder lex35 = new StringBuilder();
+		for (int i = 0; i < 35; i++) {
+			lex35.append("'a' ");
+		}
+		Grammar synthG = process(
+			"grammar SynthLex;\n" +
+			"s : LONG | BANG | CTRL ;\n" +
+			"LONG : " + lex35 + ";\n" +
+			"BANG : '!' | '?' ;\n" +
+			"CTRL : '\\u0001' | '\\u0002' ;\n", eq);
+		assertEquals("long", WitnessSentenceBuilder.sampleTextForToken(synthG, synthG.getTokenType("LONG")));
+		assertEquals("!", WitnessSentenceBuilder.sampleTextForToken(synthG, synthG.getTokenType("BANG")));
+		assertEquals("ctrl", WitnessSentenceBuilder.sampleTextForToken(synthG, synthG.getTokenType("CTRL")));
+
+		// Lexer ATN with > 256 states before stop (L265), null transition target (L274), and ruleIdx >= ruleToStartState.length (L250)
+		java.lang.reflect.Method synthM = WitnessSentenceBuilder.class.getDeclaredMethod(
+			"synthesizeShortestLexeme", org.antlr.v4.tool.LexerGrammar.class, int.class);
+		synthM.setAccessible(true);
+		org.antlr.v4.tool.LexerGrammar chainLg = new org.antlr.v4.tool.LexerGrammar("lexer grammar ChainL; A : 'a' ;");
+		ATN chainAtn = new ATN(ATNType.LEXER, 10);
+		RuleStartState cStart = new RuleStartState(); cStart.ruleIndex = 0;
+		RuleStopState cStop = new RuleStopState(); cStop.ruleIndex = 0; cStart.stopState = cStop;
+		chainAtn.addState(cStart);
+		ATNState prev = cStart;
+		EpsilonTransition nullTgt = new EpsilonTransition(cStop);
+		nullTgt.target = null;
+		prev.addTransition(nullTgt); // tgt == null -> L274!
+		for (int i = 0; i < 270; i++) {
+			BasicState next = new BasicState(); next.ruleIndex = 0; chainAtn.addState(next);
+			prev.addTransition(new EpsilonTransition(next));
+			prev = next;
+		}
+		chainAtn.addState(cStop);
+		prev.addTransition(new EpsilonTransition(cStop));
+		chainAtn.ruleToStartState = new RuleStartState[] { cStart };
+		chainAtn.ruleToStopState = new RuleStopState[] { cStop };
+		chainAtn.ruleToTokenType = new int[] { 1, 2 }; // ruleIdx 1 >= ruleToStartState.length (1) -> L250!
+		chainLg.atn = chainAtn;
+		assertNull(synthM.invoke(null, chainLg, 1)); // hits steps++ >= 256 -> L265!
+		assertNull(synthM.invoke(null, chainLg, 2)); // hits ruleIdx >= ruleToStartState.length -> L250!
+
+		// 2. ConflictWitnessVerifier L311 (reportAmbiguity dfa.decision != targetDecision),
+		//    L328 (cleanEof false due to unconsumed trailing token with 0 syntax errors),
+		//    L191 / L388 (two identical string trees from s : 'a' | 'a')
+		Grammar twoAmbigG = process(
+			"grammar TwoAmbig;\n" +
+			"s : x y ;\n" +
+			"x : x1 | x2 ;\n" +
+			"x1 : 'a' ; x2 : 'a' ;\n" +
+			"y : y1 | y2 ;\n" +
+			"y1 : 'b' ; y2 : 'b' ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> twoAmbigCands =
+			AtnConflictWitnessFinder.findCandidates(twoAmbigG, MinDerivationTable.build(twoAmbigG));
+		List<ConflictWitnessVerifier.VerificationResult> twoAmbigRes =
+			ConflictWitnessVerifier.verifyAll(twoAmbigG, twoAmbigCands);
+		assertEquals(twoAmbigCands.size(), twoAmbigRes.size());
+
+		Grammar sameTreeG = process("grammar SameTree; s : 'a' | 'a' ;", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> sameCands =
+			AtnConflictWitnessFinder.findCandidates(sameTreeG, MinDerivationTable.build(sameTreeG));
+		List<ConflictWitnessVerifier.VerificationResult> sameRes = ConflictWitnessVerifier.verifyAll(sameTreeG, sameCands);
+		assertEquals(sameCands.size(), sameRes.size());
+
+		// Witness with extra trailing token -> parser finishes startRule with 0 errors but cts.LA(1) != EOF (L328!)
+		Grammar trailG = process("grammar TrailG;\ns : a1 | a2 ;\na1 : 'a' ;\na2 : 'a' ;\n", eq);
+		int tokA = trailG.getTokenType("'a'");
+		java.util.BitSet alts12 = new java.util.BitSet(); alts12.set(1); alts12.set(2);
+		AtnConflictWitnessFinder.CandidateWitness trailingCw = new AtnConflictWitnessFinder.CandidateWitness(
+			trailG.atn.decisionToState.get(0), 0, new int[0], new int[] { tokA }, new int[] { tokA }, alts12, true, false);
+		List<ConflictWitnessVerifier.VerificationResult> trailRes =
+			ConflictWitnessVerifier.verifyAll(trailG, java.util.Collections.singletonList(trailingCw));
+		assertEquals(1, trailRes.size());
+
+		// 3. AtnConflictSuffixFinder L111 (SingletonPredictionContext with negative returnState)
+		Grammar sufG = process("grammar SufNeg; s : 'a' ;", eq);
+		MinDerivationTable sufTbl = MinDerivationTable.build(sufG);
+		org.antlr.v4.runtime.atn.PredictionContext negRetCtx =
+			org.antlr.v4.runtime.atn.PredictionContext.EMPTY_LOCAL.getChild(-1);
+		int[] negRetSeq = AtnConflictSuffixFinder.completeConfigToStop(
+			org.antlr.v4.runtime.atn.ATNConfig.create(sufG.atn.ruleToStartState[0], 1, negRetCtx), sufTbl);
+		assertNotNull(negRetSeq);
+
+		// 4. MinDerivationTable L249 (duplicate startRule / null ruleToStartState) & L477 (WildcardTransition maxTok == 0 and >= 1)
+		assertEquals(org.antlr.v4.runtime.Token.INVALID_TYPE,
+			MinDerivationTable.firstNonEofToken(new org.antlr.v4.runtime.atn.WildcardTransition(new BasicState()), 0));
+		assertEquals(1,
+			MinDerivationTable.firstNonEofToken(new org.antlr.v4.runtime.atn.WildcardTransition(new BasicState()), 5));
+
+		java.lang.reflect.Method prefM = MinDerivationTable.class.getDeclaredMethod(
+			"computeMinPrefixes", ATN.class, int[].class, int[].class, int[][].class, int[][].class, int[].class);
+		prefM.setAccessible(true);
+		int nStates = sufG.atn.states.size();
+		int[][] pTok = new int[nStates][];
+		int[] pSr = new int[nStates];
+		prefM.invoke(null, sufG.atn, new int[] { 0, 0 }, // duplicate start rule 0 -> prefLen[rs] != INF (L249!)
+			new int[] { 1 }, new int[][] { new int[] { 1 } }, pTok, pSr);
+		assertEquals(0, pSr[sufG.atn.ruleToStartState[0].stateNumber]);
+	}
 }

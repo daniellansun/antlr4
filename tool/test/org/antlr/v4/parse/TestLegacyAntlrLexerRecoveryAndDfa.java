@@ -544,4 +544,127 @@ public class TestLegacyAntlrLexerRecoveryAndDfa {
 			new ToolANTLRLexer(new ANTLRStringStream(ws), quietTool).mWSNLCHARS();
 		}
 	}
+
+	@Test
+	public void testActionLiteralRangesUnicodeHexDigitsAndDfa2CrPaths() throws Exception {
+		// mACTION_CHAR_LITERAL: all LA19_4 / LA19_2 / LA19_0 subranges and synpred5-false branches
+		for (String cl : new String[] {
+			"'\\'\u0000'", "'\\'('", "'\\']'", "'\\'\uFFFF'",
+			"'\\\u0000'", "'\\('", "'\\]'", "'\\\uFFFF'",
+			"'\u0000'", "'('", "']'", "'\uFFFF'"
+		}) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream(cl));
+			l.mACTION_CHAR_LITERAL();
+			assertEquals(cl.length(), l.getCharIndex());
+		}
+		for (String cl : new String[] { "'\\''", "'\\'\\\\'", "'\\'a'", "'\\'\u0000'", "'\\'('" }) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream(cl)) {
+				@Override public void match(int c) throws MismatchedTokenException {
+					if (c == '\\' && state.backtracking > 0) {
+						state.failed = true;
+						return;
+					}
+					super.match(c);
+				}
+			};
+			l.mACTION_CHAR_LITERAL();
+			assertTrue(l.getCharIndex() >= 3);
+		}
+
+		// mACTION_STRING_LITERAL: all LA20_4 / LA20_2 subranges and synpred6-false branches
+		for (String sl : new String[] {
+			"\"\\\"\u0000\"", "\"\\\"#\"", "\"\\\"]\"", "\"\\\"\uFFFF\"",
+			"\"\\\u0000\"", "\"\\#\"", "\"\\]\"", "\"\\\uFFFF\""
+		}) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream(sl));
+			l.mACTION_STRING_LITERAL();
+			assertEquals(sl.length(), l.getCharIndex());
+		}
+		for (String sl : new String[] { "\"\\\"\"\"", "\"\\\"\\\\\"", "\"\\\"a\"", "\"\\\"\u0000\"", "\"\\\"#\"" }) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream(sl)) {
+				@Override public void match(int c) throws MismatchedTokenException {
+					if (c == '\\' && state.backtracking > 0) {
+						state.failed = true;
+						return;
+					}
+					super.match(c);
+				}
+			};
+			l.mACTION_STRING_LITERAL();
+			assertTrue(l.getCharIndex() >= 3);
+		}
+
+		// mSTRING_LITERAL LA24_0 all 5 subranges: 0..9, 0B..0C, 0E..&, (..[, ]..FFFF
+		for (char ch : new char[] { '\u0000', '\u000B', '\u000E', '(', ']' }) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream("'" + ch + "'"));
+			l.mSTRING_LITERAL();
+			assertEquals(3, l.getCharIndex());
+		}
+
+		// mUNICODE_ESC: all hex-digit classes (0-9, A-F, a-f) and gap chars across digits 1..3
+		for (String validU : new String[] { "\\u0000", "\\uA000", "\\ua000", "\\u0A00", "\\u0a00", "\\u00A0", "\\u00a0" }) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream(validU));
+			l.mESC_SEQ();
+			assertEquals(6, l.getCharIndex());
+			assertTrue(l.grammarErrors.isEmpty());
+		}
+		for (String badU : new String[] {
+			"\\u:", "\\u@", "\\uG", "\\u`", "\\ug",
+			"\\u0/", "\\u0:", "\\u0G", "\\u0g",
+			"\\u00/", "\\u00:", "\\u00G", "\\u00g"
+		}) {
+			QuietAntlrLexer l = new QuietAntlrLexer(new ANTLRStringStream(badU));
+			l.mESC_SEQ();
+			assertFalse("Expected invalid escape error for " + badU, l.grammarErrors.isEmpty());
+		}
+
+		// DFA2: '\r' and character-range boundaries in $ANTLRsrc states + synpred1-false with '\r' + bt==1 invalid state
+		String[] dfa2Extra = {
+			"// $ANTLRsrc \"a\\\u0000\" 1\r", "// $ANTLRsrc \"a\\\u000B\" 1\r", "// $ANTLRsrc \"a\\\u000E\" 1\r",
+			"// $ANTLRsrc \"a\\#\" 1\r", "// $ANTLRsrc \"a\\]\" 1\r",
+			"// $ANTLRsrc \"a\"\t\u000E\n", "// $ANTLRsrc \"a\"\t#\n", "// $ANTLRsrc \"a\"\t]\n",
+			"// $ANTLRsrc \"a\"\u0000\n", "// $ANTLRsrc \"a\"\u000B\n", "// $ANTLRsrc \"a\"\u000E\n",
+			"// $ANTLRsrc \"a\"#\n", "// $ANTLRsrc \"a\"]\n",
+			"// $ANTLRsrc \"\u0000\" 1\r", "// $ANTLRsrc \"\u000B\" 1\r", "// $ANTLRsrc \"\u000E\" 1\r",
+			"// $ANTLRsrc \"#\" 1\r", "// $ANTLRsrc \"]\" 1\r"
+		};
+		for (String inp : dfa2Extra) {
+			QuietAntlrLexer lex = new QuietAntlrLexer(new ANTLRStringStream(inp));
+			lex.mCOMMENT();
+			assertTrue(lex.getCharIndex() >= 2);
+		}
+		for (String spCr : new String[] {
+			"// $ANTLRsrc \"\r", "// $ANTLRsrc \"a\\\r", "// $ANTLRsrc \"a\\x\r",
+			"// $ANTLRsrc \"a\"\r", "// $ANTLRsrc \"a\" \r", "// $ANTLRsrc \"a\" 1\r", "// $ANTLRsrc \r",
+			"// $ANTLRsrc \"a\" 1\n", "// $ANTLRsrc \"a\" \n", "// $ANTLRsrc \"a\\\n", "// $ANTLRsrc \"a\n"
+		}) {
+			QuietAntlrLexer l1 = new QuietAntlrLexer(new ANTLRStringStream(spCr)) {
+				@Override public void match(String s) throws MismatchedTokenException {
+					if (" $ANTLR".equals(s) && state.backtracking > 0) {
+						state.failed = true;
+						return;
+					}
+					super.match(s);
+				}
+			};
+			l1.mCOMMENT();
+			assertTrue(l1.getCharIndex() >= 2);
+		}
+		// DFA2 invalid state with backtracking > 0 (L3712)
+		QuietAntlrLexer dfa2Bt = failRule("//x");
+		java.lang.reflect.Field dfa2Field = ANTLRLexer.class.getDeclaredField("dfa2");
+		dfa2Field.setAccessible(true);
+		Object dfa2Obj = dfa2Field.get(dfa2Bt);
+		int ret = (Integer) dfa2Obj.getClass()
+			.getMethod("specialStateTransition", int.class, org.antlr.runtime.IntStream.class)
+			.invoke(dfa2Obj, -1, dfa2Bt.getCharStream());
+		assertEquals(-1, ret);
+		assertTrue(dfa2Bt.isFailed());
+
+		// DFA34 case 1 (L4048) with inLexerRule() == true on "[a]"
+		QuietAntlrLexer lcsTok = new QuietAntlrLexer(new ANTLRStringStream("[a]"));
+		lcsTok.lexerRuleSequence = new boolean[] { true };
+		lcsTok.mTokens();
+		assertEquals(ANTLRLexer.LEXER_CHAR_SET, lcsTok.getStateType());
+	}
 }

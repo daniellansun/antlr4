@@ -699,4 +699,128 @@ public class TestTokenAndTokenList {
 		remBound.remove(255); // last==256 -> lastOff==0, firstOff==255 -> firstLen==0
 		assertEquals(256, remBound.size());
 	}
+
+	@Test
+	public void testTokenListLineFreeWidePageReuseDeltaTextEqualsAndCommonTokenLiterals() {
+		CodePointCharStream cs = CharStreams.fromString("ab\ncd\nef");
+		Tuple2<TokenSource, CharStream> src = Tuple.<TokenSource, CharStream>create(null, cs);
+		Tuple2<TokenSource, CharStream> otherSrc = Tuple.<TokenSource, CharStream>create(null, CharStreams.fromString("xy\nzw"));
+
+		// 1. TokenList.resolveLineAndCharPos with packedSource == null & mismatched CharStream (L108)
+		TokenList lf = new TokenList();
+		assertEquals((2L << 32) | 0L, lf.resolveLineAndCharPos(otherSrc.getItem2(), 3)); // packedSource == null!
+		lf.appendPackedLineFree(src, 1, 0, 0, 1);
+		assertEquals((2L << 32) | 0L, lf.resolveLineAndCharPos(otherSrc.getItem2(), 3));
+
+		// 2. TokenList.appendPackedLineFree all canPack false arms (L341) & non-compact / wide-page / boundary arms (L355, L366, L434):
+		lf.appendPackedLineFree(otherSrc, 1, 0, 0, 1);       // sourcePair != packedSource
+		lf.appendPackedLineFree(src, 1, 0, -1, 0);           // start < 0
+		lf.appendPackedLineFree(src, -2, 0, 0, 0);           // type < -1
+		lf.appendPackedLineFree(src, 65534, 0, 0, 0);        // type > 65533
+		lf.appendPackedLineFree(src, 1, 0x10000, 0, 0);      // channel out of 16-bit
+		assertEquals(6, lf.size());
+
+		// Promote page 0 to wide via non-compact line-free append (type=2000 > 1022), then append compact onto wide page (L355/L366)
+		// and eager compact onto wide page (L434)!
+		TokenList wideLf = new TokenList();
+		wideLf.appendPackedLineFree(src, 1, 0, 0, 0);        // slot 0 compact
+		wideLf.appendPackedLineFree(src, 2000, 0, 1, 1);     // promotes page 0 to wide (curPackedB != null)
+		wideLf.appendPackedLineFree(src, 1, 0, 2, 2);        // compact token onto wide page -> L355 & L366 false!
+		wideLf.appendPacked(src, 1, 0, 3, 3, 1, 3, null);    // compact eager token onto wide page -> L434 false!
+		// Fill to chunk/page boundary (256) with line-free tokens -> L355 pOff==0 & off==CHUNK_SIZE
+		for (int i = 4; i < 260; i++) {
+			wideLf.appendPackedLineFree(src, 1, 0, 0, 0);
+		}
+		assertEquals(260, wideLf.size());
+
+		// 3. TokenList.advancePackedPage reusing pre-existing pageA (L503 wide && pageB==null; L507-509 !wide && pageB!=null):
+		TokenList reusePage = new TokenList();
+		reusePage.appendPacked(src, 1, 0, 0, 0, 1, 0, null); // creates pageA[0] != null, pageB[0] == null
+		// Rewind cursors to slot 0 while retaining packedMetaA[0], then append wide -> L503 (wide && pageB == null)!
+		reusePage.size = 0;
+		reusePage.packedSize = 0;
+		reusePage.curOffset = 0;
+		reusePage.appendPacked(src, 2000, 0, 0, 0, 1, 0, null); // creates pageB[0] != null
+		assertNotNull(reusePage.packedMetaB[0]);
+		// Rewind again and append wide onto existing wide page -> L503 (wide && pageB != null)!
+		reusePage.size = 0; reusePage.packedSize = 0; reusePage.curOffset = 0;
+		reusePage.appendPacked(src, 2000, 0, 0, 0, 1, 0, null);
+		assertNotNull(reusePage.packedMetaB[0]);
+		// Rewind again and append compact -> L507-509 (!wide && pageB != null clears pageB[0]!)
+		reusePage.size = 0; reusePage.packedSize = 0; reusePage.curOffset = 0;
+		reusePage.appendPacked(src, 1, 0, 0, 0, 1, 0, null);
+		assertNull(reusePage.packedMetaB[0]);
+		// Rewind again and append compact onto existing compact page -> L507 (!wide && pageB == null)!
+		reusePage.size = 0; reusePage.packedSize = 0; reusePage.curOffset = 0;
+		reusePage.appendPacked(src, 1, 0, 0, 0, 1, 0, null);
+		assertNull(reusePage.packedMetaB[0]);
+
+		// 4. TokenList.scanAndGetPackedOnChannel L822-823:
+		//    (a) c == curChunkIndex && curChunk == EMPTY_CHUNK && !curChunkIdentityPacked
+		//    (b) c != curChunkIndex (2 chunks, scanning chunk 0 while curChunkIndex == 1!)
+		TokenList scanFix = new TokenList();
+		scanFix.appendPacked(src, 1, 0, 0, 0, 1, 0, null);
+		scanFix.curChunkIdentityPacked = false; // curChunk is still EMPTY_CHUNK!
+		CommonTokenStream dummyCts = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		Token hit = scanFix.scanAndGetPackedOnChannel(dummyCts, 0, scanFix.size, 0);
+		assertNotNull(hit);
+		assertEquals(1, hit.getType());
+
+		TokenList twoChunkScan = new TokenList();
+		for (int i = 0; i < 260; i++) {
+			twoChunkScan.appendPacked(src, 1, 0, 0, 0, 1, 0, null);
+		}
+		assertEquals(1, twoChunkScan.scanAndGetPackedOnChannel(dummyCts, 0, twoChunkScan.size, 0).getType()); // c=0 != curChunkIndex=1!
+
+		// 5. TokenListSupport.textEqualsAt with delta chunk (L277-278), c >= deltas.length, and packedSource == null (L299)
+		TokenList deltaText = new TokenList();
+		deltaText.appendPacked(src, 1, 0, 0, 0, 1, 0, null); // "a"
+		deltaText.appendFast(ct(2, 0, "obj", 1));             // creates packedDeltaChunks[0] != null!
+		assertTrue(TokenListSupport.textEqualsAt(deltaText, 0, "a"));
+		// Append into chunk 1 (index 256) with packed token so deltaDir exists while deltaDir[1] == null
+		for (int i = 2; i < 256; i++) {
+			deltaText.appendFast(ct(2, 0, "x", i));
+		}
+		deltaText.appendPacked(src, 1, 0, 1, 1, 1, 1, null); // index 256: "b", chunk 1 has delta==null
+		assertTrue(TokenListSupport.textEqualsAt(deltaText, 256, "b"));
+		// Shrink packedDeltaChunks to length 1 so c=1 >= deltas.length (L277)!
+		deltaText.packedDeltaChunks = new byte[][] { deltaText.packedDeltaChunks[0] };
+		assertTrue(TokenListSupport.textEqualsAt(deltaText, 256, "b"));
+		// packedSource == null -> L299!
+		deltaText.packedSource = null;
+		assertFalse(TokenListSupport.textEqualsAt(deltaText, 256, "b"));
+
+		// 6. CommonToken.textEquals(null) on generic CharStream returning null & non-null (L271) + fixedLiteral mismatch arms (L460)
+		CharStream nullGetCs = new CharStream() {
+			@Override public String getText(org.antlr.v4.runtime.misc.Interval interval) { return null; }
+			@Override public void consume() {}
+			@Override public int LA(int i) { return IntStream.EOF; }
+			@Override public int mark() { return 0; }
+			@Override public void release(int marker) {}
+			@Override public int index() { return 0; }
+			@Override public void seek(int index) {}
+			@Override public int size() { return 4; }
+			@Override public String getSourceName() { return "nullcs"; }
+		};
+		CommonToken nullGenTok = new CommonToken(Tuple.<TokenSource, CharStream>create(null, nullGetCs), 1, 0, 0, 0);
+		assertTrue(nullGenTok.textEquals(null));
+		@SuppressWarnings("deprecation")
+		CommonToken nonNullGenTok = new CommonToken(Tuple.<TokenSource, CharStream>create(null, new ANTLRInputStream("ab")), 1, 0, 0, 0);
+		assertFalse(nonNullGenTok.textEquals(null));
+
+		LexerAtnTestBuilder litB = new LexerAtnTestBuilder();
+		litB.literal(1, "while");
+		final org.antlr.v4.runtime.atn.ATN litAtn = litB.build();
+		Lexer litLex = new Lexer(CharStreams.fromString("xxxxx")) {
+			{ setInterpreter(new org.antlr.v4.runtime.atn.LexerATNSimulator(this, litAtn)); }
+			@Override public org.antlr.v4.runtime.atn.ATN getATN() { return litAtn; }
+			@Override public String[] getRuleNames() { return new String[] { "WHILE" }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return new VocabularyImpl(new String[] { null, "'while'" }, new String[] { null, "WHILE" }); }
+			@Override public String getGrammarFileName() { return "L.g4"; }
+		};
+		CodePointCharStream wrongCs = CharStreams.fromString("xxxxx");
+		assertNull(CommonToken.fixedLiteral(litLex, 1, wrongCs, 0, 2)); // len 3 != 5 (L460)!
+		assertNull(CommonToken.fixedLiteral(litLex, 1, wrongCs, 0, 4)); // len 5 == 5, text "xxxxx" != "while" (L460)!
+	}
 }

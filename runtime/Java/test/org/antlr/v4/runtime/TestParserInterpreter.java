@@ -529,17 +529,23 @@ public class TestParserInterpreter {
 		assertEquals(Token.INVALID_TYPE, ((TerminalNodeImpl) deadAtEof._ctx.getChild(0)).getSymbol().getType());
 
 		assertThrows(NullPointerException.class, () -> new ParserInterpreter("N1.g4", VOCAB5, Collections.singletonList("s"), setOnly, null).parse(0));
+		ParserInterpreter nullInputPi = new ParserInterpreter("N2.g4", VOCAB5, Collections.singletonList("s"), setOnly, streamOfTypes()) {
+			@Override public void enterRule(ParserRuleContext c, int s, int r) {
+				super.enterRule(c, s, r);
+				this._input = null;
+			}
+		};
 		try {
-			new ParserInterpreter("N2.g4", VOCAB5, Collections.singletonList("s"), setOnly, streamOfTypes()) {
-				@Override public void enterRule(ParserRuleContext c, int s, int r) {
-					super.enterRule(c, s, r);
-					this._input = null;
-				}
-			}.parse(0);
-			fail();
+			nullInputPi.parse(0);
+			fail("expected NullPointerException when _input is nulled in enterRule");
 		}
-		catch (NullPointerException expected) {}
+		catch (NullPointerException expected) {
+			org.junit.Assert.assertNull(nullInputPi.getInputStream());
+		}
+	}
 
+	@Test
+	public void testEofAtomOverrideRevisitAndHighRuleCycles() {
 		// 6. AtomTransition(Token.EOF) -> _matchEOF() + revisited overrideDecision at same input index
 		ATN eofAtomAtn = new ATN(ATNType.PARSER, 2);
 		RuleStartState es = addState(eofAtomAtn, new RuleStartState(), 0);
@@ -561,5 +567,55 @@ public class TestParserInterpreter {
 		ov2Pi.getTokenStream().LA(1);
 		assertEquals(2, ov2Pi.visitDecisionState(ov2Atn.getDecisionState(0)));
 		assertEquals(1, ov2Pi.visitDecisionState(ov2Atn.getDecisionState(0)));
+
+		// 7. High-rule (>=64) exit with activeSpineHigh == null (directLoop=false) & OOB ruleIndex cycle message (L453, L456, L536)
+		ATN highNonDirectAtn = new ATN(ATNType.PARSER, 2);
+		RuleStartState[] hStarts = new RuleStartState[66];
+		RuleStopState[] hStops = new RuleStopState[66];
+		for (int r = 0; r < 66; r++) {
+			hStarts[r] = addState(highNonDirectAtn, new RuleStartState(), r);
+			hStops[r] = addState(highNonDirectAtn, new RuleStopState(), r);
+			hStarts[r].stopState = hStops[r];
+		}
+		BasicState afterCall = addState(highNonDirectAtn, new BasicState(), 0);
+		hStarts[0].addTransition(new RuleTransition(hStarts[65], 65, 0, afterCall));
+		afterCall.addTransition(new EpsilonTransition(hStops[0]));
+		hStarts[65].addTransition(new AtomTransition(hStops[65], 1));
+		highNonDirectAtn.ruleToStartState = hStarts;
+		highNonDirectAtn.ruleToStopState = hStops;
+		highNonDirectAtn.clearDFA();
+		// Overriding visitState disables directLoop so rule 65 exits with activeSpineHigh == null (L456)
+		ParserInterpreter nonDirectPi = new ParserInterpreter(
+			"Hi.g4", VOCAB5, Collections.singletonList("r0"), highNonDirectAtn, streamOfTypes(1)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		assertNotNull(nonDirectPi.parse(0));
+		// Direct loop with zero-consumption cycle on rule 65 when ruleNames has length 1 -> formats "rule#65" (L536)
+		ATN cycAtn = new ATN(ATNType.PARSER, 2);
+		RuleStartState[] cStarts = new RuleStartState[66];
+		RuleStopState[] cStops = new RuleStopState[66];
+		for (int r = 0; r < 66; r++) {
+			cStarts[r] = addState(cycAtn, new RuleStartState(), r);
+			cStops[r] = addState(cycAtn, new RuleStopState(), r);
+			cStarts[r].stopState = cStops[r];
+		}
+		BasicState cFollow0 = addState(cycAtn, new BasicState(), 0);
+		BasicState cFollow65 = addState(cycAtn, new BasicState(), 65);
+		cStarts[0].addTransition(new RuleTransition(cStarts[65], 65, 0, cFollow0));
+		cFollow0.addTransition(new EpsilonTransition(cStops[0]));
+		cStarts[65].addTransition(new RuleTransition(cStarts[65], 65, 0, cFollow65));
+		cFollow65.addTransition(new EpsilonTransition(cStops[65]));
+		cycAtn.ruleToStartState = cStarts;
+		cycAtn.ruleToStopState = cStops;
+		cycAtn.clearDFA();
+		ParserInterpreter cycPi = new ParserInterpreter(
+			"Cyc.g4", VOCAB5, Collections.singletonList("r0"), cycAtn, streamOfTypes(1));
+		try {
+			cycPi.parse(0);
+			fail("expected zero-consumption cycle IllegalStateException");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("rule#65"));
+		}
 	}
 }

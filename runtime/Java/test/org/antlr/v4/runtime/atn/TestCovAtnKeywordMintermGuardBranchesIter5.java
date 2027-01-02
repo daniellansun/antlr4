@@ -444,4 +444,264 @@ public class TestCovAtnKeywordMintermGuardBranchesIter5 {
 			gSum, an, ci, 1, predState, new DFAState[2], 1, new java.util.IdentityHashMap<DFAState, Integer>(),
 			new int[3], new int[0], new DFAState[0]));
 	}
+
+	@Test
+	public void testLexerKeywordAnalyzerDeepBranches() throws Exception {
+		// 1. LexerKeywordAnalyzer L74 (atn.states.isEmpty()), L150 (null/non-eps rawTr), L156 (optTr null/non-eps/mismatch),
+		//    L161 (isPrecedenceRule, ruleIndex >= ruleCount, stopState == null), L194 (out.isEmpty() on 0-transition rule),
+		//    L215 (sn < 0, sn >= nStates, states.get(sn) != st, inPath[sn]), L219 (wrong stopState, depth == 0, optTrans != 0)!
+		ATN emptyStatesAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState detachedMs = new TokensStartState();
+		detachedMs.addTransition(new EpsilonTransition(new RuleStartState()));
+		detachedMs.addTransition(new EpsilonTransition(new RuleStartState()));
+		emptyStatesAtn.modeToStartState.add(detachedMs);
+		emptyStatesAtn.ruleToStartState = new RuleStartState[2];
+		emptyStatesAtn.ruleToTokenType = new int[] { 1, 2 };
+		assertNull(LexerKeywordAnalyzer.analyze(emptyStatesAtn, 0, 1)); // atn.states.isEmpty() (L74)
+
+		// L150/L156/L161: resolveModeRuleStarts branches
+		ATN badTrAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState bms = new TokensStartState(); addState(badTrAtn, bms, -1);
+		badTrAtn.modeToStartState.add(bms);
+		RuleStartState br0 = new RuleStartState(); RuleStopState bs0 = new RuleStopState(); br0.stopState = bs0;
+		RuleStartState br1 = new RuleStartState(); RuleStopState bs1 = new RuleStopState(); br1.stopState = bs1;
+		addState(badTrAtn, br0, 0); addState(badTrAtn, bs0, 0);
+		addState(badTrAtn, br1, 1); addState(badTrAtn, bs1, 1);
+		badTrAtn.ruleToStartState = new RuleStartState[] { br0, br1 };
+		badTrAtn.ruleToStopState = new RuleStopState[] { bs0, bs1 };
+		badTrAtn.ruleToTokenType = new int[] { 1, 2 };
+		bms.addTransition(new EpsilonTransition(br0));
+		bms.addTransition(new EpsilonTransition(br1));
+		// optTr mismatch (L156): modeStart optimized with wrong target, non-epsilon, and null!
+		bms.addOptimizedTransition(new EpsilonTransition(br1)); // target != rawTr.target!
+		bms.addOptimizedTransition(new EpsilonTransition(br1));
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+		bms.setOptimizedTransition(0, new AtomTransition(br0, 'a')); // optTr non-EPSILON!
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+		bms.optimizedTransitions.set(0, null); // optTr == null!
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+		bms.optimizedTransitions.set(0, new EpsilonTransition(br0));
+		// L161: isPrecedenceRule, ruleIndex >= ruleCount, stopState == null
+		br0.isPrecedenceRule = true;
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+		br0.isPrecedenceRule = false;
+		br1.ruleIndex = 99;
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+		br1.ruleIndex = 1;
+		br1.stopState = null;
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+		br1.stopState = bs1;
+		// L150: rawTr == null
+		bms.transitions.set(0, null);
+		assertNull(LexerKeywordAnalyzer.analyze(badTrAtn, 0, 1));
+
+		// L112 (idTokenType > MAX_COMPACT_TYPE) & L127 (two candidate ID rules with equal surviving rules, different chars!)
+		// & L194 (0-transition rule -> out.isEmpty()) & L215/L219 (extractDfs guard branches)!
+		ATN cmpAtn = new ATN(ATNType.LEXER, 40000);
+		TokensStartState cms = new TokensStartState(); addState(cmpAtn, cms, -1);
+		cmpAtn.modeToStartState.add(cms);
+		int nRules = 8;
+		cmpAtn.ruleToStartState = new RuleStartState[nRules];
+		cmpAtn.ruleToStopState = new RuleStopState[nRules];
+		cmpAtn.ruleToTokenType = new int[] { 1, 2, 3, 4, 5, 6, 35000, 7 }; // rule 6 has tokenType > MAX_COMPACT_TYPE!
+		RuleStartState[] crs = new RuleStartState[nRules];
+		for (int i = 0; i < nRules; i++) {
+			crs[i] = new RuleStartState();
+			RuleStopState st = new RuleStopState();
+			crs[i].stopState = st;
+			addState(cmpAtn, crs[i], i);
+			addState(cmpAtn, st, i);
+			cmpAtn.ruleToStartState[i] = crs[i];
+			cmpAtn.ruleToStopState[i] = st;
+			cms.addTransition(new EpsilonTransition(crs[i]));
+		}
+		// Rule 0: 0 transitions -> extractDfs returns true with out.isEmpty() (L194!)
+		// Rule 1: literal "ab" (length 2, [a-z])
+		BasicState k1a = new BasicState(); addState(cmpAtn, k1a, 1);
+		crs[1].addTransition(new AtomTransition(k1a, 'a'));
+		k1a.addTransition(new AtomTransition(crs[1].stopState, 'b'));
+		// Rule 2: literal "12345" (length 5, [0-9])
+		ATNState curD = crs[2];
+		for (int c = 0; c < 5; c++) {
+			ATNState nxt = (c == 4) ? crs[2].stopState : new BasicState();
+			if (nxt != crs[2].stopState) addState(cmpAtn, nxt, 2);
+			curD.addTransition(new AtomTransition(nxt, '1' + c));
+			curD = nxt;
+		}
+		// Rule 3: ID1 -> [a-z]+ (factors 1 rule "ab", chars = 2 -> sets bestRules=1, bestChars=2)
+		BasicState id1b = new BasicState(); addState(cmpAtn, id1b, 3);
+		crs[3].addTransition(new RangeTransition(id1b, 'a', 'z'));
+		id1b.addTransition(new EpsilonTransition(crs[3]));
+		id1b.addTransition(new EpsilonTransition(crs[3].stopState));
+		// Rule 4: ID2 -> [0-9]+ (factors 1 rule "12345", surviving == bestRules (1) && chars (5) > bestChars (2) -> L127 true!)
+		BasicState id2b = new BasicState(); addState(cmpAtn, id2b, 4);
+		crs[4].addTransition(new RangeTransition(id2b, '0', '9'));
+		id2b.addTransition(new EpsilonTransition(crs[4]));
+		id2b.addTransition(new EpsilonTransition(crs[4].stopState));
+		// Rule 5: ID3 -> [a-z]+ again (surviving == bestRules (1) && chars (2) <= bestChars (5) -> L127 false!)
+		BasicState id3b = new BasicState(); addState(cmpAtn, id3b, 5);
+		crs[5].addTransition(new RangeTransition(id3b, 'a', 'z'));
+		id3b.addTransition(new EpsilonTransition(crs[5]));
+		id3b.addTransition(new EpsilonTransition(crs[5].stopState));
+		// Rule 6: ID with tokenType = 35000 > MAX_COMPACT_TYPE (L112!)
+		BasicState id4b = new BasicState(); addState(cmpAtn, id4b, 6);
+		crs[6].addTransition(new RangeTransition(id4b, 'a', 'z'));
+		id4b.addTransition(new EpsilonTransition(crs[6]));
+		id4b.addTransition(new EpsilonTransition(crs[6].stopState));
+		// Rule 7: epsilon straight to stop (depth == 0 -> L219!)
+		crs[7].addTransition(new EpsilonTransition(crs[7].stopState));
+		LexerKeywordTable kwTbl = LexerKeywordAnalyzer.analyze(cmpAtn, 0, 1);
+		assertNotNull(kwTbl);
+		assertEquals(5, kwTbl.identifierType); // ID2 (tokenType 5) won tie-break by chars (5 > 2)!
+
+		// Direct extractDfs checks for L215 (sn < 0, sn >= nStates, states.get(sn) != st, inPath[sn]) & L219 (wrong stop, optTrans != 0)
+		Class<?>[] dfsSig = new Class<?>[] {
+			ATN.class, ATNState.class, RuleStopState.class, int.class, boolean[].class, char[].class, int.class,
+			java.util.List.class, int[].class
+		};
+		BasicState negSt = new BasicState(); negSt.stateNumber = -1;
+		BasicState oobSt = new BasicState(); oobSt.stateNumber = 9999;
+		BasicState imposter = new BasicState(); imposter.stateNumber = 0; // states.get(0) != imposter
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", dfsSig,
+			cmpAtn, negSt, crs[1].stopState, cmpAtn.states.size(), new boolean[cmpAtn.states.size()], new char[32], 0,
+			new java.util.ArrayList<String>(), new int[1]));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", dfsSig,
+			cmpAtn, oobSt, crs[1].stopState, cmpAtn.states.size(), new boolean[cmpAtn.states.size()], new char[32], 0,
+			new java.util.ArrayList<String>(), new int[1]));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", dfsSig,
+			cmpAtn, imposter, crs[1].stopState, cmpAtn.states.size(), new boolean[cmpAtn.states.size()], new char[32], 0,
+			new java.util.ArrayList<String>(), new int[1]));
+		// Wrong stopState (crs[2].stopState != crs[1].stopState) at depth 1 -> L219!
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", dfsSig,
+			cmpAtn, crs[2].stopState, crs[1].stopState, cmpAtn.states.size(), new boolean[cmpAtn.states.size()], new char[32], 1,
+			new java.util.ArrayList<String>(), new int[1]));
+		// stopState with optimizedTransition != 0 -> L219!
+		crs[1].stopState.addTransition(new EpsilonTransition(k1a));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", dfsSig,
+			cmpAtn, crs[1].stopState, crs[1].stopState, cmpAtn.states.size(), new boolean[cmpAtn.states.size()], new char[32], 1,
+			new java.util.ArrayList<String>(), new int[1]));
+	}
+
+	@Test
+	public void testLexerKeywordRuleSimAndMintermCacheDeepBranches() {
+		// 2. LexerKeywordRuleSim L60 (st==null, stateNumber!=sn, nonGreedy), L73-74 (!enqueueFollows), L116, L140, L227!
+		ATN simAtn = new ATN(ATNType.LEXER, 4);
+		RuleStartState sr0 = new RuleStartState(); RuleStopState ss0 = new RuleStopState(); sr0.stopState = ss0;
+		RuleStartState sr1 = new RuleStartState(); RuleStopState ss1 = new RuleStopState(); sr1.stopState = ss1;
+		addState(simAtn, sr0, 0); addState(simAtn, ss0, 0);
+		addState(simAtn, sr1, 1); addState(simAtn, ss1, 1);
+		simAtn.ruleToStartState = new RuleStartState[] { sr0, sr1 };
+		simAtn.ruleToStopState = new RuleStopState[] { ss0, ss1 };
+		// Non-greedy decision inside ID rule -> L60 nonGreedy!
+		BasicBlockStartState ngBlk = new BasicBlockStartState(); ngBlk.nonGreedy = true;
+		addState(simAtn, ngBlk, 0);
+		sr0.addTransition(new EpsilonTransition(ngBlk));
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		ngBlk.nonGreedy = false;
+		// Mismatched stateNumber on visited state -> L60 st.stateNumber != sn!
+		int origSn = ngBlk.stateNumber;
+		ngBlk.stateNumber = 999;
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		ngBlk.stateNumber = origSn;
+		// Null slot in atn.states reached -> L60 st == null!
+		simAtn.states.set(origSn, null);
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		simAtn.states.set(origSn, ngBlk);
+		// Fragment call with fStop == null / fStop.stateNumber < 0 / >= nStates (L140!) and followState invalid -> L73-74!
+		BasicState fragFol = new BasicState(); addState(simAtn, fragFol, 0);
+		ngBlk.addTransition(new RuleTransition(sr1, 1, 0, fragFol));
+		sr1.addTransition(new AtomTransition(ss1, 'a'));
+		fragFol.addTransition(new EpsilonTransition(ss0));
+		simAtn.ruleToStopState[1] = null; // fStop == null (L140)
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		simAtn.ruleToStopState[1] = ss1;
+		int origStop1 = ss1.stateNumber;
+		ss1.stateNumber = -1; // fStop.stateNumber < 0 (L140)
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		ss1.stateNumber = 9999; // fStop.stateNumber >= nStates (L140)
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		ss1.stateNumber = origStop1;
+		// stopSn < 0, >= nStates, vis0[stopSn] (matches empty string!), !vis1[stopSn], !canMatchLen2 (L116!)
+		int origStop0 = ss0.stateNumber;
+		ss0.stateNumber = -1;
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		ss0.stateNumber = 9999;
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		ss0.stateNumber = origStop0;
+		// Only matches 1 char 'a' -> !canMatchLen2 (L116)
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+		// Epsilon straight to stop -> vis0[stopSn] == true (L116)
+		sr0.addTransition(new EpsilonTransition(ss0));
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(simAtn, sr0, simAtn.states.size()));
+
+		// L227: matchesRuleExact reaching rs.stopState with non-empty ctx (right-recursive rule calling itself after 'a'!)
+		ATN recAtn = new ATN(ATNType.LEXER, 4);
+		RuleStartState rec0 = new RuleStartState(); RuleStopState recStop = new RuleStopState(); rec0.stopState = recStop;
+		BasicState recBody = new BasicState(); BasicState recAfterA = new BasicState();
+		BasicState recCall = new BasicState(); BasicState recAfterCall = new BasicState();
+		addState(recAtn, rec0, 0); addState(recAtn, recStop, 0);
+		addState(recAtn, recBody, 0); addState(recAtn, recAfterA, 0);
+		addState(recAtn, recCall, 0); addState(recAtn, recAfterCall, 0);
+		recAtn.ruleToStartState = new RuleStartState[] { rec0 };
+		recAtn.ruleToStopState = new RuleStopState[] { recStop };
+		// rec0 -> 'a' -> recAfterA -> (eps -> recStop | eps -> recCall(RuleTransition rec0 -> recAfterCall -> 'b' -> recStop))
+		rec0.addTransition(new EpsilonTransition(recBody));
+		recBody.addTransition(new AtomTransition(recAfterA, 'a'));
+		recAfterA.addTransition(new EpsilonTransition(recStop));
+		recAfterA.addTransition(new EpsilonTransition(recCall));
+		recCall.addTransition(new RuleTransition(rec0, 0, 0, recAfterCall));
+		recAfterCall.addTransition(new AtomTransition(recStop, 'b'));
+		// On "aab": matches rec0('a') -> rec0('a') -> 'b' -> stop (empty ctx = true);
+		// On "aa": inner rec0 reaches recStop with non-empty ctx [recAfterCall] -> L227 cfg.ctx.isEmpty() false!
+		assertTrue(LexerKeywordRuleSim.matchesRuleExact(recAtn, rec0, "aab", recAtn.states.size()));
+		assertFalse(LexerKeywordRuleSim.matchesRuleExact(recAtn, rec0, "aa", recAtn.states.size()));
+
+		// 3. LexerMintermEdgeCache L285 & L425 (mintermCount > MAX_DENSE_MINTERMS = 256 -> sparse path!),
+		//    L334 (modeToStartState == null), L468 & L670 (optRegistry == null)!
+		ATN noModeAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState nmTs = new TokensStartState(); nmTs.atn = noModeAtn; noModeAtn.addState(nmTs);
+		ReflectTestSupport.setField(noModeAtn, "modeToStartState", null);
+		assertEquals(-1, LexerMintermEdgeCache.resolveMode(new DFA(nmTs, 0)));
+		// optRegistry == null -> publishNonAsciiSidecar & publishAotNonAsciiSidecar return false (L468, L670)!
+		ATN noRegAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState nrTs = new TokensStartState(); nrTs.atn = noRegAtn; noRegAtn.addState(nrTs);
+		noRegAtn.modeToStartState.add(nrTs);
+		DFA nrDfa = new DFA(nrTs, 0);
+		noRegAtn.modeToDFA = new DFA[] { nrDfa };
+		noRegAtn.optRegistry = null;
+		assertFalse(LexerMintermEdgeCache.publishNonAsciiSidecar(nrDfa, null));
+		assertFalse(LexerMintermEdgeCache.publishAotNonAsciiSidecar(nrDfa, 0, null));
+		// Dense vs >MAX_DENSE_MINTERMS (520 non-ASCII single-char rules -> 521 > 512 minterms) on scanIntsSelfLoop (L285) & getByMinterm (L425)!
+		int nWideRules = 520;
+		ATN wideMtAtn = new ATN(ATNType.LEXER, nWideRules);
+		TokensStartState wmTs = new TokensStartState(); wmTs.atn = wideMtAtn; wideMtAtn.addState(wmTs);
+		wideMtAtn.modeToStartState.add(wmTs);
+		wideMtAtn.ruleToStartState = new RuleStartState[nWideRules];
+		wideMtAtn.ruleToStopState = new RuleStopState[nWideRules];
+		wideMtAtn.ruleToTokenType = new int[nWideRules];
+		for (int i = 0; i < nWideRules; i++) {
+			RuleStartState wrs = new RuleStartState(); RuleStopState wst = new RuleStopState(); wrs.stopState = wst;
+			addState(wideMtAtn, wrs, i); addState(wideMtAtn, wst, i);
+			wideMtAtn.ruleToStartState[i] = wrs; wideMtAtn.ruleToStopState[i] = wst; wideMtAtn.ruleToTokenType[i] = i + 1;
+			wmTs.addTransition(new EpsilonTransition(wrs));
+			wrs.addTransition(new AtomTransition(wst, 0x0100 + i * 2));
+		}
+		DFA wmDfa = new DFA(wmTs, 0);
+		wideMtAtn.modeToDFA = new DFA[] { wmDfa };
+		LexerModeMinterms wideMm = LexerModeMintermsBuilder.build(wideMtAtn, 0);
+		assertNotNull(wideMm);
+		assertTrue(wideMm.mintermCount > LexerMintermEdgeCache.MAX_DENSE_MINTERMS);
+		DFAState wideSt = wmDfa.addState(new DFAState(wmDfa, new ATNConfigSet().clone(true)));
+		wmDfa.s0.set(wideSt);
+		LexerMintermEdgeCache wideCache = new LexerMintermEdgeCache(wideMm, wmDfa, wideSt, wmDfa.getClearEpoch());
+		assertEquals(0, wideCache.scanIntsSelfLoop(new int[] { 0x0100, 0x0102 }, 0, 2, wideSt)); // L285 false!
+		assertNull(wideCache.getByMinterm(wideSt, 0)); // L425 mintermCount > MAX_DENSE_MINTERMS -> sparse path!
+		assertTrue(wideCache.put(wideSt, 0x0100, wideSt));
+		org.junit.Assert.assertSame(wideSt, wideCache.getByMinterm(wideSt, wideCache.mintermOfBmp(0x0100)));
+		// Dense cache with sn >= MAX_DENSE_STATES (1024) -> L425 second condition false!
+		LexerMintermEdgeCache denseCache = LexerMintermEdgeCache.createAotMintermCache(nrDfa, new int[] { 128, 200 });
+		DFAState highSnSt = new DFAState(nrDfa, new ATNConfigSet().clone(true));
+		highSnSt.stateNumber = 2000;
+		assertNull(denseCache.getByMinterm(highSnSt, 0));
+	}
 }

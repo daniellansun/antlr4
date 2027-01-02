@@ -470,4 +470,445 @@ public class TestCovRuntimeCoreIncrementalWalkerAndDriverBranches {
 		GreenCst wcCst = wcInterp.parseInitial(CharStreams.fromString(""), 0);
 		assertTrue(wcCst.getRootSlab().hasFlag(wcCst.getRootIndex(), GreenSlab.FLAG_HAS_ERROR));
 	}
+
+	@Test
+	public void testDriverExceptionsConstructorRollbackPrecSwitchAndSessionGuards() throws RecognitionException {
+		ATN lexAtn = buildAbLexerAtn();
+		ATN pAtn = buildNullableLoopParserAtn();
+		// Add an auxiliary state with a PredicateTransition so throwFailedPredicate constructs FailedPredicateException cleanly.
+		BasicState predState = new BasicState();
+		predState.ruleIndex = 0;
+		pAtn.addState(predState);
+		predState.addTransition(new org.antlr.v4.runtime.atn.PredicateTransition(pAtn.ruleToStopState[0], 0, 0, false));
+		SimpleLexer lex = new SimpleLexer(CharStreams.fromString("ab"), lexAtn);
+		CommonTokenStream cts = new CommonTokenStream(lex);
+		SimpleParser p = new SimpleParser(cts, pAtn);
+		IncrementalParseSession sess = new IncrementalParseSession(pAtn, p);
+
+		// 1. GreenCstParserDriver: throwNoViableAlt, throwFailedPredicate (2-arg & 3-arg),
+		//    tryReuseRule(3-arg, session==null), laAt with deferred sync latched, canDirectPrecSwitch with incSim,
+		//    matchSetEOF at EOF with err==false, syncLaSlow with tryFastSyncNoOp==false, match packed miss!
+		GreenCstParserDriver d = GreenCstParserDriver.begin(p, null);
+		try {
+			d.enterRule(0, 0, pAtn.ruleToStartState[0].stateNumber, -1);
+			assertFalse(d.tryReuseRule(0, 0, 1)); // session == null -> L128!
+			// Latch deferred sync, then call laAt() -> enters syncLa() slow path (L359)!
+			d.deferred.latchIfAbsent(3, 1);
+			assertEquals(T_A, d.laAt(3));
+			// syncLaSlow where tryFastSyncNoOp returns false -> calls syncAndDrain (GreenCstDriverSupport L217)!
+			p.setErrorHandler(new DefaultErrorStrategy() {
+				@Override
+				public void sync(Parser recognizer) {
+					// intentionally non-DefaultErrorStrategy subclass -> fastSyncProbe == -1 & tryFastSyncNoOp == false!
+				}
+			});
+			assertEquals(T_A, d.syncLa(3));
+			// match() packed miss on fastCommon (ttype=T_B while LA(1)=T_A -> tryMatchPacked < 0 -> L100)!
+			p.setErrorHandler(new DefaultErrorStrategy() {
+				@Override
+				public Token recoverInline(Parser recognizer) {
+					return recognizer.consume();
+				}
+			});
+			d.match(3, T_B);
+			// throwNoViableAlt, throwFailedPredicate(2-arg), throwFailedPredicate(3-arg) (L521-547 & Support L360-370)!
+			try {
+				d.throwNoViableAlt(3);
+				org.junit.Assert.fail("expected NoViableAltException");
+			}
+			catch (RecognitionException expected) {
+				assertTrue(expected instanceof org.antlr.v4.runtime.NoViableAltException);
+				org.junit.Assert.assertSame(p, expected.getRecognizer());
+			}
+			try {
+				d.throwFailedPredicate(predState.stateNumber, "pred()");
+				org.junit.Assert.fail("expected FailedPredicateException");
+			}
+			catch (RecognitionException expected) {
+				assertTrue(expected.getMessage().contains("pred()"));
+			}
+			try {
+				d.throwFailedPredicate(predState.stateNumber, "pred()", "custom msg");
+				org.junit.Assert.fail("expected FailedPredicateException");
+			}
+			catch (RecognitionException expected) {
+				assertTrue(expected.getMessage().contains("custom msg"));
+			}
+			// Advance to EOF and matchSetEOF with err == false (GreenCstDriverSupport L201)!
+			cts.seek(cts.size() - 1);
+			d.matchSetEOF(3, true);
+			d.exitRule();
+		}
+		finally {
+			d.end();
+		}
+
+		// 2. GreenCstParserDriver constructor rollback (L82: installedSim[0] && savedInterp != null AND savedInterp == null)
+		//    + end() with savedInterp == null (GreenCstDriverSupport L274) + canDirectPrecSwitch with incSim (L477)!
+		TokenStream throwingStream = new org.antlr.v4.runtime.BufferedTokenStream(
+			new ListTokenSource(Collections.<Token>singletonList(new CommonToken(Token.EOF, "<EOF>")))) {
+			@Override
+			public void fill() {
+				throw new IllegalStateException("boom fill");
+			}
+		};
+		Parser pThrow = new SimpleParser(throwingStream, pAtn);
+		ParserATNSimulator origInterp = pThrow.getInterpreter();
+		try {
+			GreenCstParserDriver.begin(pThrow, sess);
+			org.junit.Assert.fail("expected IllegalStateException");
+		}
+		catch (IllegalStateException expected) {
+			assertEquals("boom fill", expected.getMessage());
+			assertEquals(origInterp, pThrow.getInterpreter()); // restored!
+		}
+		// Same with savedInterp == null:
+		pThrow.setInterpreter(null);
+		try {
+			GreenCstParserDriver.begin(pThrow, sess);
+			org.junit.Assert.fail("expected IllegalStateException");
+		}
+		catch (IllegalStateException expected) {
+			assertEquals("boom fill", expected.getMessage());
+		}
+
+		// Normal begin/end with UnbufferedTokenStream (non-Buffered -> Support L65), savedInterp == null (Support L274),
+		// enterRecursionRule & unrollRecursion with fastCommon == null (Support L322/L344), and canDirectPrecSwitch with incSim (L477):
+		TokenStream unbufOk = new org.antlr.v4.runtime.UnbufferedTokenStream(
+			new ListTokenSource(Arrays.<Token>asList(new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>")))) {
+			@Override
+			public int size() {
+				return 2;
+			}
+		};
+		Parser pUnbuf = new SimpleParser(unbufOk, pAtn);
+		pUnbuf.setInterpreter(null);
+		GreenCstParserDriver dUnbuf = GreenCstParserDriver.begin(pUnbuf, sess);
+		try {
+			// incSim != null: eligible -> true; then force_global_context -> false; then custom errHandler -> false (L477)!
+			assertTrue(dUnbuf.canDirectPrecSwitch());
+			dUnbuf.incSim.force_global_context = true;
+			assertFalse(dUnbuf.canDirectPrecSwitch());
+			dUnbuf.incSim.force_global_context = false;
+			pUnbuf.setErrorHandler(new DefaultErrorStrategy() {});
+			assertFalse(dUnbuf.canDirectPrecSwitch());
+			int mark = dUnbuf.enterRecursionRule(0, pAtn.ruleToStartState[0].stateNumber, -1, 0);
+			dUnbuf.unrollRecursion(mark);
+		}
+		finally {
+			dUnbuf.end();
+		}
+
+		// matchKw slow path where LT(1) returns null once (GreenCstDriverSupport L138), then real token for recovery!
+		final boolean[] firstLt = new boolean[] { true };
+		TokenStream nullLtStream = new org.antlr.v4.runtime.UnbufferedTokenStream(
+			new ListTokenSource(Collections.<Token>singletonList(new CommonToken(T_A, "a")))) {
+			@Override public int size() { return 1; }
+			@Override public int LA(int i) { return T_A; }
+			@Override public Token LT(int i) {
+				if (firstLt[0]) {
+					firstLt[0] = false;
+					return null;
+				}
+				return new CommonToken(T_A, "a");
+			}
+		};
+		Parser pNullLt = new SimpleParser(nullLtStream, pAtn);
+		pNullLt.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser recognizer) { return new CommonToken(T_A, "a"); }
+		});
+		GreenCstParserDriver dNullLt = GreenCstParserDriver.begin(pNullLt, null);
+		try {
+			dNullLt.enterRule(0, 0, pAtn.ruleToStartState[0].stateNumber, -1);
+			dNullLt.matchKw(3, T_A, "a");
+			dNullLt.exitRule();
+		}
+		finally {
+			dNullLt.end();
+		}
+
+		// 3. IncrementalParseSession: cachedSim hit on same parser (L91), configCompatible==false (PredictionMode change L179),
+		//    parse listener & errorRecoveryMode guards (L260), expectedOldFullStart < iv.oldTokStart (L272),
+		//    null ruleToStartState[1] (L277), invState >= 0 reuse + tryReuseSlow nextRaw <= nextUnattachedRaw (Driver L136),
+		//    and OldTreeCursor empty rule with tokWidth > 0 hitting L519/522-523 & descendOrSkip L532-533!
+		IncrementalParserATNSimulator sim1 = sess.getOrCreateSimulator(p, origInterp);
+		IncrementalParserATNSimulator sim2 = sess.getOrCreateSimulator(p, origInterp);
+		assertTrue(sim1 == sim2); // cachedSimParser == parser && cachedSim != null (L91)!
+		// Different parser instance after cache populated -> cachedSimParser != parser && cachedSim != null (L91)!
+		SimpleParser pOther = new SimpleParser(cts, pAtn);
+		IncrementalParserATNSimulator sim3 = sess.getOrCreateSimulator(pOther, origInterp);
+		assertTrue(sim3 != sim1);
+		// Impure ATN (user ActionTransition) -> beginIncrementalParse hits atnPure == false (L179)!
+		ATN impureAtn = buildNullableLoopParserAtn();
+		BasicState impAct = new BasicState(); impAct.ruleIndex = 0;
+		impureAtn.addState(impAct);
+		impAct.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(impureAtn.ruleToStopState[0], 0, 5, false));
+		IncrementalParseSession impureSess = new IncrementalParseSession(impureAtn, p);
+		assertFalse(impureSess.isAtnPure());
+		GreenCstBuilder impB = new GreenCstBuilder();
+		impB.enterRule(0, 0, 0); impB.appendToken(T_A, 0, 1, 1, false, null, 0, 0, 0); impB.exitRule(0);
+		impureSess.commitParse(impB.finish(CharStreams.fromString("a"), new String[] { "prog" }));
+		IncrementalTokenStream impIts = new IncrementalTokenStream(
+			CharStreams.fromString("a"), new ListTokenSource(Collections.<Token>emptyList()),
+			new IncrementalTokenStream.TokenSegment[] {
+				new IncrementalTokenStream.TokenSegment(new int[] { T_A, Token.EOF }, new int[] { 0, 0 }, new int[] { 0, 1 }, new int[] { 0, 0 }, null, 0, 2, 0)
+			}, 0);
+		impureSess.beginIncrementalParse(p, impIts,
+			new IncrementalLexerSession.LexResult(impIts, new IncrementalLexerSession.SpliceInterval[] {
+				new IncrementalLexerSession.SpliceInterval(0, 2, 0, 0)
+			}, 0, 2, 1, true), false);
+		impureSess.abortParse();
+		// Direct IncrementalParserATNSimulator L149/L179: computeStartState with useContext=true & 2-deep caller chain + null ctx
+		ParserRuleContext grand = new ParserRuleContext(null, -1);
+		ParserRuleContext parent = new ParserRuleContext(grand, -1);
+		ParserRuleContext child = new ParserRuleContext(parent, -1);
+		cts.seek(0);
+		assertEquals(1, sim1.adaptivePredict(cts, 0, child, true));
+		assertTrue(sim1.wasLastPredictionFullContext());
+		assertEquals(2, sim1.getLastPoppedFrames());
+		assertEquals(1, sim1.adaptivePredict(cts, 0, null, true));
+		assertEquals(1, sim1.getLastPoppedFrames());
+	}
+
+	@Test
+	public void testIncrementalSessionReuseGuardsDriverRollbackAndWildcardInsert() throws RecognitionException {
+		// ATN with null ruleToStartState[1] (L277) + empty rule node with tokWidth=5 & FLAG_HAS_ERROR (L522-523 & L533)!
+		ATN twoRuleAtn = buildNullableLoopParserAtn();
+		twoRuleAtn.ruleToStartState = new RuleStartState[] { twoRuleAtn.ruleToStartState[0], null };
+		twoRuleAtn.ruleToStopState = new RuleStopState[] { twoRuleAtn.ruleToStopState[0], null };
+		CharStream cs8 = CharStreams.fromString("aaaaaaaa");
+		int[] t8 = { T_A, T_A, T_A, T_A, T_A, T_A, T_A, Token.EOF };
+		int[] c8 = { 0, 0, 0, 0, 0, 0, 0, 0 };
+		int[] s8 = { 0, 1, 2, 3, 4, 5, 6, 7 };
+		int[] e8 = { 0, 1, 2, 3, 4, 5, 6, 6 };
+		IncrementalTokenStream its8 = new IncrementalTokenStream(
+			cs8, new ListTokenSource(Collections.<Token>emptyList()),
+			new IncrementalTokenStream.TokenSegment[] {
+				new IncrementalTokenStream.TokenSegment(t8, c8, s8, e8, null, 0, 8, 0)
+			}, 0);
+		SimpleParser p8 = new SimpleParser(its8, twoRuleAtn);
+		IncrementalParseSession s8Sess = new IncrementalParseSession(twoRuleAtn, p8);
+
+		// Build a 1-node empty error rule slab with tokWidth=6 so:
+		// (a) seeking wrong ruleIndex enters moveToFirstChild()==false -> skipCurrent() (L522-523)!
+		// (b) seeking matching ruleIndex with FLAG_HAS_ERROR enters descendOrSkip() -> moveToFirstChild()==false -> skipCurrent() (L533)!
+		GreenCstBuilder emptyRuleB = new GreenCstBuilder();
+		emptyRuleB.enterRule(0, 0, 0);
+		emptyRuleB.appendToken(T_A, 0, 1, 1, false, null, 0, 0, 0);
+		emptyRuleB.exitRule(0);
+		// Build a real slab containing a root rule (sub=2) with child 1 = childless rule (sub=1, tokWidth=6, FLAG_HAS_ERROR)
+		GreenCstBuilder errSubB = new GreenCstBuilder();
+		errSubB.enterRule(0, 0, 0);
+		errSubB.enterRule(0, 0, 0);
+		for (int i = 0; i < 5; i++) {
+			errSubB.appendToken(T_A, 0, 1, 1, false, null, 0, 0, i);
+		}
+		errSubB.exitRule(4);
+		errSubB.exitRule(4);
+		GreenCst reusableCst = errSubB.finish(cs8, new String[] { "prog", "sub" });
+		s8Sess.commitParse(reusableCst);
+
+		IncrementalLexerSession.SpliceInterval[] ivMid = new IncrementalLexerSession.SpliceInterval[] {
+			new IncrementalLexerSession.SpliceInterval(1, 7, 0, 0)
+		};
+		IncrementalLexerSession.LexResult lrMid = new IncrementalLexerSession.LexResult(its8, ivMid, 0, 8, 7, true);
+
+		// (1) PredictionMode mismatch -> configCompatible == false (L179)!
+		p8.getInterpreter().setPredictionMode(org.antlr.v4.runtime.atn.PredictionMode.SLL);
+		s8Sess.beginIncrementalParse(p8, its8, lrMid, false);
+		GreenCstBuilder bTmp = new GreenCstBuilder();
+		assertFalse(s8Sess.tryReuse(bTmp, 0, 0, 0));
+		bTmp.abort();
+		s8Sess.abortParse();
+		p8.getInterpreter().setPredictionMode(org.antlr.v4.runtime.atn.PredictionMode.LL);
+
+		// (2) Parse listener attached & errorRecoveryMode guards (L260) + expectedOldFullStart < iv.oldTokStart (L272) + null ruleToStartState[1] (L277):
+		s8Sess.beginIncrementalParse(p8, its8, lrMid, false);
+		org.antlr.v4.runtime.tree.ParseTreeListener noopL = new org.antlr.v4.runtime.tree.ParseTreeListener() {
+			@Override public void visitTerminal(org.antlr.v4.runtime.tree.TerminalNode node) {}
+			@Override public void visitErrorNode(org.antlr.v4.runtime.tree.ErrorNode node) {}
+			@Override public void enterEveryRule(ParserRuleContext ctx) {}
+			@Override public void exitEveryRule(ParserRuleContext ctx) {}
+		};
+		p8.addParseListener(noopL);
+		GreenCstBuilder bG = new GreenCstBuilder();
+		assertFalse(s8Sess.tryReuse(bG, 0, 0, 0)); // hasParseListeners -> L260!
+		p8.removeParseListener(noopL);
+		// Put parser into errorRecoveryMode -> L260!
+		DefaultErrorStrategy dErr = new DefaultErrorStrategy();
+		p8.setErrorHandler(dErr);
+		p8.setState(0);
+		p8.setContext(new ParserRuleContext(null, -1));
+		dErr.reportError(p8, new InputMismatchException(p8));
+		assertFalse(s8Sess.tryReuse(bG, 0, 0, 0)); // isInErrorRecoveryMode -> L260!
+		dErr.reset(p8);
+		// expectedOldFullStart (0) < iv.oldTokStart (1) while newSyntaxTokIdx (1) is inside iv [1, 7) -> L272!
+		its8.seekRawWithoutWatermark(1);
+		s8Sess.setNextUnattachedRawToken(0);
+		assertFalse(s8Sess.tryReuse(bG, 0, 0, 0));
+		// null ruleToStartState[1] (L277)!
+		s8Sess.setNextUnattachedRawToken(1);
+		assertFalse(s8Sess.tryReuse(bG, 1, 0, 0));
+		bG.abort();
+		s8Sess.abortParse();
+
+		// (3) Successful reuse with invState >= 0 (L346) AND tryReuseSlow where nextRaw <= nextUnattachedRaw (Driver L136)!
+		IncrementalLexerSession.SpliceInterval[] ivFull = new IncrementalLexerSession.SpliceInterval[] {
+			new IncrementalLexerSession.SpliceInterval(0, 7, 0, 0)
+		};
+		IncrementalLexerSession.LexResult lrFull = new IncrementalLexerSession.LexResult(its8, ivFull, 0, 8, 7, true);
+		its8.seekRawWithoutWatermark(0);
+		s8Sess.beginIncrementalParse(p8, its8, lrFull, false);
+		GreenCstParserDriver dReuse = GreenCstParserDriver.begin(p8, s8Sess);
+		try {
+			dReuse.nextUnattachedRaw = 99; // > mappedStopTok + 1 (5) -> hits Driver L136 false arm!
+			assertTrue(dReuse.tryReuseRule(0, 3)); // invState=3 >= 0 -> L346!
+			assertEquals(3, p8.getState());
+			// Unroll recursion on IncrementalTokenStream -> Support L344 incTokens != null!
+			int m = dReuse.enterRecursionRule(0, 0, 3, 0);
+			dReuse.unrollRecursion(m);
+		}
+		finally {
+			dReuse.end();
+		}
+
+		// (4) Childless rule with tokWidth=6 in GreenSlab -> hits OldTreeCursor L519/522-523 & descendOrSkip L532-533!
+		GreenSlab childlessErrSlab = org.antlr.v4.runtime.tree.green.TestCovTreeGreenRedAndSlab
+			.createChildlessErrorRuleSlabForTest(0, 6);
+		GreenCst ceCst = GreenCst.create(childlessErrSlab, 0, cs8, new String[] { "prog", "sub" }, 1L);
+		s8Sess.commitParse(ceCst);
+		its8.seekRawWithoutWatermark(0);
+		s8Sess.beginIncrementalParse(p8, its8, lrFull, false);
+		GreenCstBuilder bCe1 = new GreenCstBuilder();
+		// Wrong ruleIndex=1 on childless rule 0 (tokWidth=6 > 0) -> moveToFirstChild()==false -> skipCurrent() L522-523!
+		assertFalse(s8Sess.tryReuse(bCe1, 1, 0, 0));
+		bCe1.abort();
+		s8Sess.abortParse();
+
+		// Matching ruleIndex=0 with FLAG_HAS_ERROR on childless rule -> descendOrSkip() -> moveToFirstChild()==false -> skipCurrent() L533!
+		its8.seekRawWithoutWatermark(0);
+		s8Sess.beginIncrementalParse(p8, its8, lrFull, false);
+		GreenCstBuilder bCe2 = new GreenCstBuilder();
+		assertFalse(s8Sess.tryReuse(bCe2, 0, 0, 0));
+		bCe2.abort();
+		s8Sess.abortParse();
+
+		// (5) IncrementalParseSession L91 (different parser), L256 (inactive/empty intervals), L260/L346 (parser==null & invState<0),
+		//     L272 (nextUnattachedRawTok > stream.index()), L471 (empty GreenCst), plus GreenCstParserDriver L82/128/359 & Support L217/283
+		GreenCstBuilder bIdle = new GreenCstBuilder();
+		assertFalse(s8Sess.tryReuse(bIdle, 0, 0, 0)); // cur == null -> L256!
+		// Empty intervals array -> L256 intervals.length == 0
+		IncrementalLexerSession.LexResult lrEmptyIv = new IncrementalLexerSession.LexResult(
+			its8, new IncrementalLexerSession.SpliceInterval[0], 0, 8, 7, true);
+		s8Sess.beginIncrementalParse(p8, its8, lrEmptyIv, false);
+		assertFalse(s8Sess.tryReuse(bIdle, 0, 0, 0));
+		s8Sess.abortParse();
+		// Second parser instance hits L91 cachedSimParser != parser
+		Parser p8Other = new SimpleParser(its8, twoRuleAtn);
+		s8Sess.commitParse(reusableCst);
+		its8.seekRawWithoutWatermark(0);
+		s8Sess.beginIncrementalParse(p8Other, its8, lrFull, false);
+		// nextUnattachedRawTok > stream.index() -> expectedOldFullStart > oldSyntaxTokIdx (L272)!
+		s8Sess.setNextUnattachedRawToken(5);
+		assertFalse(s8Sess.tryReuse(bIdle, 0, 0, 0));
+		// Successful reuse with invState == -1 -> L346 invState >= 0 false!
+		s8Sess.setNextUnattachedRawToken(0);
+		assertTrue(s8Sess.tryReuse(bIdle, 0, -1, 0));
+		s8Sess.abortParse();
+		// beginIncrementalParse with empty GreenCst -> OldTreeCursor L471 !red.isValid() == true!
+		GreenCst emptyCst = new GreenCstBuilder().finish(cs8, new String[] { "prog" });
+		s8Sess.commitParse(emptyCst);
+		s8Sess.beginIncrementalParse(p8, its8, lrFull, false);
+		assertFalse(s8Sess.tryReuse(bIdle, 0, 0, 0));
+		s8Sess.abortParse();
+		bIdle.abort();
+
+		// GreenCstParserDriver L82 (constructor rollback with savedInterp==null & installedSim[0]==false),
+		// L91 (getOrCreateSimulator with second parser), L128 (3-arg tryReuseRule with session==null),
+		// L359 (laAt with !canDeferSyncLa & deferredSync), Support L217 (tryFastSyncNoOp==true)
+		Parser pNoInterp = new SimpleParser(its8, twoRuleAtn);
+		pNoInterp.setInterpreter(null);
+		GreenCstParserDriver dNoInterp = GreenCstParserDriver.begin(pNoInterp, null);
+		assertFalse(dNoInterp.tryReuseRule(0, 0));
+		assertFalse(dNoInterp.tryReuseRule(0, 0, 0)); // 3-arg L128!
+		dNoInterp.end();
+		// Constructor catch rollback with installedSim[0] == false (pre-installed IncrementalParserATNSimulator) & throwing stream
+		TokenStream boomStream = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList())) {
+			@Override public int size() { throw new IllegalStateException("ctor-boom"); }
+		};
+		Parser pBoomPreSim = new SimpleParser(boomStream, twoRuleAtn);
+		pBoomPreSim.setInterpreter(new IncrementalParserATNSimulator(pBoomPreSim, twoRuleAtn));
+		try {
+			GreenCstParserDriver.begin(pBoomPreSim, null);
+			org.junit.Assert.fail("expected IllegalStateException");
+		}
+		catch (IllegalStateException expected) {
+			assertEquals("ctor-boom", expected.getMessage());
+		}
+		Parser pBoomNullInterp = new SimpleParser(boomStream, twoRuleAtn);
+		pBoomNullInterp.setInterpreter(null);
+		try {
+			GreenCstParserDriver.begin(pBoomNullInterp, null);
+			org.junit.Assert.fail("expected IllegalStateException");
+		}
+		catch (IllegalStateException expected) {
+			assertEquals("ctor-boom", expected.getMessage());
+		}
+
+		// getOrCreateSimulator with second parser (IncrementalParseSession L91) + laAt with !canDeferSyncLa (L359) + Support L217
+		Parser pPreSim = new SimpleParser(its8, twoRuleAtn);
+		pPreSim.setErrorHandler(new DefaultErrorStrategy() {}); // !canDeferSyncLa (L359) & syncSlow -> tryFastSyncNoOp (L217)
+		GreenCstParserDriver dPreSim = GreenCstParserDriver.begin(pPreSim, s8Sess);
+		dPreSim.enterRule(0, 0, 0, -1);
+		dPreSim.laAt(0); // !canDeferSyncLa -> syncLa -> syncSlow -> tryFastSyncNoOp(RuleStartState) == true (L359 & L217)!
+		dPreSim.exitRule();
+		dPreSim.end();
+
+		// IncrementalParserInterpreter L181 (!finished && !incremental + incremental) & L333 (WildcardTransition single-token insertion)
+		ATN wildP = new ATN(ATNType.PARSER, 1); // maxTokenType==1 so WildcardTransition has 1 expected token -> singleTokenInsertion -> L333!
+		RuleStartState wr0 = new RuleStartState(); wr0.ruleIndex = 0;
+		RuleStopState ws0 = new RuleStopState(); ws0.ruleIndex = 0;
+		wr0.stopState = ws0;
+		wildP.addState(wr0); wildP.addState(ws0);
+		wr0.addTransition(new org.antlr.v4.runtime.atn.WildcardTransition(ws0));
+		wildP.ruleToStartState = new RuleStartState[] { wr0 };
+		wildP.ruleToStopState = new RuleStopState[] { ws0 };
+		ATN lexSimple = new ATN(ATNType.LEXER, 1);
+		org.antlr.v4.runtime.atn.TokensStartState lTs = new org.antlr.v4.runtime.atn.TokensStartState(); lTs.ruleIndex = -1;
+		RuleStartState lr0 = new RuleStartState(); lr0.ruleIndex = 0;
+		RuleStopState ls0 = new RuleStopState(); ls0.ruleIndex = 0;
+		lr0.stopState = ls0;
+		lexSimple.addState(lTs); lexSimple.addState(lr0); lexSimple.addState(ls0);
+		lTs.addTransition(new EpsilonTransition(lr0));
+		lr0.addTransition(new AtomTransition(ls0, 'a'));
+		lexSimple.ruleToStartState = new RuleStartState[] { lr0 };
+		lexSimple.ruleToStopState = new RuleStopState[] { ls0 };
+		lexSimple.ruleToTokenType = new int[] { 1 };
+		lexSimple.defineMode("DEFAULT_MODE", lTs);
+		lexSimple.clearDFA();
+		Lexer wLex = new Lexer(CharStreams.fromString("")) {
+			{ setInterpreter(new LexerATNSimulator(this, lexSimple)); }
+			@Override public String[] getRuleNames() { return new String[] { "A" }; }
+			@Override public String getGrammarFileName() { return "W.g4"; }
+			@Override public ATN getATN() { return lexSimple; }
+		};
+		IncrementalParserInterpreter wInterp = new IncrementalParserInterpreter(
+			"W.g4", VocabularyImpl.EMPTY_VOCABULARY, new String[] { "w" }, wildP, wLex);
+		GreenCst wInit = wInterp.parseInitial(CharStreams.fromString(""), 0); // WildcardTransition singleTokenInsertion -> L333!
+		assertNotNull(wInit);
+		try {
+			wInterp.parseInitial(CharStreams.fromString("a"), 99); // !finished && !incremental -> L181!
+			org.junit.Assert.fail("expected ArrayIndexOutOfBoundsException");
+		}
+		catch (ArrayIndexOutOfBoundsException expected) {
+			assertTrue(expected.getMessage().contains("99"));
+		}
+		try {
+			wInterp.applyEdits(CharStreams.fromString("a"), EditMap.single(0, TextEdit.of(0, 0, "a")), 99); // !finished && incremental -> L181!
+			org.junit.Assert.fail("expected ArrayIndexOutOfBoundsException on OOB startRuleIndex");
+		}
+		catch (ArrayIndexOutOfBoundsException expected) {
+			assertTrue(expected.getMessage().contains("99"));
+		}
+	}
 }

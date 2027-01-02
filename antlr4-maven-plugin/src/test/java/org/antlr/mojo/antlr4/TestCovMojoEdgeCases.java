@@ -16,13 +16,21 @@ import org.junit.rules.TemporaryFolder;
 import org.sonatype.plexus.build.incremental.BuildContext;
 import org.sonatype.plexus.build.incremental.DefaultBuildContext;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -199,6 +207,93 @@ public class TestCovMojoEdgeCases {
 		catch (IOException expected) {
 			// expected
 		}
+
+		// 7. Non-ASCII charset where fileSize == contentLen (bypasses ASCII fast path),
+		//    rootless File (parent == null) via in-memory BuildContext (zero CWD writes),
+		//    matchesNextBytes short-EOF guard, and stateful Charset with 0-byte lead encode + OVERFLOW flush.
+		File sameLenUtf16 = new File(outDir, "same_len_utf16.txt");
+		Files.write(sameLenUtf16.toPath(), new byte[] { 1, 2, 3, 4 }); // 4 bytes == 4 chars
+		opens.set(0);
+		try (ContentPreservingOutputWriter w = new ContentPreservingOutputWriter(
+				sameLenUtf16, StandardCharsets.UTF_16BE, ctx, null, null, 16)) {
+			w.write("abcd"); // 4 chars -> 8 bytes in UTF-16BE
+		}
+		assertEquals(1, opens.get());
+
+		final ByteArrayOutputStream memSink = new ByteArrayOutputStream();
+		BuildContext memCtx = new DefaultBuildContext() {
+			@Override
+			public OutputStream newFileOutputStream(File file) {
+				return memSink;
+			}
+		};
+		try (ContentPreservingOutputWriter w = new ContentPreservingOutputWriter(
+				new File("rootless-in-memory.java"), StandardCharsets.UTF_8, memCtx, null, null, 16)) {
+			w.write("hello");
+		}
+		assertEquals("hello", new String(memSink.toByteArray(), StandardCharsets.UTF_8));
+
+		Method matchesNextBytes = ContentPreservingOutputWriter.class.getDeclaredMethod(
+			"matchesNextBytes", InputStream.class, byte[].class, int.class, byte[].class);
+		matchesNextBytes.setAccessible(true);
+		assertFalse((Boolean) matchesNextBytes.invoke(null,
+			new ByteArrayInputStream(new byte[] { 1 }), new byte[] { 1, 2 }, 2, new byte[4]));
+
+		Charset overflowFlushCharset = new Charset("X-TEST-OVERFLOW-FLUSH", null) {
+			@Override public boolean contains(Charset cs) { return false; }
+			@Override public CharsetDecoder newDecoder() { return StandardCharsets.US_ASCII.newDecoder(); }
+			@Override public CharsetEncoder newEncoder() {
+				return new CharsetEncoder(this, 1.0f, 2.0f) {
+					private int flushStep;
+					@Override
+					protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
+						while (in.hasRemaining()) {
+							char c = in.get();
+							if (c == '\u0001') {
+								return CoderResult.UNDERFLOW; // 0-byte lead emit
+							}
+							if (!out.hasRemaining()) {
+								in.position(in.position() - 1);
+								return CoderResult.OVERFLOW;
+							}
+							out.put((byte) c);
+						}
+						return CoderResult.UNDERFLOW;
+					}
+					@Override
+					protected CoderResult implFlush(ByteBuffer out) {
+						if (flushStep == 0) {
+							flushStep = 1;
+							out.put((byte) '!');
+							return CoderResult.OVERFLOW;
+						}
+						if (flushStep == 1) {
+							flushStep = 2;
+							out.put((byte) '.');
+						}
+						return CoderResult.UNDERFLOW;
+					}
+					@Override
+					protected void implReset() {
+						flushStep = 0;
+					}
+				};
+			}
+		};
+		File flushFile = new File(outDir, "overflow_flush.txt");
+		opens.set(0);
+		try (ContentPreservingOutputWriter w = new ContentPreservingOutputWriter(
+				flushFile, overflowFlushCharset, ctx, null, null, 16)) {
+			w.write("\u0001"); // emits 0 bytes during encodeLoop, then "!." across two flush() calls
+		}
+		assertEquals(1, opens.get());
+		assertEquals("!.", new String(Files.readAllBytes(flushFile.toPath()), StandardCharsets.US_ASCII));
+		opens.set(0);
+		try (ContentPreservingOutputWriter w = new ContentPreservingOutputWriter(
+				flushFile, overflowFlushCharset, ctx, null, null, 16)) {
+			w.write("\u0001"); // identical via isIdenticalViaEncoder (0-byte encode + OVERFLOW flush)
+		}
+		assertEquals("Identical stateful OVERFLOW-flush write must skip rewrite", 0, opens.get());
 	}
 
 	@Test
@@ -353,6 +448,7 @@ public class TestCovMojoEdgeCases {
 			"-compile-error-messages", "err.messages",
 			"-check-error-messages", specFile.getAbsolutePath(),
 			"-ast-spec", "",
+			"-ast-spec", null,
 			"-ast-spec"); // trailing flag with no following value
 
 		String fp1 = Antlr4MojoConfigFingerprint.compute(mojo);
@@ -360,6 +456,11 @@ public class TestCovMojoEdgeCases {
 		Files.write(specFile.toPath(), "# spec v2\n".getBytes(StandardCharsets.UTF_8));
 		String fp2 = Antlr4MojoConfigFingerprint.compute(mojo);
 		assertNotEquals("Spec file content edit must invalidate config fingerprint", fp1, fp2);
+
+		// Relative spec argument with project == null (baseDir == null branch in appendArguments)
+		mojo.project = null;
+		mojo.arguments = Arrays.asList("-ast-spec", "relative-no-project.astspec");
+		assertEquals(64, Antlr4MojoConfigFingerprint.compute(mojo).length());
 
 		StringBuilder sb = new StringBuilder();
 		Antlr4MojoConfigFingerprint.appendFileDigest(sb, "nullKey", null);

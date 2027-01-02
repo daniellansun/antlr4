@@ -366,4 +366,122 @@ public class TestCovCodegenDiscoveryLintAndAstEmit {
 		assertTrue("Variant must be in reachable workerNames", plan.workerNames.containsKey(variantName));
 		assertEquals("foo_1_1", plan.workerName(variantName));
 	}
+
+	@Test
+	public void testIter4SurgicalAstProjectionAndPerfLintTailBranches() throws Exception {
+		// 1) DirectJavaAstProjectorEmitter L401, L404, L407 (boxed Integer/Long/Boolean) & L418 (List< unclosed)
+		//    + DirectJavaAstCtxProjectorEmitter L187 (needsRequireAnyParam with mixed labeled/passThrough/required/optOnly)
+		//      & L404, L407, L410 (boxed Integer/Long/Boolean)
+		//    + AstProjectionDefaultInferrer L161 ((xs+=ID)+ inRepeat && plus)
+		//    + AstProjectionValidator L485 (binding rule to declared variant name!) & L523 (missing alt label)
+		assertEquals("MyAst.List<Unclosed",
+			DirectJavaAstProjectorEmitter.qualifiedType("MyAst", "List<Unclosed"));
+
+		String gText =
+			"grammar AstBoxedAndMixed;\n" +
+			"prog : boxRule mixedRule repRule varHolder EOF ;\n" +
+			"boxRule : i=INT? l=LONG? b=BOOL? ;\n" +
+			"mixedRule : innerRule\n" +
+			"          | INT\n" +
+			"          | LONG?\n" +
+			"          | BOOL?\n" +
+			"          ;\n" +
+			"innerRule : ID ;\n" +
+			"repRule : (xs+=ID)+ (ys+=INT) ;\n" +
+			"varHolder : targetRule ;\n" +
+			"targetRule : ID #varA | INT #varB ;\n" +
+			"ID   : [a-z]+ ;\n" +
+			"INT  : [0-9]+ ;\n" +
+			"LONG : [0-9]+ 'L' ;\n" +
+			"BOOL : 'true' | 'false' ;\n";
+		String astSpec =
+			"node BoxNode from boxRule {\n" +
+			"  i : int <- i;\n" +
+			"  l : long <- l;\n" +
+			"  b : boolean <- b;\n" +
+			"}\n" +
+			"node VarANode from targetRule#varA {\n" +
+			"  id : String <- ID;\n" +
+			"}\n" +
+			"node VarHolderNode from varHolder {\n" +
+			"  v : VarANode <- targetRule;\n" +
+			"}\n";
+		MemoryToolFileSystem vfs = MemoryToolFileSystem.create();
+		try (Writer w = vfs.openWriter("/boxed.ast", "UTF-8")) {
+			w.write(astSpec);
+		}
+		CapturingTool tool = new CapturingTool("-o", "/out", "-gen-ast", "-ast-spec", "/boxed.ast");
+		tool.setFileSystem(vfs);
+		Grammar g = loadGrammar(tool, gText);
+		new CodeGenPipeline(g).process();
+		assertTrue("Unexpected AST codegen errors: " + tool.errors, tool.errors.isEmpty());
+		String projSrc = readVfs(vfs, "/out/AstBoxedAndMixedAstProjector.java");
+		assertTrue("Expected parseIntSafe for boxed Integer?", projSrc.contains("parseIntSafe("));
+		assertTrue("Expected parseLongSafe for boxed Long?", projSrc.contains("parseLongSafe("));
+		assertTrue("Expected parseBoolSafe for boxed Boolean?", projSrc.contains("parseBoolSafe("));
+
+		// 2) AstProjectionSpecParser L286 (EOF at peekChar in parseClosedType) & L305 (consumeArrow '<x')
+		//    + AstProjectionCodeGen L50 & L55 (errorCount mismatch even when spec/model succeeded!)
+		for (String badSpec : new String[] {
+			"node N from boxRule {",
+			"node N from boxRule { x : String",
+			"node N from boxRule { x : String <",
+			"node N from boxRule { x : List<String> <x; }",
+			"node N from boxRule { x : String <-",
+			"node N from targetRule#noSuchAlt { id : String <- ID; }"
+		}) {
+			MemoryToolFileSystem badFs = MemoryToolFileSystem.create();
+			try (Writer w = badFs.openWriter("/bad.ast", "UTF-8")) {
+				w.write(badSpec);
+			}
+			CapturingTool badTool = new CapturingTool("-o", "/out", "-ast-spec", "/bad.ast");
+			badTool.setFileSystem(badFs);
+			Grammar badG = loadGrammar(badTool, gText);
+			AstProjectionCodeGen.generateIfRequested(badG, new CodeGenerator(badG).getTarget(),
+				badTool.errMgr.getNumErrors());
+			assertFalse("Expected error for bad spec: " + badSpec, badTool.errors.isEmpty());
+		}
+
+		// AstProjectionCodeGen L50 (spec != null && numErrors > errorCount) & L55 (model != null && numErrors > errorCount)
+		AstProjectionCodeGen.generateIfRequested(g, new CodeGenerator(g).getTarget(), -1);
+		CapturingTool noSpecTool = new CapturingTool("-o", "/out", "-gen-ast");
+		noSpecTool.setFileSystem(MemoryToolFileSystem.create());
+		Grammar noSpecG = loadGrammar(noSpecTool, gText);
+		AstProjectionCodeGen.generateIfRequested(noSpecG, new CodeGenerator(noSpecG).getTarget(), -1);
+
+		// 3) JavaFastPathPerfLint L328: >= 8 chained epsilon transitions AND null target -> closes L328!
+		CapturingTool lintTool = new CapturingTool();
+		Grammar lintG = loadGrammar(lintTool, "grammar LongEpsLint;\ne : e '+' e | A ;\nA : 'a' ;\n");
+		org.antlr.v4.runtime.atn.StarLoopEntryState star = null;
+		for (org.antlr.v4.runtime.atn.ATNState st : lintG.atn.states) {
+			if (st instanceof org.antlr.v4.runtime.atn.StarLoopEntryState) {
+				star = (org.antlr.v4.runtime.atn.StarLoopEntryState) st;
+				break;
+			}
+		}
+		assertNotNull(star);
+		org.antlr.v4.runtime.atn.Transition origT0 = star.transition(0);
+		try {
+			org.antlr.v4.runtime.atn.BasicState chainHead = new org.antlr.v4.runtime.atn.BasicState();
+			org.antlr.v4.runtime.atn.BasicState cur = chainHead;
+			for (int i = 0; i < 9; i++) {
+				org.antlr.v4.runtime.atn.BasicState next = new org.antlr.v4.runtime.atn.BasicState();
+				cur.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(next));
+				cur = next;
+			}
+			cur.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(origT0.target));
+			star.setTransition(0, new org.antlr.v4.runtime.atn.EpsilonTransition(chainHead));
+			assertNotNull(JavaFastPathPerfLint.analyze(lintG));
+
+			// Also cur == null on hop 0 -> closes L328!
+			org.antlr.v4.runtime.atn.BasicState nullTargetHolder = new org.antlr.v4.runtime.atn.BasicState();
+			org.antlr.v4.runtime.atn.EpsilonTransition epsNull = new org.antlr.v4.runtime.atn.EpsilonTransition(nullTargetHolder);
+			epsNull.target = null;
+			star.setTransition(0, epsNull);
+			assertNotNull(JavaFastPathPerfLint.analyze(lintG));
+		}
+		finally {
+			star.setTransition(0, origT0);
+		}
+	}
 }

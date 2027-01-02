@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -49,6 +50,8 @@ import static org.junit.Assert.fail;
  * file I/O bounds, coverage checking, and Java catalog emission.
  */
 public class TestCovCodegenErrorMessages {
+
+	private static final AtomicLong BARE_FILE_SEQ = new AtomicLong();
 
 	private static final String SAMPLE_GRAMMAR =
 		"grammar ErrDemo;\n" +
@@ -526,5 +529,310 @@ public class TestCovCodegenErrorMessages {
 		vfsGen.errors.clear();
 		assertFalse(ErrorMessagesCompiler.verifyEntryWitness(gVfs, isolated, "/w.messages", 13, escapedQuote, budget));
 		assertFalse(vfsGen.errors.isEmpty());
+	}
+
+	@Test
+	public void testCompilerNullTargetPlaceholderDiskMkdirAndWitnessEdges() throws Exception {
+		// 1) null/null-ATN guards (L 68, L 88) & non-Java target error (L 96)
+		ErrorMessagesCompiler.compileMessagesIfRequested(null);
+		ErrorMessagesCompiler.processAnalysisCommands(null);
+		MemoryToolFileSystem vfs = MemoryToolFileSystem.builder().build();
+		CapturingTool gTool = new CapturingTool("-compile-error-messages", "/msg.messages");
+		gTool.setFileSystem(vfs);
+		Grammar gVfs = loadGrammar(gTool,
+			"grammar ErrDemo;\nprog : stmt EOF ;\nstmt : ID '=' ID ';' ;\nID : [a-z]+ ;\n");
+		org.antlr.v4.runtime.atn.ATN origAtn = gVfs.atn;
+		gVfs.atn = null;
+		ErrorMessagesCompiler.compileMessagesIfRequested(gVfs);
+		ErrorMessagesCompiler.processAnalysisCommands(gVfs);
+		gVfs.atn = origAtn;
+
+		CapturingTool pyTool = new CapturingTool("-compile-error-messages", "/msg.messages", "-Dlanguage=Python3");
+		pyTool.setFileSystem(vfs);
+		Grammar gPy = loadGrammar(pyTool, "grammar PyErr;\noptions { language = Python3; }\ns : ID ;\nID : [a-z]+ ;\n");
+		ErrorMessagesCompiler.compileMessagesIfRequested(gPy);
+		assertFalse(pyTool.errors.isEmpty());
+
+		// 2) emitJavaCatalog directly for unclosed '{' (L 255-256), unknown placeholder (L 361), empty expectedRuleFirst (L 228), empty genPackage (L 165)
+		java.lang.reflect.Method emitJavaCatalog = ErrorMessagesCompiler.class.getDeclaredMethod(
+			"emitJavaCatalog", Grammar.class, List.class);
+		emitJavaCatalog.setAccessible(true);
+		String origPkg = gVfs.tool.genPackage;
+		try {
+			gVfs.tool.genPackage = "";
+			ErrorMessagesParser.ParsedEntry edgeEntry = new ErrorMessagesParser.ParsedEntry(
+				20, gVfs.getRule("stmt").index, null, 0, -1, "match",
+				gVfs.getTokenType("';'"), new org.antlr.v4.runtime.misc.IntervalSet(), 0,
+				Token.INVALID_TYPE, "", "{found} {unknownVar} unclosed {tail");
+			edgeEntry.matchedStates.add(Integer.valueOf(1));
+			String edgeJava = (String) emitJavaCatalog.invoke(null, gVfs, Collections.singletonList(edgeEntry));
+			assertTrue(edgeJava.contains("ctx.formatFound()"));
+			assertTrue(edgeJava.contains("sb.append(\"\");"));
+			assertTrue(edgeJava.contains(" unclosed ") && edgeJava.contains("{tail"));
+			assertFalse(edgeJava.contains("package "));
+		}
+		finally {
+			gVfs.tool.genPackage = origPkg;
+		}
+
+		// 3) writeText on disk when parent ancestor is an existing regular file -> IOException at L 399-400!
+		java.nio.file.Path tmpBlockDir = java.nio.file.Files.createTempDirectory("err-msg-mkdir-fail");
+		try {
+			java.nio.file.Path blockerFile = tmpBlockDir.resolve("file-not-dir");
+			java.nio.file.Files.write(blockerFile, new byte[] { 1 });
+			java.lang.reflect.Method writeText = ErrorMessagesCompiler.class.getDeclaredMethod(
+				"writeText", Tool.class, String.class, String.class);
+			writeText.setAccessible(true);
+			Tool diskTool = new Tool();
+			diskTool.removeListeners();
+			try {
+				writeText.invoke(null, diskTool, blockerFile.resolve("sub/Out.java").toString(), "// test");
+				fail("Expected IOException when parent directory cannot be created");
+			}
+			catch (java.lang.reflect.InvocationTargetException ite) {
+				assertTrue("Expected IOException cause, got: " + ite.getCause(), ite.getCause() instanceof IOException);
+				assertTrue(ite.getCause().getMessage().contains("Cannot create parent directory"));
+			}
+			// Rootless VFS path (parent == "" at L 389)
+			Tool vfsOnlyTool = new Tool();
+			vfsOnlyTool.removeListeners();
+			MemoryToolFileSystem vfsOnlyFs = MemoryToolFileSystem.builder().build();
+			vfsOnlyTool.setFileSystem(vfsOnlyFs);
+			writeText.invoke(null, vfsOnlyTool, "Rootless.java", "// ok");
+			assertTrue(vfsOnlyFs.exists("Rootless.java"));
+			assertEquals("// ok", vfsOnlyFs.readText("Rootless.java"));
+		}
+		finally {
+			java.nio.file.Files.deleteIfExists(tmpBlockDir.resolve("file-not-dir"));
+			java.nio.file.Files.deleteIfExists(tmpBlockDir);
+		}
+
+		// 4) verifyEntryWitness with empty witnessLine (L 438) & unclosed quote with trailing backslash (L 475, 477)
+		ATN isolated = new ATNDeserializer().deserialize(
+			ATNSerializationCache.getSerializedChars(gVfs, gVfs.atn, Arrays.asList(gVfs.getRuleNames())));
+		long[] budget = new long[] { ErrorMessagesCompiler.MAX_TOTAL_WITNESS_REPLAY_STEPS };
+		int stmtIdx = gVfs.getRule("stmt").index;
+		int semiType = gVfs.getTokenType("';'");
+		ErrorMessagesParser.ParsedEntry emptyWit = new ErrorMessagesParser.ParsedEntry(
+			14, stmtIdx, null, 0, -1, "match", semiType, null, 0, Token.INVALID_TYPE, "", "m");
+		emptyWit.matchedStates.add(Integer.valueOf(-999));
+		assertFalse(ErrorMessagesCompiler.verifyEntryWitness(gVfs, isolated, "/w.messages", 14, emptyWit, budget));
+
+		ErrorMessagesParser.ParsedEntry unclosedQuote = new ErrorMessagesParser.ParsedEntry(
+			15, stmtIdx, null, 0, -1, "match", semiType, null, 0, Token.INVALID_TYPE, "'unclosed\\", "m");
+		assertFalse(ErrorMessagesCompiler.verifyEntryWitness(gVfs, isolated, "/w.messages", 15, unclosedQuote, budget));
+
+		// 5) ErrorMessagesParser: blank line between header & template (L164-165!), empty parens match() (L331),
+		//    predicate fallback to all rule ATN states (L396/400), <EOF> token spec (L447), and g.atn == null (L451)
+		String blankAndPredMsg =
+			"stmt @ match() on <EOF>\n" +
+			"\n" +
+			"\"missing token before EOF\"\n" +
+			"stmt @ predicate on *\n" +
+			"\"predicate failed\"\n";
+		CapturingTool epTool = new CapturingTool();
+		MemoryToolFileSystem epFs = MemoryToolFileSystem.builder().build();
+		try (Writer ew = epFs.openWriter("/ep.messages", "UTF-8")) {
+			ew.write(blankAndPredMsg);
+		}
+		epTool.setFileSystem(epFs);
+		Grammar gEp = loadGrammar(epTool, "grammar EpEdge;\nprog : stmt EOF ;\nstmt : ID '=' ID ';' ;\nID : [a-z]+ ;\n");
+		List<ErrorSiteEnumerator.ErrorSite> epSites = ErrorSiteEnumerator.enumerate(gEp);
+		List<ErrorMessagesParser.ParsedEntry> parsed = ErrorMessagesParser.parseAndValidate(
+			gEp, "/ep.messages", epSites, false);
+		assertNotNull("Expected valid parse with blank line and predicate fallback, errors=" + epTool.errors, parsed);
+		assertEquals(2, parsed.size());
+		assertEquals(Token.EOF, parsed.get(0).offendingTokenType);
+		assertFalse(parsed.get(1).matchedStates.isEmpty());
+
+		// resolveTokenSpec with g.atn == null (L451) & ErrorMessagesCompiler target == null (L96) & witnessLine == null (L438)
+		ATN savedEpAtn = gEp.atn;
+		try {
+			gEp.atn = null;
+			assertEquals(Token.INVALID_TYPE, ErrorMessagesParser.resolveTokenSpec(gEp, "ID"));
+		}
+		finally {
+			gEp.atn = savedEpAtn;
+		}
+		ErrorMessagesParser.ParsedEntry nullWit = new ErrorMessagesParser.ParsedEntry(
+			16, gEp.getRule("stmt").index, null, 0, -1, "match", gEp.getTokenType("';'"), null, 0, Token.INVALID_TYPE, null, "m");
+		assertFalse(ErrorMessagesCompiler.verifyEntryWitness(gEp, isolated, "/w.messages", 16, nullWit, budget));
+	}
+
+	@Test
+	public void testErrorMessagesCompilerPass4Branches() throws Exception {
+		// 1) L153 (require_full_coverage=true with 100% covered -> no error!) & L389 (VFS path with empty parent)
+		CapturingTool covTool = new CapturingTool();
+		MemoryToolFileSystem vfs = MemoryToolFileSystem.builder().build();
+		try (Writer w = vfs.openWriter("/full.messages", "UTF-8")) {
+			w.write("r @ match('a') on *\n\"expected a\"\n");
+		}
+		covTool.setFileSystem(vfs);
+		covTool.compile_error_messages = "/full.messages";
+		covTool.require_full_coverage = true;
+		covTool.outputDirectory = "";
+		Grammar gFull = loadGrammar(covTool, "grammar FullCov;\nr : 'a' ;\n");
+		ErrorMessagesCompiler.compileMessagesIfRequested(gFull);
+		assertTrue("100% coverage with require_full_coverage must emit zero errors: " + covTool.errors,
+			covTool.errors.isEmpty());
+
+		// L389 writeText with VFS path having no parent directory ("bare.java")
+		java.lang.reflect.Method writeText = ErrorMessagesCompiler.class.getDeclaredMethod(
+			"writeText", Tool.class, String.class, String.class);
+		writeText.setAccessible(true);
+		writeText.invoke(null, covTool, "bare.java", "// bare");
+		assertTrue(vfs.exists("bare.java"));
+		assertEquals("// bare", vfs.readText("bare.java"));
+
+		// L399 writeText with fs==null: existing parent dir AND brand-new nested parent dir
+		CapturingTool hostTool = new CapturingTool();
+		Path tmpDir = Files.createTempDirectory("err-msg-p4-");
+		try {
+			writeText.invoke(null, hostTool, tmpDir.resolve("existing.java").toString(), "// exists");
+			writeText.invoke(null, hostTool, tmpDir.resolve("nested/sub/created.java").toString(), "// nested");
+			assertTrue(Files.exists(tmpDir.resolve("nested/sub/created.java")));
+		}
+		finally {
+			Files.deleteIfExists(tmpDir.resolve("nested/sub/created.java"));
+			Files.deleteIfExists(tmpDir.resolve("nested/sub"));
+			Files.deleteIfExists(tmpDir.resolve("nested"));
+			Files.deleteIfExists(tmpDir.resolve("existing.java"));
+			Files.deleteIfExists(tmpDir);
+		}
+
+		// L423 verifyEntryWitness with entry.startRuleIndex < 0 AND g.atn.ruleToStartState.length == 0
+		ATN isolated = new ATNDeserializer().deserialize(
+			ATNSerializationCache.getSerializedChars(gFull, gFull.atn, Arrays.asList(gFull.getRuleNames())));
+		ErrorMessagesParser.ParsedEntry negStart = new ErrorMessagesParser.ParsedEntry(
+			1, gFull.getRule("r").index, null, 0, -1, "match", gFull.getTokenType("'a'"),
+			null, 0, Token.INVALID_TYPE, "EOF", "msg");
+		negStart.matchedStates.add(Integer.valueOf(0));
+		org.antlr.v4.runtime.atn.RuleStartState[] savedStarts = gFull.atn.ruleToStartState;
+		try {
+			gFull.atn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[0];
+			assertFalse(ErrorMessagesCompiler.verifyEntryWitness(
+				gFull, isolated, "/full.messages", 1, negStart, new long[] { 100L }));
+		}
+		finally {
+			gFull.atn.ruleToStartState = savedStarts;
+		}
+	}
+
+	@Test
+	public void testIter4SurgicalErrorMessagesBranches() throws Exception {
+		// 1) ErrorMessagesCompiler L153: checkMessagesFile via processAnalysisCommands with
+		//    require_full_coverage=true (100% covered) AND require_full_coverage=false!
+		CapturingTool checkFullTool = new CapturingTool();
+		MemoryToolFileSystem vfs = MemoryToolFileSystem.builder().build();
+		try (Writer w = vfs.openWriter("/full.messages", "UTF-8")) {
+			w.write("r @ match('a') on *\n\"expected a\"\n");
+		}
+		checkFullTool.setFileSystem(vfs);
+		checkFullTool.check_error_messages = "/full.messages";
+		checkFullTool.require_full_coverage = true;
+		Grammar gFull = loadGrammar(checkFullTool, "grammar FullCheckCov;\nr : 'a' ;\n");
+		ErrorMessagesCompiler.processAnalysisCommands(gFull);
+		assertTrue("100% check coverage must emit zero errors: " + checkFullTool.errors,
+			checkFullTool.errors.isEmpty());
+		checkFullTool.require_full_coverage = false;
+		ErrorMessagesCompiler.processAnalysisCommands(gFull);
+		assertTrue(checkFullTool.errors.isEmpty());
+
+		// 2) ErrorMessagesCompiler L96 (target == null when language option is unknown AFTER ATN build!),
+		//    L389 (fs.parent returns null AND empty string ""), and L399 (bare File getParentFile == null)
+		CapturingTool nullTargetTool = new CapturingTool();
+		nullTargetTool.setFileSystem(vfs);
+		nullTargetTool.compile_error_messages = "/full.messages";
+		Grammar gNullTarget = loadGrammar(nullTargetTool, "grammar NullTgtErr;\nr : 'a' ;\n");
+		gNullTarget.ast.setOption("language",
+			new org.antlr.v4.tool.ast.GrammarAST(
+				new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.ID, "NoSuchLangXYZ")));
+		ErrorMessagesCompiler.compileMessagesIfRequested(gNullTarget);
+		assertFalse("Unknown target language must record CANNOT_CREATE_TARGET_GENERATOR error",
+			nullTargetTool.errors.isEmpty());
+		assertTrue("Expected CANNOT_CREATE_TARGET_GENERATOR in errors: " + nullTargetTool.errors,
+			nullTargetTool.errors.toString().contains("CANNOT_CREATE_TARGET_GENERATOR"));
+		assertTrue(vfs.exists("NullTgtErrErrorMessages.java"));
+
+		for (final String parentVal : new String[] { null, "" }) {
+			ToolFileSystem customParentFs = new ToolFileSystem() {
+				@Override public boolean exists(String p) { return vfs.exists(p); }
+				@Override public boolean isDirectory(String p) { return vfs.isDirectory(p); }
+				@Override public String toAbsolutePath(String p) { return p; }
+				@Override public String resolve(String b, String c) { return vfs.resolve(b, c); }
+				@Override public String parent(String p) { return parentVal; }
+				@Override public String fileName(String p) { return vfs.fileName(p); }
+				@Override public void createDirectories(String p) throws IOException { vfs.createDirectories(p); }
+				@Override public InputStream openInputStream(String p) throws IOException { return vfs.openInputStream(p); }
+				@Override public OutputStream openOutputStream(String p) throws IOException { return vfs.openOutputStream(p); }
+				@Override public Writer openWriter(String p, String enc) throws IOException { return vfs.openWriter("/" + p, enc); }
+			};
+			CapturingTool npTool = new CapturingTool();
+			npTool.setFileSystem(customParentFs);
+			java.lang.reflect.Method writeText = ErrorMessagesCompiler.class.getDeclaredMethod(
+				"writeText", Tool.class, String.class, String.class);
+			writeText.setAccessible(true);
+			writeText.invoke(null, npTool, "rootonly.messages", "// root");
+			assertTrue(vfs.exists("/rootonly.messages"));
+		}
+
+		// L399 host writeText with bare relative filename (parent == null) cleaned up immediately in finally
+		java.lang.reflect.Method writeTextM = ErrorMessagesCompiler.class.getDeclaredMethod(
+			"writeText", Tool.class, String.class, String.class);
+		writeTextM.setAccessible(true);
+		String bareName = "antlr4-iter4-bare-" + System.nanoTime() + "-" + BARE_FILE_SEQ.incrementAndGet() + ".tmp";
+		File bareFile = new File(bareName);
+		try {
+			writeTextM.invoke(null, new CapturingTool(), bareName, "// bare");
+			assertTrue(bareFile.isFile());
+			assertEquals("// bare", new String(Files.readAllBytes(bareFile.toPath()), StandardCharsets.UTF_8));
+		}
+		finally {
+			Files.deleteIfExists(bareFile.toPath());
+		}
+
+		// 3) ErrorMessagesParser L396 (unwanted/predicate fallback AND non-unwanted/predicate empty match),
+		//    L400 (null slot in atn.states during predicate fallback), and L443 (unknown altLabel -> returns 0)
+		CapturingTool epTool = new CapturingTool();
+		MemoryToolFileSystem epFs = MemoryToolFileSystem.builder().build();
+		try (Writer w = epFs.openWriter("/unwanted.messages", "UTF-8")) {
+			w.write("stmt @ unwanted on *\n\"unexpected token\"\n");
+			w.write("stmt @ predicate on *\n\"predicate failed\"\n");
+		}
+		epTool.setFileSystem(epFs);
+		Grammar gEp = loadGrammar(epTool,
+			"grammar EpUnwanted;\nprog : stmt EOF ;\nstmt : ID '=' ID ';' #assign | ID ';' #expr ;\nID : [a-z]+ ;\nZ : 'z' ;\n");
+		List<ErrorSiteEnumerator.ErrorSite> sites = ErrorSiteEnumerator.enumerate(gEp);
+		gEp.atn.states.add(null);
+		try {
+			// Pass empty sites so matchedStates stays empty and triggers L396-402 fallback (including st == null at L400!)
+			List<ErrorMessagesParser.ParsedEntry> entries =
+				ErrorMessagesParser.parseAndValidate(gEp, "/unwanted.messages",
+					Collections.<ErrorSiteEnumerator.ErrorSite>emptyList(), false);
+			assertNotNull("Expected unwanted + predicate fallback entries, errors=" + epTool.errors, entries);
+			assertEquals(2, entries.size());
+			assertFalse(entries.get(0).matchedStates.isEmpty());
+			assertFalse(entries.get(1).matchedStates.isEmpty());
+		}
+		finally {
+			gEp.atn.states.remove(gEp.atn.states.size() - 1);
+		}
+
+		// siteKind="no_viable_alt" on a 1-alt rule matching 0 sites -> L396 false branch!
+		try (Writer w = epFs.openWriter("/nomatch.messages", "UTF-8")) {
+			w.write("r @ no_viable_alt on *\n\"unreachable nva\"\n");
+		}
+		Grammar gOneAlt = loadGrammar(epTool, "grammar OneAltEp;\nr : 'a' ;\n");
+		assertNull(ErrorMessagesParser.parseAndValidate(
+			gOneAlt, "/nomatch.messages", ErrorSiteEnumerator.enumerate(gOneAlt), false));
+
+		// Unknown alt label returns error (hits resolveAltNumber with missing label -> L443)
+		try (Writer w = epFs.openWriter("/badalt.messages", "UTF-8")) {
+			w.write("stmt#noSuchAlt @ match(';') on *\n\"bad alt\"\n");
+		}
+		List<ErrorMessagesParser.ParsedEntry> badAlt =
+			ErrorMessagesParser.parseAndValidate(gEp, "/badalt.messages", sites, false);
+		assertNull(badAlt);
+		assertFalse(epTool.errors.isEmpty());
 	}
 }

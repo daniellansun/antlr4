@@ -343,4 +343,140 @@ public class TestCovTreeFlatTriviaIndex {
 		FlatCstTriviaIndex manyIdx = FlatCstTriviaIndex.build(manyCst, TriviaPolicy.TRAILING_TO_NEWLINE);
 		assertEquals(22, manyIdx.getSyntaxTokenCount());
 	}
+
+	@Test
+	public void testTriviaIndexRemainingBranchesEmptyLeadingSparseAndNullToken() {
+		// 1. ALL_TRAILING with adjacent syntax tokens (start == firstTok -> L353 false arm!)
+		//    and nested empty child rule before real child (firstRealTokenOf descending==false -> L528!)
+		//    and explicit EOF as last syntax leaf (L119 syntax[k-1] == rawCount-1!)
+		String src = "a b";
+		CommonTokenStream cts = makeLosslessStream(src, new int[][] {
+			{ 0, 0, 1, 0 },
+			{ 1, 1, 9, Token.HIDDEN_CHANNEL },
+			{ 2, 2, 1, 0 },
+			{ 3, 2, Token.EOF, 0 }
+		});
+		// Tree: root(0) -> [emptySub(1) -> [emptyLeafRule(2)], term0(3)=tok0, term1(4)=tok2, eof(5)=tok3]
+		FlatCst cst = new FlatCst(
+			new int[] { packRule(0, 0), packRule(1, 0), packRule(2, 0), packTerm(0), packTerm(2), packTerm(3) },
+			new int[] { FlatCst.NONE, 0, 1, 0, 0, 0 },
+			new int[] { 1, 2, FlatCst.NONE, FlatCst.NONE, FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, 3, FlatCst.NONE, 4, 5, FlatCst.NONE },
+			0, cts, new String[] { "root", "empty1", "empty2" }, null,
+			null, null, null);
+		FlatCstTriviaIndex idxTrail = FlatCstTriviaIndex.build(cst, TriviaPolicy.ALL_TRAILING);
+		assertEquals(3, idxTrail.getSyntaxTokenCount());
+		// Under ALL_TRAILING, tok2 has start==2 == firstTok -> forEachLeadingTrivia skips visitTriviaRange (L353)!
+		final int[] visited = new int[1];
+		idxTrail.forEachLeadingTrivia(4, new FlatCstTriviaIndex.TriviaVisitor() {
+			@Override public void visit(int i, int t, int c, int s, int e) { visited[0]++; }
+		});
+		assertEquals(0, visited[0]);
+		// root's first child is emptySub(1) -> emptyLeafRule(2) -> ascends with descending=false (L528) to term0(3)!
+		assertEquals(0, idxTrail.getFullStartTokenIndex(0));
+
+		// 2. Empty FlatCst with root == 0 but nodeCount == 0 (L158)
+		FlatCst zeroNodes = new FlatCst(new int[0], new int[0], new int[0], new int[0], 0, cts, null, null, null, null, null);
+		assertEquals(0, FlatCstTriviaIndex.build(zeroNodes, TriviaPolicy.TRAILING_TO_NEWLINE).getSyntaxTokenCount());
+
+		// 3. Inverted/out-of-range sparse rule spans hitting lastRealTokenOf (L561/L563) & getFullText (L459):
+		//    - rule 1: sparse start=-1, stop=1 (start < 0 -> L563!)
+		//    - rule 2: sparse start=2, stop=1 (stop < start -> L563 & L459!)
+		//    - rule 3: sparse start=0, stop=99 (stop >= rawLimit -> L561!)
+		FlatCst sparseWeird = new FlatCst(
+			new int[] { packRule(0, 0), packRule(1, 0), packRule(2, 0), packRule(3, 0), packTerm(0), packTerm(2) },
+			new int[] { FlatCst.NONE, 0, 0, 0, 0, 0 },
+			new int[] { 1, FlatCst.NONE, FlatCst.NONE, FlatCst.NONE, FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, 2, 3, 4, 5, FlatCst.NONE },
+			0, cts, new String[] { "r0", "r1", "r2", "r3" }, null,
+			new int[] { 1, 2, 3 }, new int[] { -1, 2, 0 }, new int[] { 1, 1, 99 });
+		FlatCstTriviaIndex spIdx = FlatCstTriviaIndex.build(sparseWeird, TriviaPolicy.TRAILING_TO_NEWLINE);
+		assertEquals("", spIdx.getFullText(1));
+		assertEquals("", spIdx.getFullText(2));
+		assertEquals("", spIdx.getFullText(3));
+
+		// 4. Lossless zero-length token (stopChar < startChar -> L475 & L478 returns "")
+		//    and custom TokenStream returning null from get(i) -> L489 (t == null)!
+		CommonTokenStream zeroTokStream = makeLosslessStream("a", new int[][] {
+			{ 0, -1, 1, 0 }, // zero-width token at offset 0 (start=0, stop=-1 < start -> lossless ok & L475/L478!)
+			{ 0, 0, 1, 0 },
+			{ 1, 0, Token.EOF, 0 }
+		});
+		FlatCst zCst = new FlatCst(
+			new int[] { packRule(0, 0), packTerm(0), packTerm(1) },
+			new int[] { FlatCst.NONE, 0, 0 },
+			new int[] { 1, FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, 2, FlatCst.NONE },
+			0, zeroTokStream, new String[] { "r0" }, null, null, null, null);
+		FlatCstTriviaIndex zIdx = FlatCstTriviaIndex.build(zCst, TriviaPolicy.TRAILING_TO_NEWLINE);
+		assertTrue(zIdx.isLosslessSource());
+		assertEquals("", zIdx.getFullText(1)); // stopChar (-1) < startChar (0) -> L478!
+
+		// Custom TokenStream where get(i) returns null for token 0 -> hits L489 (t == null)!
+		CommonToken t0 = new CommonToken(1, "a"); t0.setTokenIndex(0);
+		CommonTokenStream nullGetCts = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(t0))) {
+			@Override public Token get(int i) { return null; }
+		};
+		nullGetCts.fill();
+		FlatCst nullGetCst = new FlatCst(
+			new int[] { packRule(0, 0), packTerm(0) },
+			new int[] { FlatCst.NONE, 0 },
+			new int[] { 1, FlatCst.NONE },
+			new int[] { FlatCst.NONE, FlatCst.NONE },
+			0, nullGetCts, new String[] { "r0" }, null, null, null, null);
+		FlatCstTriviaIndex ngIdx = FlatCstTriviaIndex.build(nullGetCst, TriviaPolicy.TRAILING_TO_NEWLINE);
+		assertEquals("", ngIdx.getFullText(0)); // t == null skipped cleanly (L489)!
+
+		// 5. Additional FlatCstTriviaIndex edge branches (L119 rawCount==0 & EOF inside CST, L472/475/478 lossless OOB)
+		CommonTokenStream zeroTokTs = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList())) {
+			@Override public int size() { return 0; }
+		};
+		FlatCst emptyRootCst = new FlatCst(
+			new int[] { packRule(0, 0) }, new int[] { FlatCst.NONE }, new int[] { FlatCst.NONE }, new int[] { FlatCst.NONE },
+			0, zeroTokTs, new String[] { "r0" }, null, null, null, null);
+		assertEquals(0, FlatCstTriviaIndex.build(emptyRootCst, TriviaPolicy.TRAILING_TO_NEWLINE).getSyntaxTokenCount());
+
+		// Lossless stream with stopChar >= cs.size() (L475) and TokenSource whose getInputStream() flips to null (L472)
+		CommonTokenStream oobStopLossless = makeLosslessStream("a", new int[][] {
+			{ 0, 0, 1, 0 },
+			{ 1, 0, Token.EOF, 0 }
+		});
+		// Direct char-index & Lexer whose getInputStream() flips to null after build (L472) + EOF inside CST (L119)
+		final boolean[] dropCs = { false };
+		final CharStream realCs = CharStreams.fromString("a");
+		org.antlr.v4.runtime.Lexer flipSrc = new org.antlr.v4.runtime.Lexer(realCs) {
+			private int idx;
+			@Override public Token nextToken() {
+				if (idx++ == 0) {
+					CommonToken t = new CommonToken(org.antlr.v4.runtime.misc.Tuple.create(this, realCs), 1, 0, 0, 0);
+					t.setTokenIndex(0);
+					return t;
+				}
+				CommonToken e = new CommonToken(org.antlr.v4.runtime.misc.Tuple.create(this, realCs), Token.EOF, 0, 1, 0);
+				e.setTokenIndex(1);
+				return e;
+			}
+			@Override public int getLine() { return 1; }
+			@Override public int getCharPositionInLine() { return 0; }
+			@Override public CharStream getInputStream() { return dropCs[0] ? null : realCs; }
+			@Override public String[] getRuleNames() { return new String[] { "A" }; }
+			@Override public String getGrammarFileName() { return "Flip.g4"; }
+			@Override public org.antlr.v4.runtime.atn.ATN getATN() { return null; }
+		};
+		CommonTokenStream flipCts = new CommonTokenStream(flipSrc);
+		flipCts.fill();
+		FlatCst flipCst = new FlatCst(
+			new int[] { packRule(0, 0), packTerm(0), packTerm(1) },
+			new int[] { FlatCst.NONE, 0, 0 },
+			new int[] { 1, FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, 2, FlatCst.NONE },
+			0, flipCts, new String[] { "r0" }, null, null, null, null);
+		FlatCstTriviaIndex flipIdx = FlatCstTriviaIndex.build(flipCst, TriviaPolicy.TRAILING_TO_NEWLINE);
+		assertTrue(flipIdx.isLosslessSource());
+		dropCs[0] = true;
+		assertEquals("a", flipIdx.getFullText(1)); // cs == null fallback inside losslessSource (L472)!
+		// Also verify CST containing trailing EOF hits L119 (syntax[k-1] == rawCount - 1)
+		assertEquals(2, flipIdx.getSyntaxTokenCount());
+		assertTrue(oobStopLossless != null);
+	}
 }

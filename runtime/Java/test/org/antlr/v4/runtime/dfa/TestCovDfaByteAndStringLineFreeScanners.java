@@ -371,4 +371,136 @@ public class TestCovDfaByteAndStringLineFreeScanners {
 				6L << 32, new long[16], new LexerATNSimulator(noKwDfa.atnStartState.atn),
 				FlatLexerTable.packPageParams(0, 16, flagsAll, -1) | Integer.MIN_VALUE)));
 	}
+
+	@Test
+	public void testLineFreeCoordinateOverflowExclusionSingleFlagAndEdgeBranches() {
+		ATN atn = buildKeywordAtn();
+		DFA dfa = atn.modeToDFA[0];
+		int flagsAll = FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE;
+		int flagsSkip = FlatLexerTable.FLAG_SKIP_ELIGIBLE;
+		long wsSpTab = charMask(' ', '\t');
+		long wsNoCr = charMask(' ', '\t', '\n');
+		long wsFull = charMask(' ', '\t', '\r', '\n');
+		int hidEmit = ((TOK_HID + 1) << 2) | 1;
+
+		FlatLexerTable dirTbl = buildRichTable(dfa, true, true, wsSpTab, true, 0L, -1, true, 0, false, true);
+		FlatLexerTable compTbl = buildRichTable(dfa, false, false, wsNoCr, false, 0L, -1, true, 0, false, false);
+		FlatLexerTable genTbl = buildRichTable(dfa, true, false, 0L, true, wsNoCr, 1, false, hidEmit, false, false);
+		FlatLexerTable genSpaceTab = buildRichTable(dfa, true, true, wsSpTab, true, 0L, -1, true, 0, false, true);
+
+		// 1. Line-free coordinate overflow (len >= 1 << 24 with !safeCoords because limit >= 1 << 24)
+		//    across ALL 3 dispatch tiers on BOTH FlatLexerByteLineFreeScanner and FlatLexerLineFreeScanner!
+		int bigLen = (1 << 24) + 2;
+		byte[] bigBytes = new byte[bigLen];
+		Arrays.fill(bigBytes, (byte) 'a');
+		bigBytes[0] = ';'; // token 0 has len=1 with !safeCoords (FALSE branch); token 1 has len=(1<<24)+1 (STOP_OVERFLOW)!
+		String bigStr = new String(bigBytes, StandardCharsets.ISO_8859_1);
+		long[] out = new long[16];
+		int pSkip = FlatLexerTable.packPageParams(0, 16, flagsAll, 0);
+		int pEmit = FlatLexerTable.packPageParams(0, 16, flagsAll, -1);
+
+		// DirectSpaceTab byte & String
+		long bDir = FlatLexerByteLineFreeScanner.scanPage(dirTbl, bigBytes, ((long) bigLen) << 32, out, new LexerATNSimulator(atn), pSkip);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(bDir));
+		assertEquals(1, DfaTestHelpers.countOf(bDir));
+		long sDir = FlatLexerLineFreeScanner.scanPage(dirTbl, bigStr, out, 0, new LexerATNSimulator(atn), pSkip);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(sDir));
+		assertEquals(1, DfaTestHelpers.countOf(sDir));
+
+		// CompressedExt byte & String (direct helper exercises FlatLexerLineFreeScanner.scanChunkCompressedExt even when USE_CHAR_CHUNK == true!)
+		long bComp = FlatLexerByteLineFreeScanner.scanPage(compTbl, bigBytes, ((long) bigLen) << 32, out, new LexerATNSimulator(atn), pSkip);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(bComp));
+		assertEquals(1, DfaTestHelpers.countOf(bComp));
+		int compHeader = (pSkip & 0x7FFFF000) | (pSkip & 0xFFF) | FlatLexerTable.CHUNK_LINE_FREE
+			| ((compTbl.resolveFastModeByte(flagsAll, pSkip & 0xFFF) & 0x7) << 8);
+		long sComp = FlatLexerLineFreeScanner.scanPageCompressedExtDirect(compTbl, bigStr, out, 0, new LexerATNSimulator(atn), compHeader);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(sComp));
+		assertEquals(1, DfaTestHelpers.countOf(sComp));
+
+		// General byte & String
+		long bGen = FlatLexerByteLineFreeScanner.scanPage(genTbl, bigBytes, ((long) bigLen) << 32, out, new LexerATNSimulator(atn), pEmit);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(bGen));
+		assertEquals(1, DfaTestHelpers.countOf(bGen));
+		long sGen = FlatLexerLineFreeScanner.scanPage(genTbl, bigStr, out, 0, new LexerATNSimulator(atn), pEmit);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(sGen));
+		assertEquals(1, DfaTestHelpers.countOf(sGen));
+
+		// Also cover FlatLexerTableSupport & FlatLexerByteScanner handleComplexToken line-free STOP_OVERFLOW (len >= 1 << 24)!
+		// Token 1 is '@' + (1<<24) 'a's -> walkCompressed returns acceptPos = 1 + (1<<24) -> len >= 1<<24!
+		bigBytes[0] = '@';
+		String bigAtStr = new String(bigBytes, StandardCharsets.ISO_8859_1);
+		long sComplexOv = FlatLexerTableSupport.handleComplexToken(
+			compTbl, bigAtStr, out, new LexerATNSimulator(atn),
+			(0L << 32) | FlatLexerTable.CHUNK_LINE_FREE | (flagsAll << 12) | 1,
+			FlatLexerTableSupport.encodeComplexInput(compTbl.startTrans['@'], ((long) bigLen << 32) | 4L));
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(sComplexOv));
+		long bComplexOv = FlatLexerByteScanner.handleComplexToken(
+			compTbl, bigBytes, out, new LexerATNSimulator(atn),
+			((long) bigLen) << 32,
+			FlatLexerTable.CHUNK_LINE_FREE | (flagsAll << 12) | 1,
+			FlatLexerTableSupport.encodeComplexInput(compTbl.startTrans['@'], ((long) bigLen << 32) | 4L));
+		assertEquals(FlatLexerTable.STOP_OVERFLOW, DfaTestHelpers.stopOf(bComplexOv));
+
+		// 2. safeBit bounds (pos > limit), zero-capacity outLimit (outOff == outLimit), CR-not-free leading bail,
+		//    KIND_CHANNEL with !hiddenEligible / matching keepChannel, and General leadingSpaceTabOnly trailing spaces to EOF!
+		int zeroOut = FlatLexerTable.packPageParams(0, 0, flagsAll, 0);
+		assertEquals(0, DfaTestHelpers.countOf(
+			FlatLexerByteLineFreeScanner.scanPage(compTbl, new byte[] { ';' }, (1L << 32) | 5L, out, new LexerATNSimulator(atn), pSkip)));
+		assertEquals(0, DfaTestHelpers.countOf(
+			FlatLexerLineFreeScanner.scanPage(compTbl, ";", out, 5, new LexerATNSimulator(atn), pSkip)));
+		assertEquals(0, DfaTestHelpers.countOf(
+			FlatLexerByteLineFreeScanner.scanPage(compTbl, new byte[] { ';' }, 1L << 32, out, new LexerATNSimulator(atn), zeroOut)));
+
+		// Leading ' ' followed by '\r' (extCrFree == false), '\n' at start, single ' ' at EOF, #hid with !hiddenEligible and keepChannel=0/1
+		assertLineFreeParity(compTbl, " \r; \n; ", flagsSkip, 0);
+		assertLineFreeParity(compTbl, "#hid;", flagsSkip, 0);
+		assertLineFreeParity(compTbl, "#hid", flagsAll, 0); // acceptPos == limit && !eofErr
+		assertLineFreeParity(genTbl, " \r; \n; #hid;", flagsSkip, 0);
+		assertLineFreeParity(genTbl, "#hid", flagsAll, 0);
+		// General leadingSpaceTabOnly (keepChannel=-1 with skip-only space/tab): trailing spaces hit skipSpaceTab < 0!
+		assertLineFreeParity(genSpaceTab, "   \t  ", flagsAll, -1);
+
+		// 3. FlatLexerLineFreeScanner exclusion self-loop with ONLY FLAG_LF_SELF_LOOP (no CR) vs ONLY FLAG_CR_SELF_LOOP (no LF)
+		FlatLexerTable lfOnlyExcl = buildRichTable(dfa, true, true, wsSpTab, true, 0L, -1, true, 0, false, true);
+		lfOnlyExcl.stateMeta[8] = FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR;
+		long lo8LfOnly = ~((1L << '"') | (1L << '\r'));
+		lfOnlyExcl.selfMasks[lfOnlyExcl.selfMasks.length - 1 - 8] =
+			FlatLexerExclusionScanner.extractExclusionStops(lo8LfOnly, ~0L) | FlatLexerExclusionScanner.DESC_NON_ASCII;
+		assertLineFreeParity(lfOnlyExcl, "\"a\rb\" \"a\nb\";", flagsAll, 0);
+		FlatLexerTable crOnlyExcl = buildRichTable(dfa, true, true, wsSpTab, true, 0L, -1, true, 0, false, true);
+		crOnlyExcl.stateMeta[8] = FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR;
+		long lo8CrOnly = ~((1L << '"') | (1L << '\n'));
+		crOnlyExcl.selfMasks[crOnlyExcl.selfMasks.length - 1 - 8] =
+			FlatLexerExclusionScanner.extractExclusionStops(lo8CrOnly, ~0L) | FlatLexerExclusionScanner.DESC_NON_ASCII;
+		assertLineFreeParity(crOnlyExcl, "\"a\nb\" \"a\rb\";", flagsAll, 0);
+		// General compressed with fastSkipLo != 0 & fastHiddenLo != 0
+		FlatLexerTable genFull = buildRichTable(dfa, false, false, wsFull, true, 0L, -1, true, 0, false, true);
+		assertLineFreeParity(genFull, " \t; %skip", flagsSkip, -1);
+
+		// 4. Remaining line-free precision branches:
+		//    - wsNoCr with extCrFree == true + " \r;" (hits c == '\r' && extCrFree == true in Byte & String CompressedExt/General!)
+		//    - KIND_CHANNEL with channel == 0 == keepChannel (hits ch != keepChannel FALSE in CompressedExt/General!)
+		//    - General compressed leadingSpaceTabOnly (direct=false, spaceTabOnly=true) hits sr >= 0L TRUE & FALSE (L608!)
+		//    - Negative pos with limit < pos (-2L << 32 | -1) hits pos >= 0 FALSE in ByteLineFree safeBit safely!
+		FlatLexerTable compCrTrue = buildRichTable(dfa, false, false, wsNoCr, true, 0L, -1, true, 0, false, true);
+		FlatLexerTable genCrTrue = buildRichTable(dfa, true, false, 0L, true, wsNoCr, 1, true, hidEmit, false, true);
+		assertLineFreeParity(compCrTrue, " \r; \n;", flagsAll, 0);
+		assertLineFreeParity(genCrTrue, " \r; \n;", flagsAll, 0);
+		assertLineFreeParity(genCrTrue, " \r; \n;", flagsAll, -1);
+		// Channel 0 token '#abc' with keepChannel == 0 -> ch == keepChannel -> falls through to complex token!
+		FlatLexerTable ch0Comp = buildRichTable(dfa, false, false, wsFull, true, 0L, -1, true, 0, false, true);
+		ch0Comp.stateMeta[6] = DfaTestHelpers.metaChannel(TOK_HID, 0, FlatLexerTable.FLAG_EOF_ERROR);
+		assertLineFreeParity(ch0Comp, "#abc;", flagsAll, 0);
+		FlatLexerTable ch0Gen = buildRichTable(dfa, true, false, 0L, true, wsFull, 1, true, hidEmit, false, true);
+		ch0Gen.stateMeta[6] = DfaTestHelpers.metaChannel(TOK_HID, 0, FlatLexerTable.FLAG_EOF_ERROR);
+		assertLineFreeParity(ch0Gen, "#abc;", flagsAll, 0);
+		// Compressed (direct=false) + spaceTabOnly=true -> dispatches to General WITH CHUNK_LEADING_SPACE_TAB!
+		FlatLexerTable compSpaceTabGen = buildRichTable(dfa, false, true, wsSpTab, true, 0L, -1, true, 0, false, true);
+		assertLineFreeParity(compSpaceTabGen, "  \t ;", flagsAll, 0);
+		assertLineFreeParity(compSpaceTabGen, "  \t  ", flagsAll, 0);
+		// Negative pos with limit < pos (-2L << 32 | (-1 & 0xFFFFFFFFL)) -> pos >= 0 FALSE, immediate STOP_EOF!
+		long negPosRes = FlatLexerByteLineFreeScanner.scanPage(dirTbl, new byte[0], (-2L << 32) | 0xFFFFFFFFL,
+			out, new LexerATNSimulator(atn), pSkip);
+		assertEquals(FlatLexerTable.STOP_EOF, DfaTestHelpers.stopOf(negPosRes));
+	}
 }

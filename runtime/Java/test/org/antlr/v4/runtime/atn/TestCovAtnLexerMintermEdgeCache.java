@@ -9,7 +9,10 @@ package org.antlr.v4.runtime.atn;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.dfa.StaticLexerDfaSupport;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
+
+import java.lang.reflect.Method;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -342,5 +345,294 @@ public class TestCovAtnLexerMintermEdgeCache {
 		assertEquals(0, aotMt.mintermOfBmp(128));
 		assertEquals(1, aotMt.mintermOfBmp(256));
 		assertEquals(2, aotMt.mintermOfBmp(0x10000));
+	}
+
+	@Test(timeout = 15000)
+	public void testMintermsOverflowTrailingSegmentKeywordRuleSimLimitsAndGetSlow() throws Exception {
+		// 1. LexerModeMintermsBuilder L81-82: hit cls == MAX_MINTERMS (65535) EXACTLY on trailing segment [0x20000..MAX_CODE_POINT]!
+		//    Classes 0..2 are {}, {LF}, {CR}; 16 binary-encoded SetTransitions over [0x1001..0x1000+65532] yield
+		//    65532 distinct non-zero signatures (classes 3..65534); RangeTransition(0x20000, MAX_CODE_POINT) creates
+		//    class 65535 right on the trailing segment -> L82 return null!
+		ATNTestHelpers.AtnBuilder mb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState mStart = mb.mode("OVER");
+		RuleStartState rOver = mb.lexerRule(0, 1);
+		ATNTestHelpers.eps(mStart, rOver);
+		int baseCp = 0x1000;
+		int limitX = LexerModeMinterms.MAX_MINTERMS - 3; // 65532 distinct non-zero signatures -> sigs.size == 65535!
+		for (int bit = 0; bit < 16; bit++) {
+			IntervalSet set = new IntervalSet();
+			int run = 1 << bit;
+			int step = run << 1;
+			for (int start = run; start <= limitX; start += step) {
+				int end = Math.min(limitX, start + run - 1);
+				set.add(baseCp + start, baseCp + end);
+			}
+			rOver.addTransition(new SetTransition(rOver.stopState, set));
+		}
+		ATNTestHelpers.range(rOver, rOver.stopState, 0x20000, Character.MAX_CODE_POINT);
+		ATN overAtn = mb.build();
+		for (ATNState st : overAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		assertNull(LexerModeMintermsBuilder.build(overAtn, 0));
+
+		// Also cover LexerModeMintermsBuilder L169 (RuleTransition null/oob/visited followState) & L337 (multi-interval SetTransition incl [0..MAX_CP])
+		ATNTestHelpers.AtnBuilder rb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState rm = rb.mode("R");
+		RuleStartState r0 = rb.lexerRule(0, 1);
+		RuleStartState r1 = rb.lexerRule(1, 0);
+		ATNTestHelpers.eps(rm, r0);
+		BasicState oob = new BasicState();
+		oob.stateNumber = 9999;
+		r0.addTransition(new RuleTransition(r1, 1, 0, null));
+		r0.addTransition(new RuleTransition(r1, 1, 0, oob));
+		r0.addTransition(new RuleTransition(r1, 1, 0, r0)); // already visited!
+		IntervalSet fullAndExtra = IntervalSet.of(0, Character.MAX_CODE_POINT);
+		r1.addTransition(new SetTransition(r1.stopState, fullAndExtra));
+		r1.addTransition(new RangeTransition(r1.stopState, 5, 2)); // inverted lo > hi
+		ATN rAtn = rb.build();
+		for (ATNState st : rAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		assertNotNull(LexerModeMintermsBuilder.build(rAtn, 0));
+
+		// 2. LexerModeMinterms.getSlow & LexerKeywordTable.getSlow already-populated slot paths (L174, L209)
+		AtnOptRegistry reg = rAtn.getOptRegistry();
+		Method mmSlow = LexerModeMinterms.class.getDeclaredMethod("getSlow", ATN.class, AtnOptRegistry.class, int.class);
+		mmSlow.setAccessible(true);
+		reg.publishModeMinterms(0, null); // NO_MINTERMS
+		assertNull(mmSlow.invoke(null, rAtn, reg, 0));
+		rAtn.invalidateClosureTables();
+		AtnOptRegistry reg2 = rAtn.getOptRegistry();
+		LexerModeMinterms builtMm = LexerModeMintermsBuilder.build(rAtn, 0);
+		reg2.publishModeMinterms(0, builtMm);
+		assertSame(builtMm, mmSlow.invoke(null, rAtn, reg2, 0));
+
+		Method kwSlow = LexerKeywordTable.class.getDeclaredMethod("getSlow", ATN.class, int.class);
+		kwSlow.setAccessible(true);
+		reg2.publishKeywordTable(0, null); // NO_KEYWORD_TABLE
+		assertNull(kwSlow.invoke(null, rAtn, 0));
+
+		// 3. LexerKeywordRuleSim: RULE_STOP pop worklist > MAX_SIM_CONFIGS (L321-322), depth >= MAX_RULE_CALL_DEPTH (L335),
+		//    verifyAsciiIdentifierRule nonGreedy/bad-ruleIndex/null-followState/null-fStop (L60, L73-74, L124, L140)!
+		ATNTestHelpers.AtnBuilder kb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState km = kb.mode("K");
+		RuleStartState rMain = kb.lexerRule(0, 1);
+		RuleStartState rFrag = kb.lexerRule(1, 0);
+		ATNTestHelpers.eps(km, rMain);
+		// Build a 17-level deep fragment call chain to hit cfg.depth >= MAX_RULE_CALL_DEPTH (16)
+		RuleStartState[] chain = new RuleStartState[18];
+		chain[0] = rMain;
+		chain[1] = rFrag;
+		for (int i = 2; i < chain.length; i++) {
+			chain[i] = kb.lexerRule(i, 0);
+		}
+		for (int i = 0; i < chain.length - 1; i++) {
+			chain[i].addTransition(new RuleTransition(chain[i + 1], i + 1, 0, chain[i].stopState));
+		}
+		ATNTestHelpers.atom(chain[chain.length - 1], chain[chain.length - 1].stopState, 'a');
+		ATN deepAtn = kb.build();
+		for (ATNState st : deepAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		assertFalse(LexerKeywordRuleSim.matchesRuleExact(deepAtn, rMain, "a", deepAtn.states.size()));
+		assertTrue(LexerKeywordRuleSim.isStrictPrefixOfRule(deepAtn, rMain, "a", deepAtn.states.size()));
+
+		// RULE_STOP pop crossing MAX_SIM_CONFIGS (256): rPop matches 'a' then branches to 260 distinct states each calling
+		// a nullable fragment rEmpty with a unique followState (creating 260 queued configs at rEmpty.stopState)!
+		ATNTestHelpers.AtnBuilder pb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState pm = pb.mode("P");
+		RuleStartState rPop = pb.lexerRule(0, 1);
+		RuleStartState rEmpty = pb.lexerRule(1, 0);
+		ATNTestHelpers.eps(pm, rPop);
+		ATNTestHelpers.eps(rEmpty, rEmpty.stopState);
+		// Put 130 distinct RuleTransitions from rPop -> rEmpty with distinct followStates:
+		// 1 (rPop) + 130 (rEmpty with ctx_i) + 130 (rEmpty.stopState with ctx_i) = 261 > 256 right inside RULE_STOP pop!
+		//Wait: 1 + 130 = 131 at rEmpty; then rEmpty->stopState adds 130 => 261? No, 128 calls:
+		// 1 (rPop) + 128 (rEmpty) + 128 (rEmpty.stopState) = 257 > 256! Wait: 127 calls gives 1 + 127 + 127 = 255 (<= 256),
+		// then the 2nd RULE_STOP pop adds followState_0 (256) and followState_1 (257 > MAX_SIM_CONFIGS -> hits L321-322!!)!
+		for (int i = 0; i < 127; i++) {
+			BasicState fol = pb.basic(0);
+			rPop.addTransition(new RuleTransition(rEmpty, 1, 0, fol));
+			ATNTestHelpers.eps(fol, rPop.stopState);
+		}
+		ATN popAtn = pb.build();
+		for (ATNState st : popAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		assertFalse(LexerKeywordRuleSim.matchesRuleExact(popAtn, rPop, "a", popAtn.states.size()));
+
+		// verifyAsciiIdentifierRule negative checks: nonGreedy decision, null followState, bad ruleIndex, null ruleToStopState
+		ATNTestHelpers.AtnBuilder vb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState vm = vb.mode("V");
+		RuleStartState rNg = vb.lexerRule(0, 1);
+		BasicBlockStartState ngBlk = vb.block(0);
+		ngBlk.nonGreedy = true;
+		ATNTestHelpers.eps(vm, rNg);
+		ATNTestHelpers.eps(rNg, ngBlk);
+		ATNTestHelpers.atom(ngBlk, rNg.stopState, 'a');
+		ATN ngAtn = vb.build();
+		for (ATNState st : ngAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(ngAtn, rNg, ngAtn.states.size()));
+
+		ATNTestHelpers.AtnBuilder fb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState fm = fb.mode("F");
+		RuleStartState rBadCall = fb.lexerRule(0, 1);
+		RuleStartState rCallee = fb.lexerRule(1, 0);
+		ATNTestHelpers.eps(fm, rBadCall);
+		rBadCall.addTransition(new RuleTransition(rCallee, 1, 0, null)); // null followState!
+		ATN fAtn = fb.build();
+		for (ATNState st : fAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(fAtn, rBadCall, fAtn.states.size()));
+		assertFalse(LexerKeywordRuleSim.matchesRuleExact(fAtn, rBadCall, "a", fAtn.states.size()));
+
+		// Fragment RULE_STOP with negative ruleIndex hits L73-74
+		ATNTestHelpers.AtnBuilder nb = ATNTestHelpers.AtnBuilder.lexer(8);
+		TokensStartState nm = nb.mode("N");
+		RuleStartState rCaller = nb.lexerRule(0, 1);
+		RuleStartState rSub = nb.lexerRule(1, 0);
+		BasicState afterSub = nb.basic(0);
+		ATNTestHelpers.eps(nm, rCaller);
+		rCaller.addTransition(new RuleTransition(rSub, 1, 0, afterSub));
+		ATNTestHelpers.atom(rSub, rSub.stopState, 'a');
+		ATNTestHelpers.atom(afterSub, rCaller.stopState, 'b');
+		ATN nAtn = nb.build();
+		for (ATNState st : nAtn.states) {
+			if (st != null) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					st.addOptimizedTransition(st.transition(i));
+				}
+				st.freezeOptimizedTransitions();
+			}
+		}
+		rSub.stopState.ruleIndex = -1;
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(nAtn, rCaller, nAtn.states.size()));
+		// Restore ruleIndex, clear ruleToStopState[1] = null -> exercises fStop == null branch (L140)!
+		rSub.stopState.ruleIndex = 1;
+		nAtn.ruleToStopState[1] = null;
+		assertTrue(LexerKeywordRuleSim.verifyAsciiIdentifierRule(nAtn, rCaller, nAtn.states.size()));
+	}
+
+	@Test
+	public void mintermsBuilderSegmentsNullSetsAndEdgeCacheResizeAndBridgeGuards() throws Exception {
+		// 1. LexerModeMintermsBuilder.buildTables direct segment edge cases:
+		//    segHi[0] < pStart (L198-199), cur >= segCount while pos <= pEnd (L203),
+		//    firstSmp < segCount with segHi < BMP_LIMIT (L260-261)
+		Class<?>[] btSig = new Class<?>[] { int.class, int[].class, int[].class, int[].class, int.class };
+		LexerModeMinterms mt1 = (LexerModeMinterms) ReflectTestSupport.invokeStatic(
+			LexerModeMintermsBuilder.class, "buildTables", btSig,
+			2, new int[] { -2, 0, 0 }, new int[] { -1, 0xFFFF, 0x100 }, new int[] { 0, 0, 1 }, 3);
+		assertNotNull(mt1);
+		LexerModeMinterms mtShort = (LexerModeMinterms) ReflectTestSupport.invokeStatic(
+			LexerModeMintermsBuilder.class, "buildTables", btSig,
+			1, new int[] { 0 }, new int[] { 100 }, new int[] { 0 }, 1);
+		assertNotNull(mtShort);
+
+		// 2. LexerModeMintermsBuilder.EventCollector: RangeTransition (from > to, full 0..MAX_CODE_POINT -> L320),
+		//    SetTransition (set == null -> L327-328, full single interval -> L337), NotSetTransition (set == null -> L349-350)
+		Class<?> ecCls = Class.forName("org.antlr.v4.runtime.atn.LexerModeMintermsBuilder$EventCollector");
+		Object ec = ReflectTestSupport.newInstance(ecCls, new Class<?>[0]);
+		Class<?>[] addSig = new Class<?>[] { Transition.class };
+		BasicState tgt = new BasicState();
+		ReflectTestSupport.invoke(ec, "addTransition", addSig, new RangeTransition(tgt, 20, 10)); // lo > hi
+		ReflectTestSupport.invoke(ec, "addTransition", addSig, new RangeTransition(tgt, 0, LexerModeMinterms.MAX_CODE_POINT)); // full range
+		SetTransition nullSet = new SetTransition(tgt, IntervalSet.of('a'));
+		ReflectTestSupport.setField(nullSet, "set", null);
+		ReflectTestSupport.invoke(ec, "addTransition", addSig, nullSet); // L327-328
+		ReflectTestSupport.invoke(ec, "addTransition", addSig, new SetTransition(tgt, IntervalSet.of(0, LexerModeMinterms.MAX_CODE_POINT))); // L337
+		NotSetTransition nullNotSet = new NotSetTransition(tgt, IntervalSet.of('a'));
+		ReflectTestSupport.setField(nullNotSet, "set", null);
+		ReflectTestSupport.invoke(ec, "addTransition", addSig, nullNotSet); // L349-350
+		assertEquals(0, ((Integer) ReflectTestSupport.getField(ec, "eventCount")).intValue());
+
+		// 3. LexerMintermEdgeCache: rows growth clamp to MAX_DENSE_STATES (L174-175), selfLoopRow sn < 0 / >= len (L189),
+		//    scanIntsSelfLoop when mintermCount > MAX_DENSE_MINTERMS (L285), getByMinterm sn >= MAX_DENSE_STATES (L425),
+		//    resolveMode non-lexer / null modeToStartState (L334), bridge null/no-reg guards (L468, L566, L604-697)
+		ATNTestHelpers.AtnBuilder lb = ATNTestHelpers.AtnBuilder.lexer(0x10FFFF);
+		TokensStartState ms = lb.mode("M");
+		RuleStartState r0 = lb.lexerRule(0, 1);
+		ATNTestHelpers.eps(ms, r0);
+		r0.addTransition(new RangeTransition(r0.stopState, 0x00C0, 0x00FF));
+		ATN lexAtn = lb.build();
+		DFA dfa = lexAtn.modeToDFA[0];
+		LexerModeMinterms mm = LexerModeMintermsBuilder.build(lexAtn, 0);
+		assertNotNull(mm);
+		LexerMintermEdgeCache cache = new LexerMintermEdgeCache(mm, dfa, null, dfa.getClearEpoch());
+		int maxDense = (Integer) ReflectTestSupport.getStaticField(LexerMintermEdgeCache.class, "MAX_DENSE_STATES");
+		ReflectTestSupport.setField(cache, "rows", new DFAState[3][]); // 3 << k exceeds maxDense (4096) -> clamps at L175!
+		DFAState hiState = new DFAState(dfa, new ATNConfigSet().clone(true));
+		hiState.stateNumber = maxDense - 1;
+		dfa.states.put(hiState, hiState);
+		assertEquals(LexerMintermEdgeCache.PUT_INSERTED, cache.putStatus(hiState, 0x00C5, hiState));
+		assertEquals(maxDense, ((DFAState[][]) ReflectTestSupport.getField(cache, "rows")).length);
+		// selfLoopRow with sn < 0 and sn >= rows.length (L189)
+		DFAState negState = new DFAState(dfa, new ATNConfigSet().clone(true));
+		negState.stateNumber = -1;
+		assertEquals(0, cache.scanBmpSelfLoop("\u00C5", 0, 1, negState));
+		DFAState hugeState = new DFAState(dfa, new ATNConfigSet().clone(true));
+		hugeState.stateNumber = maxDense + 5;
+		assertEquals(0, cache.scanBmpSelfLoop("\u00C5", 0, 1, hugeState));
+		assertNull(cache.getByMinterm(hugeState, 0)); // L425 sn >= MAX_DENSE_STATES
+
+		// scanIntsSelfLoop when mintermCount > MAX_DENSE_MINTERMS (L285)
+		LexerMintermEdgeCache wideCache = new LexerMintermEdgeCache(mm, dfa, null, dfa.getClearEpoch());
+		ReflectTestSupport.setField(wideCache, "mintermCount", Integer.valueOf(500));
+		assertEquals(0, wideCache.scanIntsSelfLoop(new int[] { 0x00C5 }, 0, 1, hiState));
+
+		// resolveMode with non-lexer ATN and null modeToStartState (L334)
+		ATN parserAtn = ATNTestHelpers.buildParserAorB();
+		TokensStartState fakeTs = new TokensStartState();
+		fakeTs.atn = parserAtn;
+		DFA fakeParserModeDfa = new DFA(fakeTs, 0);
+		assertEquals(-1, LexerMintermEdgeCache.resolveMode(fakeParserModeDfa));
+
+		// Bridge null / dropped optRegistry guards (L468, L566, L607-608, L668, L670, L697)
+		lexAtn.optRegistry = null;
+		assertFalse(LexerMintermEdgeCache.publishNonAsciiSidecar(dfa, null)); // L468 reg == null
+		assertNull(LexerMintermEdgeCache.publishAotLexerTable(dfa, 0, null)); // L608 reg == null
+		assertFalse(LexerMintermEdgeCache.publishAotNonAsciiSidecar(null, 0, null)); // L668 dfa == null
+		assertFalse(LexerMintermEdgeCache.publishAotNonAsciiSidecar(dfa, 0, null)); // L670 reg == null
+		assertNull(LexerMintermEdgeCache.publishAotLexerTableAndSidecar(dfa, 0, null, null)); // L697 reg == null
+
+		DFA nullStartDfa = new DFA(ms, 0);
+		ReflectTestSupport.setField(nullStartDfa, "atnStartState", null);
+		assertNull(LexerMintermEdgeCache.getAotLexerSource(nullStartDfa)); // L566
+		assertNull(LexerMintermEdgeCache.publishAotLexerTable(nullStartDfa, 0, null)); // L607
+		assertFalse(LexerMintermEdgeCache.publishAotNonAsciiSidecar(nullStartDfa, 0, null)); // L668
+		assertNull(LexerMintermEdgeCache.publishAotLexerTableAndSidecar(nullStartDfa, 0, null, null)); // L697
 	}
 }

@@ -57,6 +57,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -204,8 +205,8 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 	@Test
 	public void testTextEditAndEditMapValidationMappingAndApply() {
 		// TextEdit.of validation & accessors
-		try { TextEdit.of(-1, 0, "x"); fail(); } catch (IllegalArgumentException expected) {}
-		try { TextEdit.of(3, 2, "x"); fail(); } catch (IllegalArgumentException expected) {}
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.of(-1, 0, "x"));
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.of(3, 2, "x"));
 		TextEdit e1 = TextEdit.of(1, 3, "a\uD83D\uDE00"); // 2 code points
 		assertEquals(1, e1.getOldStart());
 		assertEquals(3, e1.getOldEnd());
@@ -231,23 +232,17 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		assertEquals(TextEdit.of(1, 2, "Z"), conv);
 		TextEdit convEdges = TextEdit.fromUtf16Offsets(docWithEmoji, 0, 4, "");
 		assertEquals(TextEdit.of(0, 3, ""), convEdges);
-		try { TextEdit.fromUtf16Offsets(docWithEmoji, -1, 1, "a"); fail(); } catch (IllegalArgumentException expected) {}
-		try { TextEdit.fromUtf16Offsets(docWithEmoji, 3, 1, "a"); fail(); } catch (IllegalArgumentException expected) {}
-		try { TextEdit.fromUtf16Offsets(docWithEmoji, 0, 5, "a"); fail(); } catch (IllegalArgumentException expected) {}
-		try { TextEdit.fromUtf16Offsets(docWithEmoji, 2, 3, "a"); fail(); } catch (IllegalArgumentException expected) {}
-		try { TextEdit.fromUtf16Offsets(docWithEmoji, 0, 2, "a"); fail(); } catch (IllegalArgumentException expected) {}
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.fromUtf16Offsets(docWithEmoji, -1, 1, "a"));
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.fromUtf16Offsets(docWithEmoji, 3, 1, "a"));
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.fromUtf16Offsets(docWithEmoji, 0, 5, "a"));
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.fromUtf16Offsets(docWithEmoji, 2, 3, "a"));
+		assertThrows(IllegalArgumentException.class, () -> TextEdit.fromUtf16Offsets(docWithEmoji, 0, 2, "a"));
 
 		// EditMap.build validation
-		try { EditMap.build(-1, Collections.<TextEdit>emptyList()); fail(); } catch (IllegalArgumentException expected) {}
-		try { EditMap.single(2, TextEdit.of(1, 3, "x")); fail(); } catch (IllegalArgumentException expected) {}
-		try {
-			EditMap.build(10, Arrays.asList(TextEdit.of(2, 5, "a"), TextEdit.of(4, 6, "b")));
-			fail();
-		} catch (IllegalArgumentException expected) {}
-		try {
-			EditMap.build(10, Arrays.asList(TextEdit.of(3, 3, "a"), TextEdit.of(3, 3, "b")));
-			fail();
-		} catch (IllegalArgumentException expected) {}
+		assertThrows(IllegalArgumentException.class, () -> EditMap.build(-1, Collections.<TextEdit>emptyList()));
+		assertThrows(IllegalArgumentException.class, () -> EditMap.single(2, TextEdit.of(1, 3, "x")));
+		assertThrows(IllegalArgumentException.class, () -> EditMap.build(10, Arrays.asList(TextEdit.of(2, 5, "a"), TextEdit.of(4, 6, "b"))));
+		assertThrows(IllegalArgumentException.class, () -> EditMap.build(10, Arrays.asList(TextEdit.of(3, 3, "a"), TextEdit.of(3, 3, "b"))));
 		// Int overflow on ne > MAX_VALUE and totalNew > MAX_VALUE
 		try {
 			EditMap.single(Integer.MAX_VALUE, TextEdit.of(Integer.MAX_VALUE, Integer.MAX_VALUE, "x"));
@@ -462,7 +457,7 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		assertEquals(Lexer.DEFAULT_TOKEN_CHANNEL, empty.rawTokenChannel(-1));
 		assertEquals(cs.size(), empty.rawTokenStartChar(-1));
 		assertEquals(cs.size() - 1, empty.rawTokenStopChar(-1));
-		try { empty.get(0); fail(); } catch (IndexOutOfBoundsException expected) {}
+		assertThrows(IndexOutOfBoundsException.class, () -> empty.get(0));
 
 		// 3-segment stream: seg0=[WS(0), ID(1,"a")], seg1=[WS(2), ID(3,"b")], seg2=[ID(4,"c"), EOF(5)]
 		TokenSegment t0 = new TokenSegment(
@@ -521,8 +516,8 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		assertEquals(3, stream.get(0, 2).size());
 		assertEquals("", stream.getText(Interval.of(4, 2)));
 		assertTrue(stream.getText(Interval.of(0, 5)).contains("EXPLICIT_A"));
-		try { stream.get(-1); fail(); } catch (IndexOutOfBoundsException expected) {}
-		try { stream.get(6); fail(); } catch (IndexOutOfBoundsException expected) {}
+		assertThrows(IndexOutOfBoundsException.class, () -> stream.get(-1));
+		assertThrows(IndexOutOfBoundsException.class, () -> stream.get(6));
 	}
 
 	@Test
@@ -659,6 +654,38 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		assertFalse(impRes.incrementalUsed);
 	}
 
+	private static void setSegEntry(int[] types, int[] chans, int[] starts, int[] stops,
+									int idx, int type, int chan, int start, int stop) {
+		types[idx] = type;
+		chans[idx] = chan;
+		starts[idx] = start;
+		stops[idx] = stop;
+	}
+
+	private static CommonToken indexedTok(int type, String text, int chan, int start, int stop, int idx) {
+		CommonToken t = new CommonToken(type, text);
+		t.setChannel(chan);
+		t.setStartIndex(start);
+		t.setStopIndex(stop);
+		t.setTokenIndex(idx);
+		return t;
+	}
+
+	private static Lexer stubLexer(final ATN atn, CharStream cs, final String ruleName, final String grammarFile) {
+		return new Lexer(cs) {
+			{ setInterpreter(new LexerATNSimulator(this, atn)); }
+			@Override public String[] getRuleNames() { return new String[] { ruleName }; }
+			@Override public String getGrammarFileName() { return grammarFile; }
+			@Override public ATN getATN() { return atn; }
+		};
+	}
+
+	private static void addStates(ATN atn, int ruleIndex, ATNState... states) {
+		for (ATNState st : states) {
+			addState(atn, st, ruleIndex);
+		}
+	}
+
 	@Test
 	public void testGreenTriviaPackerIncrementalAndGenericEdgePaths() {
 		// 1. Incremental path: > 16 trivia (overflows scratch), newline stop, invalid channel/width/type, EOF, OOB
@@ -672,13 +699,13 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		int[] starts = new int[n];
 		int[] stops = new int[n];
 		for (int i = 0; i < 18; i++) {
-			types[i] = T_WS; chans[i] = Lexer.HIDDEN; starts[i] = i; stops[i] = i;
+			setSegEntry(types, chans, starts, stops, i, T_WS, Lexer.HIDDEN, i, i);
 		}
-		types[18] = T_ID; chans[18] = 0; starts[18] = 18; stops[18] = 18; // "x"
-		types[19] = T_WS; chans[19] = Lexer.HIDDEN; starts[19] = 19; stops[19] = 19; // ' '
-		types[20] = T_WS; chans[20] = Lexer.HIDDEN; starts[20] = 20; stops[20] = 20; // '\n' -> stops trailing!
-		types[21] = T_ID; chans[21] = 0; starts[21] = 22; stops[21] = 22; // "y"
-		types[22] = Token.EOF; chans[22] = 0; starts[22] = -1; stops[22] = -1;
+		setSegEntry(types, chans, starts, stops, 18, T_ID, 0, 18, 18); // "x"
+		setSegEntry(types, chans, starts, stops, 19, T_WS, Lexer.HIDDEN, 19, 19); // ' '
+		setSegEntry(types, chans, starts, stops, 20, T_WS, Lexer.HIDDEN, 20, 20); // '\n'
+		setSegEntry(types, chans, starts, stops, 21, T_ID, 0, 22, 22); // "y"
+		setSegEntry(types, chans, starts, stops, 22, Token.EOF, 0, -1, -1);
 
 		IncrementalTokenStream inc = new IncrementalTokenStream(
 			cs, new ListTokenSource(Collections.<Token>emptyList()),
@@ -716,13 +743,13 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		assertFalse(badCst.getRootSlab().hasFlag(1, GreenSlab.FLAG_HAS_TRIVIA));
 
 		// 2. Generic TokenStream path: negative syntaxTokIdx, lazy LA(2), input == null (tokenContainsNewline), > scratch
-		List<Token> genToks = new ArrayList<Token>();
-		CommonToken t0 = new CommonToken(T_ID, "a"); t0.setStartIndex(0); t0.setStopIndex(0); t0.setTokenIndex(0);
-		CommonToken t1 = new CommonToken(T_WS, "\n"); t1.setChannel(Lexer.HIDDEN); t1.setStartIndex(1); t1.setStopIndex(1); t1.setTokenIndex(1);
-		CommonToken t2 = new CommonToken(T_WS, " "); t2.setChannel(Lexer.HIDDEN); t2.setStartIndex(2); t2.setStopIndex(2); t2.setTokenIndex(2);
-		CommonToken t3 = new CommonToken(T_ID, "b"); t3.setStartIndex(3); t3.setStopIndex(3); t3.setTokenIndex(3);
-		CommonToken t4 = new CommonToken(Token.EOF, "<EOF>"); t4.setStartIndex(-1); t4.setStopIndex(-1); t4.setTokenIndex(4);
-		genToks.addAll(Arrays.asList(t0, t1, t2, t3, t4));
+		CommonToken t0 = indexedTok(T_ID, "a", 0, 0, 0, 0);
+		List<Token> genToks = Arrays.<Token>asList(
+			t0,
+			indexedTok(T_WS, "\n", Lexer.HIDDEN, 1, 1, 1),
+			indexedTok(T_WS, " ", Lexer.HIDDEN, 2, 2, 2),
+			indexedTok(T_ID, "b", 0, 3, 3, 3),
+			indexedTok(Token.EOF, "<EOF>", 0, -1, -1, 4));
 		CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(genToks));
 		cts.LA(1); // fetch only first token so trailEnd >= total triggers lazy LA(2)!
 
@@ -740,5 +767,176 @@ public class TestCovRuntimeCoreIncrementalEditsAndLexer {
 		bGen.exitRule(4);
 		GreenCst genCst = bGen.finish(CharStreams.fromString("a\n b"), new String[] { "r0" });
 		assertEquals(4L, genCst.getLiveNodeCount());
+
+		// 3. GreenTriviaPacker L110 & L114: trailEnd >= total with syntaxTokIdx != stream.index() and loop exit at trailEnd == total
+		CommonTokenStream shortCts = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_ID, "x"))));
+		shortCts.fill();
+		GreenCstBuilder bTr = new GreenCstBuilder();
+		bTr.enterRule(0, 1, 0);
+		CommonTokenStream oneTokCts = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(t0))) {
+			@Override public int size() { return 1; }
+		};
+		oneTokCts.fill();
+		oneTokCts.seek(1);
+		assertEquals(1, GreenTriviaPacker.appendGenericToken(bTr, oneTokCts, CharStreams.fromString("a"), 0, 0, false, 0, smallScratch, meta4));
+		bTr.exitRule(1);
+		bTr.abort();
+	}
+
+	@Test
+	public void testEarlyEofLexerIncrementalInterpreterAndThreeArgReuse() {
+		// 4. IncrementalLexerSession L512-513 & L517: lexer emitting early Token.EOF (-> type(EOF)) before editOldStart!
+		ATN earlyEofAtn = new ATN(ATNType.LEXER, 4);
+		TokensStartState eTs = new TokensStartState();
+		addState(earlyEofAtn, eTs, -1);
+		RuleStartState er0 = new RuleStartState();
+		BasicState em0 = new BasicState();
+		BasicState ea0 = new BasicState();
+		RuleStopState es0 = new RuleStopState();
+		er0.stopState = es0;
+		addStates(earlyEofAtn, 0, er0, em0, ea0, es0);
+		eTs.addTransition(new EpsilonTransition(er0));
+		er0.addTransition(new AtomTransition(em0, 'z'));
+		em0.addTransition(new ActionTransition(ea0, 0, 0, false));
+		ea0.addTransition(new EpsilonTransition(es0));
+		earlyEofAtn.ruleToStartState = new RuleStartState[] { er0 };
+		earlyEofAtn.ruleToStopState = new RuleStopState[] { es0 };
+		earlyEofAtn.ruleToTokenType = new int[] { 1 };
+		earlyEofAtn.lexerActions = new LexerAction[] {
+			new org.antlr.v4.runtime.atn.LexerTypeAction(Token.EOF)
+		};
+		earlyEofAtn.defineMode("DEFAULT_MODE", eTs);
+		earlyEofAtn.clearDFA();
+		Lexer earlyEofLex = stubLexer(earlyEofAtn, CharStreams.fromString("zabcdef"), "Z", "Early.g4");
+		IncrementalLexerSession earlySess = new IncrementalLexerSession(earlyEofLex);
+		LexResult initEarly = earlySess.lexInitial(CharStreams.fromString("zabcdef"));
+		assertEquals(1, initEarly.totalTokenCount);
+		EditMap lateEdit = EditMap.single(7, TextEdit.of(4, 5, "X"));
+		LexResult afterEarly = earlySess.applyEdits(CharStreams.fromString("zabcXef"), lateEdit);
+		assertEquals(1, afterEarly.totalTokenCount);
+
+		// 5. IncrementalTokenStream L316 & L329: negative lookahead past start (idx < 0) on LA & LT
+		assertEquals(Token.EOF, initEarly.tokenStream.LA(-5));
+		assertNull(initEarly.tokenStream.LT(-5));
+
+		// 6. IncrementalParserInterpreter L271-272 & L333
+		ATN precFailAtn = new ATN(ATNType.PARSER, 1);
+		RuleStartState pfStart = new RuleStartState();
+		pfStart.isPrecedenceRule = true;
+		BasicState pfMid = new BasicState();
+		RuleStopState pfStop = new RuleStopState();
+		pfStart.stopState = pfStop;
+		addStates(precFailAtn, 0, pfStart, pfMid, pfStop);
+		pfStart.addTransition(new org.antlr.v4.runtime.atn.PrecedencePredicateTransition(pfMid, -1));
+		pfMid.addTransition(new AtomTransition(pfStop, 1));
+		precFailAtn.ruleToStartState = new RuleStartState[] { pfStart };
+		precFailAtn.ruleToStopState = new RuleStopState[] { pfStop };
+		ATN oneTokLexAtn = new ATN(ATNType.LEXER, 1);
+		TokensStartState oTs = new TokensStartState();
+		RuleStartState or0 = new RuleStartState();
+		RuleStopState os0 = new RuleStopState();
+		or0.stopState = os0;
+		addState(oneTokLexAtn, oTs, -1);
+		addStates(oneTokLexAtn, 0, or0, os0);
+		oTs.addTransition(new EpsilonTransition(or0));
+		or0.addTransition(new AtomTransition(os0, 'a'));
+		oneTokLexAtn.ruleToStartState = new RuleStartState[] { or0 };
+		oneTokLexAtn.ruleToStopState = new RuleStopState[] { os0 };
+		oneTokLexAtn.ruleToTokenType = new int[] { 1 };
+		oneTokLexAtn.defineMode("DEFAULT_MODE", oTs);
+		oneTokLexAtn.clearDFA();
+		Lexer pfLex = stubLexer(oneTokLexAtn, CharStreams.fromString("a"), "A", "Pf.g4");
+		IncrementalParserInterpreter pfInterp = new IncrementalParserInterpreter(
+			"Pf.g4", VocabularyImpl.EMPTY_VOCABULARY, new String[] { "p" }, precFailAtn, pfLex);
+		GreenCst pfCst = pfInterp.parseInitial(CharStreams.fromString("a"), 0);
+		assertTrue(pfCst.getRootSlab().hasFlag(pfCst.getRootIndex(), GreenSlab.FLAG_HAS_ERROR));
+
+		ATN wildInsAtn = new ATN(ATNType.PARSER, 1);
+		RuleStartState wiStart = new RuleStartState();
+		BasicState wiMid = new BasicState();
+		RuleStopState wiStop = new RuleStopState();
+		wiStart.stopState = wiStop;
+		addStates(wildInsAtn, 0, wiStart, wiMid, wiStop);
+		wiStart.addTransition(new org.antlr.v4.runtime.atn.WildcardTransition(wiMid));
+		wiMid.addTransition(new AtomTransition(wiStop, Token.EOF));
+		wildInsAtn.ruleToStartState = new RuleStartState[] { wiStart };
+		wildInsAtn.ruleToStopState = new RuleStopState[] { wiStop };
+		IncrementalParserInterpreter wiInterp = new IncrementalParserInterpreter(
+			"Wi.g4", VocabularyImpl.EMPTY_VOCABULARY, new String[] { "w" }, wildInsAtn, pfLex);
+		GreenCst wiCst = wiInterp.parseInitial(CharStreams.fromString(""), 0);
+		assertTrue(wiCst.getRootSlab().hasFlag(wiCst.getRootIndex(), GreenSlab.FLAG_HAS_ERROR));
+
+		// 7. GreenCstDriverSupport L283, L217, GreenCstParserDriver L128, & IncrementalParseSession L272
+		ATN reuseAtn = new ATN(ATNType.PARSER, 1);
+		RuleStartState rs0 = new RuleStartState();
+		RuleStartState rs1 = new RuleStartState();
+		rs1.isPrecedenceRule = true;
+		org.antlr.v4.runtime.atn.BasicBlockStartState rDec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		org.antlr.v4.runtime.atn.BlockEndState rEnd = new org.antlr.v4.runtime.atn.BlockEndState();
+		RuleStopState rstop0 = new RuleStopState();
+		RuleStopState rstop1 = new RuleStopState();
+		rs0.stopState = rstop0;
+		rs1.stopState = rstop1;
+		rDec.endState = rEnd;
+		addStates(reuseAtn, 0, rs0, rstop0);
+		addStates(reuseAtn, 1, rs1, rstop1, rDec, rEnd);
+		rDec.decision = 0;
+		reuseAtn.decisionToState.add(rDec);
+		rs0.addTransition(new EpsilonTransition(rstop0));
+		rs1.addTransition(new EpsilonTransition(rDec));
+		rDec.addTransition(new AtomTransition(rEnd, 1));
+		rEnd.addTransition(new EpsilonTransition(rstop1));
+		reuseAtn.ruleToStartState = new RuleStartState[] { rs0, rs1 };
+		reuseAtn.ruleToStopState = new RuleStopState[] { rstop0, rstop1 };
+		IncrementalLexerSession rLexSess = new IncrementalLexerSession(pfLex);
+		LexResult rLex1 = rLexSess.lexInitial(CharStreams.fromString("aaaaa"));
+		org.antlr.v4.runtime.Parser rParser = new org.antlr.v4.runtime.Parser(rLex1.tokenStream) {
+			@Override public ATN getATN() { return reuseAtn; }
+			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return VocabularyImpl.EMPTY_VOCABULARY; }
+			@Override public String getGrammarFileName() { return "R.g4"; }
+		};
+		rParser.removeErrorListeners();
+		IncrementalParseSession rSess = new IncrementalParseSession(reuseAtn, rParser);
+		rParser.setInterpreter(null);
+		GreenCstParserDriver dNullSaved = GreenCstParserDriver.begin(rParser, rSess);
+		dNullSaved.end();
+		IncrementalParserATNSimulator cachedSim = rSess.getOrCreateSimulator(rParser, null);
+		rParser.setInterpreter(cachedSim);
+		GreenCstParserDriver d1 = GreenCstParserDriver.begin(rParser, rSess);
+		d1.enterRule(0, 0, -1);
+		d1.enterRecursionRule(1, 0, 0, 0);
+		for (int k = 0; k < 4; k++) {
+			d1.consume(0);
+		}
+		d1.exitRule();
+		d1.exitRule();
+		GreenCst rCst1 = d1.finish();
+		d1.end();
+		rSess.commitParse(rCst1);
+		LexResult rLex2 = rLexSess.applyEdits(
+			CharStreams.fromString("aaaaa"), EditMap.build(5, Collections.<TextEdit>emptyList()));
+		rParser.setTokenStream(rLex2.tokenStream);
+		rSess.beginIncrementalParse(rParser, rLex2.tokenStream, rLex2, false);
+		GreenCstParserDriver d2 = GreenCstParserDriver.begin(rParser, rSess);
+		d2.enterRule(0, 0, -1);
+		rSess.setNextUnattachedRawToken(3);
+		assertFalse(d2.tryReuseRule(1, 0, 0));
+		rSess.setNextUnattachedRawToken(0);
+		assertTrue(d2.tryReuseRule(1, 0, 0));
+		rParser.setErrorHandler(new org.antlr.v4.runtime.DefaultErrorStrategy() {});
+		d2.consume(0);
+		try {
+			d2.laAt(rDec.stateNumber);
+			fail("expected RecognitionException on unexpected EOF");
+		}
+		catch (org.antlr.v4.runtime.RecognitionException expected) {
+			assertEquals(Token.EOF, expected.getOffendingToken().getType());
+		}
+		d2.exitRule();
+		d2.end();
+		rSess.abortParse();
 	}
 }

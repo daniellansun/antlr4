@@ -583,4 +583,50 @@ public class TestPredDecisionTreeAndMemo {
 			targetA.predicates = savedPreds;
 		}
 	}
+
+	@Test
+	public void parserPredicateSupportNullSemZeroAllocGuardsAndCseEdgeBranches() throws Exception {
+		// 1. ParserPredicateSupport L545-546 (sc == null in isAltSafeWithoutAbsorption -> 1 L, 1 B!)
+		//    and L570 (duplicate non-identical equal SemanticContext), L513 (isEligibleForZeroAllocFallback all terms)
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		RuleStopState stop = atn.ruleToStopState[0];
+		ATNConfig nullSem = new TestLL1AndStaticAnalyzers.NullSemConfig(stop, 1, PredictionContext.EMPTY_LOCAL);
+		Class<?>[] safeSig = new Class<?>[] { ATNConfig[].class, int.class, int.class };
+		assertEquals(Boolean.FALSE, ReflectTestSupport.invokeStatic(
+			ParserPredicateSupport.class, "isAltSafeWithoutAbsorption", safeSig, new ATNConfig[] { nullSem }, 1, 1));
+
+		ATNConfig dup1 = ATNConfig.create(stop, 1, PredictionContext.EMPTY_LOCAL, new SemanticContext.Predicate(0, 1, false));
+		ATNConfig dup2 = ATNConfig.create(stop, 1, PredictionContext.EMPTY_LOCAL, new SemanticContext.Predicate(0, 1, false));
+		assertEquals(Boolean.TRUE, ReflectTestSupport.invokeStatic(
+			ParserPredicateSupport.class, "isAltSafeWithoutAbsorption", safeSig, new ATNConfig[] { dup1, dup2 }, 2, 1));
+
+		ParserATNSimulator sim = new ParserATNSimulator(atn);
+		Class<?>[] eligSig = new Class<?>[] { ParserATNSimulator.class, boolean.class, int.class, int.class, int.class };
+		assertEquals(Boolean.FALSE, ReflectTestSupport.invokeStatic(ParserPredicateSupport.class, "isEligibleForZeroAllocFallback", eligSig, sim, true, 1, 2, 2));
+		assertEquals(Boolean.FALSE, ReflectTestSupport.invokeStatic(ParserPredicateSupport.class, "isEligibleForZeroAllocFallback", eligSig, sim, false, 0, 2, 2));
+		assertEquals(Boolean.FALSE, ReflectTestSupport.invokeStatic(ParserPredicateSupport.class, "isEligibleForZeroAllocFallback", eligSig, sim, false, 1, 64, 2));
+		assertEquals(Boolean.FALSE, ReflectTestSupport.invokeStatic(ParserPredicateSupport.class, "isEligibleForZeroAllocFallback", eligSig, sim, false, 1, 2, 65));
+
+		// L235: tree.usesPureCse() && !cse.hasPurePreds; L649/651: altToPred == null / predicates == null
+		PredDecisionTree pureTree = PredDecisionTree.compile(new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(new SemanticContext.Predicate(0, 0, false), 1),
+			new DFAState.PredPrediction(new SemanticContext.Predicate(0, 1, false), 2)
+		});
+		assertNotNull(pureTree);
+		// PredicateCseSupport L157 (non-Recognizer & ParserInterpreter), L194 (stream == null && non-Parser)
+		@SuppressWarnings("unchecked")
+		ClassValue<Object> classPolicy = (ClassValue<Object>) ReflectTestSupport.getStaticField(PredicateCseSupport.class, "CLASS_POLICY");
+		Object disabledPolicy = ReflectTestSupport.getStaticField(
+			Class.forName("org.antlr.v4.runtime.atn.PredicateCseSupport$ClassPredPolicy"), "DISABLED");
+		assertSame(disabledPolicy, classPolicy.get(String.class));
+		assertSame(disabledPolicy, classPolicy.get(org.antlr.v4.runtime.ParserInterpreter.class));
+		ATN lexAtn = ATNTestHelpers.buildLexerMatchA();
+		org.antlr.v4.runtime.Lexer dummyLex = new org.antlr.v4.runtime.Lexer(org.antlr.v4.runtime.CharStreams.fromString("a")) {
+			@Override public String[] getRuleNames() { return new String[] { "A" }; }
+			@Override public String getGrammarFileName() { return "L.g4"; }
+			@Override public ATN getATN() { return lexAtn; }
+		};
+		assertNull(ReflectTestSupport.invokeStatic(PredicateCseSupport.class, "extractLexer",
+			new Class<?>[] { org.antlr.v4.runtime.Recognizer.class, TokenStream.class }, dummyLex, null));
+	}
 }

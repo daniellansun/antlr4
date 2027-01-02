@@ -15,7 +15,9 @@ import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNType;
 import org.antlr.v4.runtime.atn.ActionTransition;
 import org.antlr.v4.runtime.atn.AtomTransition;
+import org.antlr.v4.runtime.atn.BasicBlockStartState;
 import org.antlr.v4.runtime.atn.BasicState;
+import org.antlr.v4.runtime.atn.BlockEndState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.NotSetTransition;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
@@ -65,6 +67,14 @@ public class TestCovRuntimeCoreBoundedRepair {
 		new String[] { null, "'a'", "'b'", "'c'", "'d'", "';'", "'('", "')'", "'?'" },
 		new String[] { null, "A", "B", "C", "D", "SEMI", "LP", "RP", "BAD" });
 
+	private static void addStates(ATN atn, int ruleIndex, ATNState... states) {
+		for (ATNState st : states) {
+			st.stateNumber = atn.states.size();
+			st.ruleIndex = ruleIndex;
+			atn.addState(st);
+		}
+	}
+
 	/**
 	 * Builds a straight-line parser ATN:
 	 * rule 0: T_A T_B T_C T_D T_SEMI EOF
@@ -75,20 +85,13 @@ public class TestCovRuntimeCoreBoundedRepair {
 		RuleStartState r0Start = new RuleStartState();
 		RuleStopState r0Stop = new RuleStopState();
 		r0Start.stopState = r0Stop;
-		r0Start.ruleIndex = 0;
-		r0Stop.ruleIndex = 0;
-
 		BasicState sA = new BasicState();
 		BasicState sB = new BasicState();
 		BasicState sC = new BasicState();
 		BasicState sD = new BasicState();
 		BasicState sSemi = new BasicState();
 		BasicState sEof = new BasicState();
-		for (ATNState st : new ATNState[] { r0Start, sA, sB, sC, sD, sSemi, sEof, r0Stop }) {
-			st.stateNumber = atn.states.size();
-			st.ruleIndex = 0;
-			atn.addState(st);
-		}
+		addStates(atn, 0, r0Start, sA, sB, sC, sD, sSemi, sEof, r0Stop);
 		r0Start.addTransition(new EpsilonTransition(sA));
 		sA.addTransition(new AtomTransition(sB, T_A));
 		sB.addTransition(new AtomTransition(sC, T_B));
@@ -251,8 +254,9 @@ public class TestCovRuntimeCoreBoundedRepair {
 
 		// collectInsertCandidates across Atom, Range, Set, NotSet, and Wildcard transitions
 		ATN trAtn = new ATN(ATNType.PARSER, T_BAD);
-		BasicState s0 = new BasicState(); s0.stateNumber = 0; trAtn.addState(s0);
-		BasicState s1 = new BasicState(); s1.stateNumber = 1; trAtn.addState(s1);
+		BasicState s0 = new BasicState();
+		BasicState s1 = new BasicState();
+		addStates(trAtn, 0, s0, s1);
 		s0.addTransition(new AtomTransition(s1, T_A));
 		s0.addTransition(new RangeTransition(s1, T_B, T_C));
 		s0.addTransition(new SetTransition(s1, IntervalSet.of(T_D, T_SEMI)));
@@ -545,33 +549,7 @@ public class TestCovRuntimeCoreBoundedRepair {
 
 		// DecisionState (>1 transition, crossedDecision=true), recursive RuleTransition (hits MAX_RULE_DEPTH),
 		// and allow-listed live sempred (true & false)
-		ATN branchAtn = new ATN(ATNType.PARSER, T_BAD);
-		RuleStartState rs = new RuleStartState();
-		RuleStopState re = new RuleStopState();
-		rs.stopState = re;
-		org.antlr.v4.runtime.atn.BasicBlockStartState dec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
-		org.antlr.v4.runtime.atn.BlockEndState decEnd = new org.antlr.v4.runtime.atn.BlockEndState();
-		dec.endState = decEnd;
-		BasicState sTrue = new BasicState();
-		BasicState sFalse = new BasicState();
-		BasicState sAfter = new BasicState();
-		for (ATNState st : new ATNState[] { rs, dec, sTrue, sFalse, decEnd, sAfter, re }) {
-			st.stateNumber = branchAtn.states.size();
-			st.ruleIndex = 0;
-			branchAtn.addState(st);
-		}
-		dec.decision = 0;
-		branchAtn.decisionToState.add(dec);
-		rs.addTransition(new EpsilonTransition(dec));
-		dec.addTransition(new PredicateTransition(sTrue, 0, 0, false));
-		dec.addTransition(new PredicateTransition(sFalse, 0, 1, false));
-		dec.addTransition(new RuleTransition(rs, 0, 0, decEnd)); // left-recursive cycle hits MAX_RULE_DEPTH!
-		sTrue.addTransition(new AtomTransition(decEnd, T_A));
-		sFalse.addTransition(new AtomTransition(decEnd, T_B));
-		decEnd.addTransition(new AtomTransition(sAfter, T_C));
-		sAfter.addTransition(new AtomTransition(re, T_D));
-		branchAtn.ruleToStartState = new RuleStartState[] { rs };
-		branchAtn.ruleToStopState = new RuleStopState[] { re };
+		ATN branchAtn = buildBranchAtn();
 
 		final boolean[] pred0Result = new boolean[] { true };
 		CommonTokenStream brCts = new CommonTokenStream(new ListTokenSource(toks(T_C, T_D)));
@@ -645,24 +623,9 @@ public class TestCovRuntimeCoreBoundedRepair {
 		CommonTokenStream throwingCts = new CommonTokenStream(new ListTokenSource(toks(T_BAD, T_BAD, T_A, T_B, T_C, T_D, T_SEMI))) {
 			@Override public String getText(Object start, Object stop) { throw new UnsupportedOperationException("no text"); }
 		};
-		@SuppressWarnings("deprecation")
-		Parser pThrow = new Parser(throwingCts) {
-			{
-				setInterpreter(new ParserATNSimulator(this, seqAtn));
-				removeErrorListeners();
-				addErrorListener(new BaseErrorListener() {
-					@Override public <T extends Token> void syntaxError(Recognizer<T, ?> r, T sym, int l, int c, String m, RecognitionException e) {
-						errs.add(m);
-					}
-				});
-				_ctx = new ParserRuleContext();
-			}
-			@Override public String[] getTokenNames() { return new String[0]; }
-			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
-			@Override public Vocabulary getVocabulary() { return VOCAB; }
-			@Override public String getGrammarFileName() { return "Throw.g4"; }
-			@Override public ATN getATN() { return seqAtn; }
-		};
+		Parser pThrow = makeParser(seqAtn, toks(T_A), errs);
+		pThrow.setInputStream(throwingCts);
+		pThrow._ctx = new ParserRuleContext();
 		BoundedRepairErrorStrategy sThrow = new BoundedRepairErrorStrategy();
 		pThrow.setErrorHandler(sThrow);
 		pThrow.setState(1);
@@ -694,7 +657,40 @@ public class TestCovRuntimeCoreBoundedRepair {
 		pThrowLt.setErrorHandler(sThrowLt);
 		pThrowLt.setState(5);
 		assertEquals(T_SEMI, sThrowLt.recoverInline(pThrowLt).getType());
+	}
 
+	private static ATN buildBranchAtn() {
+		ATN branchAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState rs = new RuleStartState();
+		RuleStopState re = new RuleStopState();
+		rs.stopState = re;
+		org.antlr.v4.runtime.atn.BasicBlockStartState dec = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+		org.antlr.v4.runtime.atn.BlockEndState decEnd = new org.antlr.v4.runtime.atn.BlockEndState();
+		dec.endState = decEnd;
+		BasicState sTrue = new BasicState();
+		BasicState sFalse = new BasicState();
+		BasicState sAfter = new BasicState();
+		addStates(branchAtn, 0, rs, dec, sTrue, sFalse, decEnd, sAfter, re);
+		dec.decision = 0;
+		branchAtn.decisionToState.add(dec);
+		rs.addTransition(new EpsilonTransition(dec));
+		dec.addTransition(new PredicateTransition(sTrue, 0, 0, false));
+		dec.addTransition(new PredicateTransition(sFalse, 0, 1, false));
+		dec.addTransition(new RuleTransition(rs, 0, 0, decEnd)); // left-recursive cycle hits MAX_RULE_DEPTH!
+		sTrue.addTransition(new AtomTransition(decEnd, T_A));
+		sFalse.addTransition(new AtomTransition(decEnd, T_B));
+		decEnd.addTransition(new AtomTransition(sAfter, T_C));
+		sAfter.addTransition(new AtomTransition(re, T_D));
+		branchAtn.ruleToStartState = new RuleStartState[] { rs };
+		branchAtn.ruleToStopState = new RuleStopState[] { re };
+		return branchAtn;
+	}
+
+	@Test
+	public void testBoundedRepairSyncSuppressionAndBudgetExhaustion() {
+		ATN seqAtn = buildSequenceAtn(false);
+		ATN branchAtn = buildBranchAtn();
+		List<String> errs = new ArrayList<String>();
 		// sync() paths: already in errorRecoveryMode, nullable probe==0 latch (first & second), fallback super.sync
 		BoundedRepairErrorStrategy sSync = new BoundedRepairErrorStrategy();
 		Parser pSync2 = makeParser(branchAtn, toks(T_BAD, T_BAD, T_BAD), errs);
@@ -709,11 +705,11 @@ public class TestCovRuntimeCoreBoundedRepair {
 		org.antlr.v4.runtime.atn.BlockEndState nEnd = new org.antlr.v4.runtime.atn.BlockEndState();
 		BasicState nA = new BasicState();
 		RuleStopState nStop = new RuleStopState();
-		nStart.stopState = nStop; nBlk.endState = nEnd;
-		for (ATNState st : new ATNState[] { nStart, nBlk, nA, nEnd, nStop }) {
-			st.stateNumber = nullAtn.states.size(); st.ruleIndex = 0; nullAtn.addState(st);
-		}
-		nBlk.decision = 0; nullAtn.decisionToState.add(nBlk);
+		nStart.stopState = nStop;
+		nBlk.endState = nEnd;
+		addStates(nullAtn, 0, nStart, nBlk, nA, nEnd, nStop);
+		nBlk.decision = 0;
+		nullAtn.decisionToState.add(nBlk);
 		nStart.addTransition(new EpsilonTransition(nBlk));
 		nBlk.addTransition(new EpsilonTransition(nA));
 		nBlk.addTransition(new EpsilonTransition(nEnd));
@@ -790,5 +786,151 @@ public class TestCovRuntimeCoreBoundedRepair {
 		pAfterBudget.setState(1);
 		// remainingBudget <= 0 -> falls through to super.recoverInline (single-token deletion of T_BAD -> T_A!)
 		assertEquals(T_A, tinyBudget.recoverInline(pAfterBudget).getType());
+	}
+
+	@Test
+	public void testRepairSimulatorEdgeBranchesAndSearchTableKeys() {
+		// 1. AtnRepairSearchTable zero-key clamping (L193, L232), wildcard unclosedClosers (L395), candidate cap (L417)
+		PredictionContext emptyCtx = PredictionContext.EMPTY_FULL;
+		// Compute stateNum such that stateNum * 0x9E3779B9 == emptyCtx.hashCode() (mod 2^32)
+		int invGolden = 0x144CBC89; // 0x9E3779B9 * 0x144CBC89 == 1 (mod 2^32)
+		int zeroState = emptyCtx.hashCode() * invGolden;
+		PrecNode cancelPrec = new PrecNode((zeroState << 16) - 17, null);
+		assertEquals(1L, AtnRepairSearchTable.configVisitKey(zeroState, emptyCtx, cancelPrec));
+		ClosureResult emptyClosure = new ClosureResult(new SimConfig[0], 0, false, false, false);
+		SearchNode zeroNode = new SearchNode(emptyClosure, 0, 0, 0, 0, 0, 0, 0, null, 0, false, false, false, 0);
+		assertEquals(1L, AtnRepairSearchTable.stateKey(zeroNode));
+
+		ATN wildAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState wStart = new RuleStartState();
+		RuleStopState wStop = new RuleStopState();
+		wStart.stopState = wStop;
+		addStates(wildAtn, 0, wStart, wStop);
+		wStart.addTransition(new AtomTransition(wStop, Token.EOF)); // < MIN_USER_TOKEN_TYPE
+		wStart.addTransition(new WildcardTransition(wStop));
+		wildAtn.ruleToStartState = new RuleStartState[] { wStart };
+		wildAtn.ruleToStopState = new RuleStopState[] { wStop };
+		ClosureResult wildClosure = new ClosureResult(
+			new SimConfig[] { new SimConfig(wStart, emptyCtx, null, 0, false) }, 1, false, false, false);
+		DelimiterRecoveryTable dt = DelimiterRecoveryTable.builder().pair(T_LP, T_RP).build();
+		long[] unclosed = new long[] { 1L << T_RP };
+		int[] dstOne = new int[1];
+		assertEquals(1, AtnRepairSearchTable.collectInsertCandidates(wildClosure, wildAtn, null, unclosed, dt, dstOne));
+		assertEquals(T_RP, dstOne[0]);
+		int[] dstFour = new int[4];
+		assertTrue(AtnRepairSearchTable.collectInsertCandidates(wildClosure, wildAtn, null, null, dt, dstFour) >= 1);
+
+		// 2. stepToken seedCount == MAX_CONFIGS_PER_NODE (L336: 18 states x 2 T_A edges = 36 > 32)
+		// & closeRuleStop work-queue saturation tail == 128 (L366) & non-RuleStartState RuleTransition target (L485)
+		ATN fanAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState fStart = new RuleStartState();
+		RuleStopState fStop = new RuleStopState();
+		fStart.stopState = fStop;
+		BasicState fAfter = new BasicState();
+		addStates(fanAtn, 0, fStart, fStop, fAfter);
+		fAfter.addTransition(new AtomTransition(fStop, T_B));
+		for (int i = 0; i < 18; i++) {
+			BasicState br = new BasicState();
+			addStates(fanAtn, 0, br);
+			fStart.addTransition(new EpsilonTransition(br));
+			br.addTransition(new AtomTransition(fAfter, T_A));
+			br.addTransition(new AtomTransition(fAfter, T_A));
+		}
+		fanAtn.ruleToStartState = new RuleStartState[] { fStart };
+		fanAtn.ruleToStopState = new RuleStopState[] { fStop };
+		Parser pFan = makeParser(fanAtn, toks(T_BAD, T_A, T_B), null);
+		pFan.setState(0);
+		assertEquals(1, AtnRepairSimulator.findRepair(pFan, dt, false, 1, 2, 64, 64, new int[1]).deleteCount);
+
+		// Work queue overflow inside closeRuleStop (128 epsilon edges -> RuleStopState returning via callSite)
+		ATN qAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState qr0 = new RuleStartState();
+		RuleStopState qe0 = new RuleStopState();
+		RuleStartState qr1 = new RuleStartState();
+		RuleStopState qe1 = new RuleStopState();
+		BasicState callSite = new BasicState();
+		BasicState follow = new BasicState();
+		BasicState nonRuleTarget = new BasicState();
+		qr0.stopState = qe0;
+		qr1.stopState = qe1;
+		addStates(qAtn, 0, qr0, qe0, callSite, follow);
+		addStates(qAtn, 1, qr1, qe1, nonRuleTarget);
+		RuleTransition rtCall = new RuleTransition(qr1, 1, 0, follow);
+		callSite.addTransition(rtCall);
+		qr0.addTransition(new EpsilonTransition(callSite));
+		for (int i = 0; i < 127; i++) {
+			BasicState pad = new BasicState();
+			addStates(qAtn, 1, pad);
+			qr1.addTransition(new EpsilonTransition(pad));
+		}
+		qr1.addTransition(new EpsilonTransition(qe1));
+		follow.addTransition(new AtomTransition(qe0, T_B));
+		qAtn.ruleToStartState = new RuleStartState[] { qr0, qr1 };
+		qAtn.ruleToStopState = new RuleStopState[] { qe0, qe1 };
+		Parser pQ = makeParser(qAtn, toks(T_B), null);
+		pQ._ctx = new ParserRuleContext(new ParserRuleContext(null, -1), callSite.stateNumber);
+		pQ.setState(qr1.stateNumber);
+		int[] qExpanded = new int[1];
+		assertNull(AtnRepairSimulator.findRepair(pQ, dt, false, 1, 1, 16, 16, qExpanded));
+		assertEquals(0, qExpanded[0]);
+		// Non-RuleStartState target on RuleTransition (L485 false branch)
+		rtCall.target = nonRuleTarget;
+		nonRuleTarget.addTransition(new AtomTransition(qe1, T_A));
+		pQ._ctx = new ParserRuleContext();
+		pQ.setState(qr0.stateNumber);
+		int[] nrExpanded = new int[1];
+		AtnRepairSimulator.RepairPlan nrPlan = AtnRepairSimulator.findRepair(pQ, dt, false, 1, 1, 16, 16, nrExpanded);
+		assertNotNull(nrPlan);
+		assertEquals(0, nrPlan.deleteCount);
+		assertEquals(1, nrPlan.insertCount);
+		assertEquals(T_A, nrPlan.insertTypes[0]);
+		assertTrue(nrExpanded[0] > 0);
+		// Out-of-bounds returnState (L428)
+		follow.stateNumber = 999;
+		pQ._ctx = new ParserRuleContext(new ParserRuleContext(null, -1), callSite.stateNumber);
+		pQ.setState(qe1.stateNumber);
+		assertNull(AtnRepairSimulator.findRepair(pQ, dt, false, 1, 2, 16, 16, new int[1]));
+		follow.stateNumber = -2;
+		assertNull(AtnRepairSimulator.findRepair(pQ, dt, false, 1, 2, 16, 16, new int[1]));
+
+		// 3. Deterministic VISIT_UPDATE (L109: two equal-editCount paths to same state, 2nd strictly cheaper!)
+		// + crossedDecision & non-straight-line in expandInserts (L285) + MAX_VISITED_ENTRIES saturation (L109)
+		ATN updAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState uStart = new RuleStartState();
+		BasicBlockStartState uDec = new BasicBlockStartState();
+		BlockEndState uEnd = new BlockEndState();
+		BasicState uMid1 = new BasicState();
+		BasicState uMid2 = new BasicState();
+		BasicState uJoin = new BasicState();
+		RuleStopState uStop = new RuleStopState();
+		uStart.stopState = uStop;
+		uDec.endState = uEnd;
+		addStates(updAtn, 0, uStart, uDec, uMid1, uMid2, uJoin, uEnd, uStop);
+		uDec.decision = 0;
+		updAtn.decisionToState.add(uDec);
+		// Path 1: T_B (cost 1) -> uMid1 -> T_A (cost 10) -> uJoin (total 11, editCount=2)
+		// Path 2: T_C (cost 2) -> uMid2 -> T_D (cost 1) -> uJoin (total 3 < 11, editCount=2 -> VISIT_UPDATE!)
+		uStart.addTransition(new EpsilonTransition(uDec));
+		uDec.addTransition(new AtomTransition(uMid1, T_B));
+		uDec.addTransition(new AtomTransition(uMid2, T_C));
+		uMid1.addTransition(new AtomTransition(uJoin, T_A));
+		uMid2.addTransition(new AtomTransition(uJoin, T_D));
+		// After uJoin, loop back to uDec via multiple tokens so 4-edit search saturates >512 visited entries!
+		uJoin.addTransition(new AtomTransition(uDec, T_SEMI));
+		uJoin.addTransition(new AtomTransition(uDec, T_LP));
+		uJoin.addTransition(new AtomTransition(uDec, T_RP));
+		uJoin.addTransition(new AtomTransition(uEnd, T_BAD));
+		uEnd.addTransition(new EpsilonTransition(uStop));
+		updAtn.ruleToStartState = new RuleStartState[] { uStart };
+		updAtn.ruleToStopState = new RuleStopState[] { uStop };
+		DelimiterRecoveryTable costDt = DelimiterRecoveryTable.builder()
+			.editCost(T_B, 1, 1).editCost(T_A, 10, 10).editCost(T_C, 2, 2).editCost(T_D, 1, 1).build();
+		Parser pUpd = makeParser(updAtn, toks(T_SEMI, T_B, T_A, T_SEMI, T_B, T_A), null);
+		pUpd.setState(uStart.stateNumber);
+		assertNotNull(AtnRepairSimulator.findRepair(pUpd, costDt, false, 2, 2, 128, 128, new int[1]));
+		// Saturate MAX_VISITED_ENTRIES (512) with impossible shift horizon
+		Parser pSat = makeParser(updAtn, toks(T_BAD, T_BAD, T_BAD, T_BAD, T_BAD, T_BAD), null);
+		pSat.setState(uStart.stateNumber);
+		assertNull(AtnRepairSimulator.findRepair(pSat, costDt, false, 4, 5, 2500, 2500, new int[1]));
 	}
 }

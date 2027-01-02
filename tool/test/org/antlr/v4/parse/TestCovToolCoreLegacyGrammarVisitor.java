@@ -9,23 +9,37 @@ package org.antlr.v4.parse;
 import org.antlr.runtime.ANTLRStringStream;
 import org.antlr.runtime.CommonTokenStream;
 import org.antlr.runtime.RecognitionException;
+import org.antlr.runtime.Token;
+import org.antlr.runtime.tree.TreeNodeStream;
 import org.antlr.v4.Tool;
 import org.antlr.v4.test.tool.ErrorQueue;
 import org.antlr.v4.test.tool.ToolTestSupport;
+import org.antlr.v4.tool.ast.ActionAST;
+import org.antlr.v4.tool.ast.AltAST;
+import org.antlr.v4.tool.ast.BlockAST;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarRootAST;
+import org.antlr.v4.tool.ast.RuleAST;
+import org.antlr.v4.tool.ast.TerminalAST;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.QuietAntlrLexer;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.QuietAntlrParser;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.QuietGrammarTreeVisitor;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.act;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.alt;
+import static org.antlr.v4.parse.ScriptedTreeTestSupport.block;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.down;
+import static org.antlr.v4.parse.ScriptedTreeTestSupport.eof;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.invokeDfaDescriptions;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.node;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.nodesOf;
+import static org.antlr.v4.parse.ScriptedTreeTestSupport.pred;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.ruleRef;
+import static org.antlr.v4.parse.ScriptedTreeTestSupport.set;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.streamOf;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.term;
 import static org.antlr.v4.parse.ScriptedTreeTestSupport.tok;
@@ -35,6 +49,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Behavioral and error-recovery coverage tests for ANTLR 3 generated
@@ -206,5 +221,216 @@ public class TestCovToolCoreLegacyGrammarVisitor {
 			streamOf(tree(ANTLRParser.AT, "@", node(ANTLRParser.ID, "init"), act("{}"))), tool.errMgr);
 		vRa2.ruleAction();
 		assertEquals(0, vRa2.errors.size());
+	}
+
+	@Test
+	public void testFollowSetEdgeTokensAndRulesTreeShapes() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq);
+
+		// 1. rules() edge trees: childless RULES (LA(1)!=DOWN), ^(RULES RULE) (LA11_2!=DOWN), ^(RULES ^(RULE INT)) (LA11_3!=RULE_REF/TOKEN_REF)
+		final List<String> ruleEvents = new ArrayList<String>();
+		QuietGrammarTreeVisitor vEmptyRules = new QuietGrammarTreeVisitor(nodesOf(tok(ANTLRParser.RULES)), tool.errMgr) {
+			@Override public void discoverRules(GrammarAST rules) { ruleEvents.add("discover"); }
+			@Override public void finishRules(GrammarAST rules) { ruleEvents.add("finish"); }
+		};
+		vEmptyRules.rules();
+		assertTrue(vEmptyRules.errors.isEmpty());
+		assertEquals(1, ruleEvents.size());
+		assertEquals("discover", ruleEvents.get(0));
+
+		QuietGrammarTreeVisitor vChildlessRule = new QuietGrammarTreeVisitor(
+			nodesOf(tok(ANTLRParser.RULES), down(), tok(ANTLRParser.RULE), up()), tool.errMgr);
+		vChildlessRule.rules();
+		assertFalse(vChildlessRule.errors.isEmpty());
+
+		QuietGrammarTreeVisitor vBadRuleHead = new QuietGrammarTreeVisitor(
+			nodesOf(tok(ANTLRParser.RULES), down(), tok(ANTLRParser.RULE), down(), tok(ANTLRParser.INT), up(), up()), tool.errMgr);
+		vBadRuleHead.rules();
+		assertFalse(vBadRuleHead.errors.isEmpty());
+
+		// 2. rule() RULEMODIFIERS upper bound (> PUBLIC), childless elementOptions(), ruleref TEMPLATE_ARGS non-UP exit
+		QuietGrammarTreeVisitor vModHi = new QuietGrammarTreeVisitor(
+			nodesOf(new RuleAST(ANTLRParser.RULE), down(), ruleRef("r"),
+				tok(ANTLRParser.RULEMODIFIERS), down(), tok(ANTLRParser.WILDCARD), up(), up()), tool.errMgr);
+		vModHi.rule();
+		assertFalse(vModHi.errors.isEmpty());
+
+		QuietGrammarTreeVisitor vLeafEo = new QuietGrammarTreeVisitor(
+			nodesOf(tok(ANTLRParser.ELEMENT_OPTIONS)), tool.errMgr);
+		vLeafEo.elementOptions();
+		assertTrue(vLeafEo.errors.isEmpty());
+
+		QuietGrammarTreeVisitor vTaEof = new QuietGrammarTreeVisitor(
+			nodesOf(ruleRef("r"), down(), tok(ANTLRParser.TEMPLATE_ARGS), down(), eof(), up(), up()), tool.errMgr);
+		vTaEof.ruleref();
+		assertFalse(vTaEof.errors.isEmpty());
+
+		// 3. alternative() loop40 covering all element-start token types including RANGE & DOT
+		TerminalAST aStr = term(ANTLRParser.STRING_LITERAL, "'a'");
+		TerminalAST zStr = term(ANTLRParser.STRING_LITERAL, "'z'");
+		TerminalAST idTok = term(ANTLRParser.TOKEN_REF, "ID");
+		final List<String> altEvents = new ArrayList<String>();
+		AltAST allElemsAlt = alt(
+			act("{ int a; }"),
+			tree(ANTLRParser.ASSIGN, "=", node(ANTLRParser.ID, "x"), idTok.dupNode()),
+			tree(ANTLRParser.DOT, ".", node(ANTLRParser.ID, "Imp"), idTok.dupNode()),
+			tree(ANTLRParser.NOT, "~", set(aStr.dupNode())),
+			tree(ANTLRParser.PLUS_ASSIGN, "+=", node(ANTLRParser.ID, "xs"), idTok.dupNode()),
+			tree(ANTLRParser.RANGE, "..", aStr.dupNode(), zStr.dupNode()),
+			ruleRef("sub"),
+			pred("{ true }?"),
+			aStr.dupNode(),
+			idTok.dupNode(),
+			block(alt(aStr.dupNode())),
+			tree(ANTLRParser.CLOSURE, "*", block(alt(aStr.dupNode()))),
+			tree(ANTLRParser.OPTIONAL, "?", block(alt(aStr.dupNode()))),
+			tree(ANTLRParser.POSITIVE_CLOSURE, "+", block(alt(aStr.dupNode()))),
+			set(aStr.dupNode()),
+			node(ANTLRParser.WILDCARD, "."));
+		QuietGrammarTreeVisitor vAllAlt = new QuietGrammarTreeVisitor(streamOf(allElemsAlt), tool.errMgr) {
+			@Override public void stringRef(TerminalAST ref) { altEvents.add("s:" + ref.getText()); }
+			@Override public void tokenRef(TerminalAST ref) { altEvents.add("t:" + ref.getText()); }
+			@Override public void ruleRef(GrammarAST ref, ActionAST arg) { altEvents.add("r:" + ref.getText()); }
+			@Override public void actionInAlt(ActionAST action) { altEvents.add("a"); }
+		};
+		vAllAlt.alternative();
+		assertTrue("Expected zero errors: " + vAllAlt.errors, vAllAlt.errors.isEmpty());
+		assertTrue(altEvents.contains("s:'a'") && altEvents.contains("t:ID")
+			&& altEvents.contains("r:sub") && altEvents.contains("a"));
+
+		// 4. lexerElement() ACTION/SEMPRED & lexerAtom() WILDCARD follow gaps (RULE_REF, EPSILON, EOF)
+		for (int ft : new int[] { ANTLRParser.RULE_REF, ANTLRParser.EPSILON }) {
+			QuietGrammarTreeVisitor vAct = new QuietGrammarTreeVisitor(nodesOf(act(), tok(ft)), tool.errMgr);
+			vAct.lexerElement();
+			assertTrue(vAct.errors.isEmpty());
+			QuietGrammarTreeVisitor vPred = new QuietGrammarTreeVisitor(nodesOf(pred("{t}?"), tok(ft)), tool.errMgr);
+			vPred.lexerElement();
+			assertTrue(vPred.errors.isEmpty());
+			QuietGrammarTreeVisitor vWc = new QuietGrammarTreeVisitor(nodesOf(tok(ANTLRParser.WILDCARD), tok(ft)), tool.errMgr);
+			vWc.lexerAtom();
+			assertTrue(vWc.errors.isEmpty());
+		}
+		QuietGrammarTreeVisitor vLexActEof = new QuietGrammarTreeVisitor(nodesOf(act(), eof()), tool.errMgr);
+		vLexActEof.lexerElement();
+		assertFalse(vLexActEof.errors.isEmpty());
+		QuietGrammarTreeVisitor vLexPredEof = new QuietGrammarTreeVisitor(nodesOf(pred("{t}?"), eof()), tool.errMgr);
+		vLexPredEof.lexerElement();
+		assertFalse(vLexPredEof.errors.isEmpty());
+		QuietGrammarTreeVisitor vLexWcEof = new QuietGrammarTreeVisitor(nodesOf(tok(ANTLRParser.WILDCARD), eof()), tool.errMgr);
+		vLexWcEof.lexerAtom();
+		assertFalse(vLexWcEof.errors.isEmpty());
+
+		// 5. element() ACTION/SEMPRED + EOF, atom() WILDCARD + EOR, terminal() STRING_LITERAL/TOKEN_REF + LEXER_CHAR_SET/EOF/EPSILON/EOR
+		QuietGrammarTreeVisitor vElActEof = new QuietGrammarTreeVisitor(nodesOf(act(), eof()), tool.errMgr);
+		vElActEof.element();
+		assertFalse(vElActEof.errors.isEmpty());
+		QuietGrammarTreeVisitor vElPredEof = new QuietGrammarTreeVisitor(nodesOf(pred("{t}?"), eof()), tool.errMgr);
+		vElPredEof.element();
+		assertFalse(vElPredEof.errors.isEmpty());
+		QuietGrammarTreeVisitor vAtomEor = new QuietGrammarTreeVisitor(
+			nodesOf(tok(ANTLRParser.WILDCARD), tok(Token.EOR_TOKEN_TYPE)), tool.errMgr);
+		vAtomEor.atom();
+		assertFalse(vAtomEor.errors.isEmpty());
+
+		for (TerminalAST termNode : new TerminalAST[] { aStr, idTok }) {
+			for (GrammarAST followNode : new GrammarAST[] {
+				tok(ANTLRParser.LEXER_CHAR_SET), eof(), tok(ANTLRParser.EPSILON)
+			}) {
+				QuietGrammarTreeVisitor vOk = new QuietGrammarTreeVisitor(
+					nodesOf(termNode.dupNode(), followNode), tool.errMgr);
+				vOk.terminal();
+				assertTrue(vOk.errors.isEmpty());
+			}
+			QuietGrammarTreeVisitor vEor = new QuietGrammarTreeVisitor(
+				nodesOf(termNode.dupNode(), tok(Token.EOR_TOKEN_TYPE)), tool.errMgr);
+			vEor.terminal();
+			assertFalse(vEor.errors.isEmpty());
+		}
+	}
+
+	private interface FailFastVisitorCall {
+		void call(GrammarTreeVisitor v) throws RecognitionException;
+	}
+
+	private static final class FailFastVisitor extends GrammarTreeVisitor {
+		private final String tag;
+
+		FailFastVisitor(TreeNodeStream input, String tag) {
+			super(input);
+			this.tag = tag;
+		}
+
+		@Override
+		public void reportError(RecognitionException e) {
+			throw new IllegalStateException("fail-fast:" + tag, e);
+		}
+	}
+
+	@Test
+	public void testFailFastExceptionPropagationAcrossAllRuleFinallyBlocks() throws Exception {
+		final TerminalAST optOwner = term(ANTLRParser.TOKEN_REF, "ID");
+		final Object[] colonInput = { tok(ANTLRParser.COLON) };
+		final Object[] altColonInput = { new AltAST(ANTLRParser.COLON) };
+		final Object[] finallyColonInput = { tok(ANTLRParser.FINALLY), tok(ANTLRParser.COLON) };
+
+		Object[][] cases = {
+			{ "optionsSpec", colonInput, (FailFastVisitorCall) v -> v.optionsSpec() },
+			{ "option", colonInput, (FailFastVisitorCall) v -> v.option() },
+			{ "optionValue", colonInput, (FailFastVisitorCall) v -> v.optionValue() },
+			{ "tokensSpec", colonInput, (FailFastVisitorCall) v -> v.tokensSpec() },
+			{ "tokenSpec", colonInput, (FailFastVisitorCall) v -> v.tokenSpec() },
+			{ "channelsSpec", colonInput, (FailFastVisitorCall) v -> v.channelsSpec() },
+			{ "channelSpec", colonInput, (FailFastVisitorCall) v -> v.channelSpec() },
+			{ "action", colonInput, (FailFastVisitorCall) v -> v.action() },
+			{ "rules", colonInput, (FailFastVisitorCall) v -> v.rules() },
+			{ "mode", colonInput, (FailFastVisitorCall) v -> v.mode() },
+			{ "exceptionGroup", finallyColonInput, (FailFastVisitorCall) v -> v.exceptionGroup() },
+			{ "finallyClause", colonInput, (FailFastVisitorCall) v -> v.finallyClause() },
+			{ "locals", colonInput, (FailFastVisitorCall) v -> v.locals() },
+			{ "ruleReturns", colonInput, (FailFastVisitorCall) v -> v.ruleReturns() },
+			{ "throwsSpec", colonInput, (FailFastVisitorCall) v -> v.throwsSpec() },
+			{ "ruleAction", colonInput, (FailFastVisitorCall) v -> v.ruleAction() },
+			{ "ruleModifier", colonInput, (FailFastVisitorCall) v -> v.ruleModifier() },
+			{ "lexerRuleBlock", colonInput, (FailFastVisitorCall) v -> v.lexerRuleBlock() },
+			{ "ruleBlock", colonInput, (FailFastVisitorCall) v -> v.ruleBlock() },
+			{ "lexerOuterAlternative", altColonInput, (FailFastVisitorCall) v -> v.lexerOuterAlternative() },
+			{ "outerAlternative", altColonInput, (FailFastVisitorCall) v -> v.outerAlternative() },
+			{ "lexerAlternative", colonInput, (FailFastVisitorCall) v -> v.lexerAlternative() },
+			{ "lexerElements", colonInput, (FailFastVisitorCall) v -> v.lexerElements() },
+			{ "lexerElement", colonInput, (FailFastVisitorCall) v -> v.lexerElement() },
+			{ "labeledLexerElement", colonInput, (FailFastVisitorCall) v -> v.labeledLexerElement() },
+			{ "lexerBlock", colonInput, (FailFastVisitorCall) v -> v.lexerBlock() },
+			{ "lexerAtom", colonInput, (FailFastVisitorCall) v -> v.lexerAtom() },
+			{ "actionElement", colonInput, (FailFastVisitorCall) v -> v.actionElement() },
+			{ "alternative", altColonInput, (FailFastVisitorCall) v -> v.alternative() },
+			{ "lexerCommand", colonInput, (FailFastVisitorCall) v -> v.lexerCommand() },
+			{ "lexerCommandExpr", colonInput, (FailFastVisitorCall) v -> v.lexerCommandExpr() },
+			{ "element", colonInput, (FailFastVisitorCall) v -> v.element() },
+			{ "astOperand", colonInput, (FailFastVisitorCall) v -> v.astOperand() },
+			{ "labeledElement", colonInput, (FailFastVisitorCall) v -> v.labeledElement() },
+			{ "subrule", colonInput, (FailFastVisitorCall) v -> v.subrule() },
+			{ "lexerSubrule", colonInput, (FailFastVisitorCall) v -> v.lexerSubrule() },
+			{ "blockSuffix", colonInput, (FailFastVisitorCall) v -> v.blockSuffix() },
+			{ "ebnfSuffix", colonInput, (FailFastVisitorCall) v -> v.ebnfSuffix() },
+			{ "block", colonInput, (FailFastVisitorCall) v -> v.block() },
+			{ "range", colonInput, (FailFastVisitorCall) v -> v.range() },
+			{ "elementOptions", colonInput, (FailFastVisitorCall) v -> v.elementOptions() },
+			{ "elementOption", colonInput, (FailFastVisitorCall) v -> v.elementOption(optOwner) }
+		};
+		for (Object[] c : cases) {
+			String name = (String) c[0];
+			Object[] nodes = (Object[]) c[1];
+			FailFastVisitorCall call = (FailFastVisitorCall) c[2];
+			FailFastVisitor visitor = new FailFastVisitor(nodesOf(nodes), name);
+			try {
+				call.call(visitor);
+				fail("Expected fail-fast IllegalStateException for " + name);
+			}
+			catch (IllegalStateException expected) {
+				assertEquals("fail-fast:" + name, expected.getMessage());
+				assertTrue(expected.getCause() instanceof RecognitionException);
+			}
+		}
 	}
 }

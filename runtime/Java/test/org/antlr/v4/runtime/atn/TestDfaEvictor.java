@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static org.junit.Assert.assertEquals;
@@ -382,5 +383,120 @@ public class TestDfaEvictor {
 		}
 		assertTrue("pool failed to terminate", terminated);
 		assertTrue(concEvictor.getEvictionRounds() > 0);
+	}
+
+	@Test(timeout = 30000)
+	public void byteThresholdBackoffGrowLengthClearVictimAndModeArrayEdgeBranches() throws Exception {
+		// 1. growLength overflow clamp (L330): index near Integer.MAX_VALUE makes doubled <= newLen
+		int clamped = (Integer) ReflectTestSupport.invokeStatic(DfaEvictor.class, "growLength",
+			new Class<?>[] { int.class, int.class }, 16, Integer.MAX_VALUE - 1);
+		assertEquals(Integer.MAX_VALUE, clamped);
+
+		// 2. stampGrowthGenSlow & stampModeGrowthGenSlow in-bounds double-check false branch (L310, L319)
+		DfaEvictor ev = new DfaEvictor(100, 0L, DfaEvictionPolicy.DEFAULT, 8, 4);
+		ReflectTestSupport.invoke(ev, "stampGrowthGenSlow", new Class<?>[] { int.class, int.class }, 0, 1);
+		ReflectTestSupport.invoke(ev, "stampModeGrowthGenSlow", new Class<?>[] { int.class, int.class }, 0, 1);
+
+		// 3. sumCheckMask != 0 with byte-only budget (L301: ticks masked out, byte below & above threshold)
+		ATN atn = buildParserAtnWithDecisions(2);
+		DfaEvictor maskedByteEv = new DfaEvictor(0, 1024L * 1024L, new DfaEvictionPolicy(false, 0, 0.5f), 2, 0);
+		for (int i = 0; i < 40; i++) {
+			maskedByteEv.recordStateAdded(atn, 0, null);
+		}
+		// heap.size == 0 with byteOver == true & stateOver == false (L391, L394) when maxDfaStates > 0 vs == 0
+		addFakeState(atn, atn.decisionToDFA[0], 1);
+		addFakeState(atn, atn.decisionToDFA[0], 2);
+		DfaEvictor byteOverNoVictim = new DfaEvictor(100, 1L, new DfaEvictionPolicy(false, 10, 0.5f), 2, 0);
+		assertFalse(byteOverNoVictim.tryEvict(atn, null));
+		DfaEvictor byteOnlyNoVictim = new DfaEvictor(0, 1L, new DfaEvictionPolicy(false, 10, 0.5f), 2, 0);
+		assertFalse(byteOnlyNoVictim.tryEvict(atn, null));
+		// heap.size == 0 with stateOver == true & byteOver == false when trackBytes == true (L391, L394)
+		DfaEvictor stateOverByteTrackedNoVictim = new DfaEvictor(1, Long.MAX_VALUE / 2, new DfaEvictionPolicy(false, 10, 0.5f), 2, 0);
+		assertFalse(stateOverByteTrackedNoVictim.tryEvict(atn, null));
+
+		// 4. collectCandidates protectLexer with dfa.atnStartState == null and dfa.atnStartState.atn == null (L463)
+		ATN nullStartAtn = buildParserAtnWithDecisions(2);
+		ReflectTestSupport.setField(nullStartAtn.decisionToDFA[0], "atnStartState", null);
+		BasicBlockStartState orphanStart = new BasicBlockStartState(); // atn == null
+		ReflectTestSupport.setField(nullStartAtn.decisionToDFA[1], "atnStartState", orphanStart);
+		for (int i = 0; i < 4; i++) {
+			addFakeState(nullStartAtn, nullStartAtn.decisionToDFA[0], 100 + i);
+			addFakeState(nullStartAtn, nullStartAtn.decisionToDFA[1], 200 + i);
+		}
+		DfaEvictor protEv = new DfaEvictor(100, 0L, new DfaEvictionPolicy(true, 0, 0.5f), 2, 0);
+		assertFalse(protEv.tryEvict(nullStartAtn, null));
+
+		// 5. evictVictimsFromHeap ending with clampedBytes > maxDfaBytes (L543)
+		ATN twoDec = buildParserAtnWithDecisions(2);
+		for (int i = 0; i < 5; i++) addFakeState(twoDec, twoDec.decisionToDFA[0], 300 + i);
+		addFakeState(twoDec, twoDec.decisionToDFA[1], 400); // below minStates=2 so retained > maxBytes=1!
+		DfaEvictor remainOverByte = new DfaEvictor(0, 1L, new DfaEvictionPolicy(false, 2, 0.5f), 2, 0);
+		assertTrue(remainOverByte.tryEvict(twoDec, null));
+
+		// 6. Mode arrays with asymmetric growth/touch lengths (L491) & clearVictim edge guards (L575)
+		ATNTestHelpers.AtnBuilder lb = ATNTestHelpers.AtnBuilder.lexer(8);
+		lb.mode("M0"); lb.mode("M1"); lb.mode("M2");
+		ATN lexAtn = lb.build();
+		for (int i = 0; i < 4; i++) addFakeState(lexAtn, lexAtn.modeToDFA[2], 500 + i);
+		DfaEvictor asymModeEv = new DfaEvictor(1, 0L, new DfaEvictionPolicy(false, 0, 0.5f), 0, 4);
+		ReflectTestSupport.setField(asymModeEv, "modeLastGrowthGen", new int[1]); // m >= mGrowth.length, m < mTouch.length
+		assertTrue(asymModeEv.tryEvict(lexAtn, null));
+
+		Class<?>[] cvSig = new Class<?>[] {
+			ATN.class, DFA[].class, DFA[].class, AtomicReferenceArray.class,
+			AtnOptRegistry.class, DfaEvictor.EvictionCallback.class, int.class
+		};
+		ReflectTestSupport.invokeStatic(DfaEvictor.class, "clearVictim", cvSig, lexAtn, null, null, null, null, null, -1);
+		ReflectTestSupport.invokeStatic(DfaEvictor.class, "clearVictim", cvSig, lexAtn, null, new DFA[0], null, null, null, -1);
+		ReflectTestSupport.invokeStatic(DfaEvictor.class, "clearVictim", cvSig, lexAtn, null, new DFA[] { null }, null, null, null, -1);
+		ReflectTestSupport.invokeStatic(DfaEvictor.class, "clearVictim", cvSig, lexAtn, null, new DFA[] { lexAtn.modeToDFA[0] }, null, null, null, Integer.MIN_VALUE);
+
+		// 7. configureLocked 8-attempt exhaustion under continuous structural-epoch bumping (L147, L154, L174)
+		final ATN raceAtn = buildParserAtnWithDecisions(1);
+		final java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+		final CountDownLatch bumperReady = new CountDownLatch(1);
+		final AtomicReference<Throwable> bumperErr = new AtomicReference<Throwable>();
+		Thread bumper = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					bumperReady.countDown();
+					while (!stop.get() && !Thread.currentThread().isInterrupted()) {
+						raceAtn.bumpStructuralEpoch();
+					}
+				}
+				catch (Throwable t) {
+					bumperErr.compareAndSet(null, t);
+				}
+			}
+		});
+		bumper.start();
+		boolean bumperHung = false;
+		try {
+			assertTrue(bumperReady.await(15, TimeUnit.SECONDS));
+			for (int i = 0; i < 1200; i++) {
+				DfaEvictor.configureMaxDfaStates(raceAtn, 16 + (i & 7), DfaEvictionPolicy.DEFAULT);
+			}
+		}
+		finally {
+			stop.set(true);
+			try {
+				bumper.join(15_000L);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
+			bumperHung = bumper.isAlive();
+			if (bumperHung) {
+				bumper.interrupt();
+				try {
+					bumper.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("structural-epoch bumper hung", bumperHung);
+		assertNull("unexpected bumper error: " + bumperErr.get(), bumperErr.get());
 	}
 }

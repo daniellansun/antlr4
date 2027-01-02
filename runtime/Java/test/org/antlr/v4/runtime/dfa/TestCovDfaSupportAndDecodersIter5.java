@@ -595,6 +595,27 @@ public class TestCovDfaSupportAndDecodersIter5 {
 			rawMin, minMeta, 3, 3, new boolean[] { false, true, false, false }, rawHiMin, 2);
 		assertNotNull(minRes);
 		assertEquals(2, minRes.numNonTerminal);
+		// L135 (rawHi != null && numMinterms == 0) & L142 (short nonAsciiSelfLoops array id >= length)
+		assertNotNull(FlatLexerHopcroftMinimizer.minimize(rawMin, minMeta, 3, 3, new boolean[] { false, true }, rawHiMin, 0));
+
+		// 5. FlatLexerNonAsciiWalker L330 & L464 (minterm >= numMinterms): sidecar with numMinterms == 1 while aotMc returns minterm == 1!
+		FlatLexerNonAsciiWalker.NonAsciiSidecar narrowSc = new FlatLexerNonAsciiWalker.NonAsciiSidecar(
+			nTbl, aotMc, new short[] { 0, 1 }, new int[] { 0, 1 }, 1);
+		assertTrue(LexerMintermEdgeCache.publishNonAsciiSidecar(nDfa, narrowSc));
+		assertEquals(FlatLexerTable.WALK_MISS, FlatLexerNonAsciiWalker.continueStringWalk(
+			nTbl, "\u0200", (1L << 32) | 0L, 1, 0L, 0x0200));
+		// Also L169 FlatLexerLineFreeScanner.scanPage with pos < 0 and outLimit = 0!
+		int zeroLf = FlatLexerTable.packPageParams(0, 0, FlatLexerTable.FLAG_SKIP_ELIGIBLE, 0);
+		assertEquals(FlatLexerTable.STOP_FULL, DfaTestHelpers.stopOf(
+			FlatLexerLineFreeScanner.scanPage(nTbl, "a", new long[2], -1, new LexerATNSimulator(nAtn), zeroLf)));
+
+		// 6. DFAStateEdgeSupport L134 (putNonAsciiEdge key < 0) & L211 (computeUpdatedAsciiSelfSnapshot staticLo==0, staticHi!=0)
+		DFAState negKeyState = new DFAState(EmptyEdgeMap.<DFAState>forDfa(0, 50), EmptyEdgeMap.<DFAState>forDfa(0, 50), new ATNConfigSet());
+		negKeyState.setTarget(-1, ns0);
+		DFAState hiStaticState = new DFAState(nDfa, new ATNConfigSet());
+		hiStaticState.initStaticAsciiSelfLoop(0L, 1L << ('a' - 64), false);
+		hiStaticState.setLexerAsciiTarget('b', hiStaticState);
+		assertTrue(hiStaticState.hasAsciiSelfLoop());
 	}
 
 	@Test

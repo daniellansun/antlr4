@@ -350,4 +350,177 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		assertEquals("int[]: " + s, expected, tbl.classify(cps, 0, cps.length));
 		assertEquals("CharStream: " + s, expected, tbl.classify(CharStreams.fromString(s), 0, s.length()));
 	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void keywordAnalyzerAndRuleSimExhaustiveEdgeBranches() throws Exception {
+		// 1. LexerKeywordAnalyzer.analyze defensive guards (L65, L74, L112, L127)
+		ATN lex = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		assertNull(LexerKeywordAnalyzer.analyze(lex, -1, 1));
+		assertNull(LexerKeywordAnalyzer.analyze(lex, 99, 1));
+		RuleStartState[] savedStarts = lex.ruleToStartState;
+		RuleStopState[] savedStops = lex.ruleToStopState;
+		lex.ruleToStartState = null;
+		assertNull(LexerKeywordAnalyzer.analyze(lex, 0, 1));
+		lex.ruleToStartState = savedStarts;
+		lex.ruleToStopState = null;
+		assertNull(LexerKeywordAnalyzer.analyze(lex, 0, 1));
+		lex.ruleToStopState = savedStops;
+		TokensStartState origMode = lex.modeToStartState.get(0);
+		lex.modeToStartState.set(0, null);
+		assertNull(LexerKeywordAnalyzer.analyze(lex, 0, 1));
+		lex.modeToStartState.set(0, origMode);
+
+		// Two candidate ID rules tying on surviving keyword count -> tie-break on chars (L127)
+		ATN tieAtn = new ATN(ATNType.LEXER, 255);
+		TokensStartState tm = new TokensStartState(); add(tieAtn, tm, -1);
+		tieAtn.modeToStartState.add(tm);
+		tieAtn.ruleToStartState = new RuleStartState[5];
+		tieAtn.ruleToStopState = new RuleStopState[5];
+		tieAtn.ruleToTokenType = new int[5];
+		addLiteralRule(tieAtn, tm, 0, 1, "ab");
+		addPlusSetRule(tieAtn, tm, 1, 2, IntervalSet.of('a', 'b'), -1);
+		addLiteralRule(tieAtn, tm, 2, 3, "xyzxyz");
+		addPlusSetRule(tieAtn, tm, 3, 4, IntervalSet.of('x', 'z'), -1);
+		addPlusSetRule(tieAtn, tm, 4, 50000, IntervalSet.of('A', 'Z'), -1); // > MAX_COMPACT_TYPE (L112)
+		RuleStartState rKw1 = tieAtn.ruleToStartState[0];
+		RuleStartState rKw2 = tieAtn.ruleToStartState[2];
+		RuleStartState rId2 = tieAtn.ruleToStartState[3];
+		tieAtn.clearDFA();
+		for (ATNState s : tieAtn.states) {
+			if (s != null) {
+				for (int i = 0; i < s.getNumberOfTransitions(); i++) s.addOptimizedTransition(s.transition(i));
+				s.freezeOptimizedTransitions();
+			}
+		}
+		assertNotNull(LexerKeywordAnalyzer.analyze(tieAtn, 0, 1));
+
+		// 2. LexerKeywordAnalyzer.selectContainedKeywords L272-273 (altStarts[k].ruleIndex >= rsI.ruleIndex)
+		Class<?>[] sckSig = new Class<?>[] { ATN.class, RuleStartState[].class, String[][].class, int.class, int.class };
+		RuleStartState[] outOfOrder = new RuleStartState[] { rId2, rKw1 }; // ruleIndex 3 >= 0!
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "selectContainedKeywords", sckSig,
+			tieAtn, outOfOrder, new String[][] { { "ab" }, null }, 1, tieAtn.states.size()));
+
+		// 3. LexerKeywordAnalyzer.collectModeRuleStarts (L150, L156, L161) & extractDfs (L194, L215, L219, L234)
+		Class<?>[] cmrsSig = new Class<?>[] { ATN.class, TokensStartState.class, int.class };
+		TokensStartState badMs = new TokensStartState();
+		badMs.transitions.add(null); // rawTr == null (L150)
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "collectModeRuleStarts", cmrsSig, tieAtn, badMs, 1));
+		badMs.transitions.set(0, new AtomTransition(rKw1, 'a')); // rawTr != EPSILON (L150)
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "collectModeRuleStarts", cmrsSig, tieAtn, badMs, 1));
+		badMs.transitions.set(0, new EpsilonTransition(rKw1));
+		badMs.optimizedTransitions = new java.util.ArrayList<Transition>();
+		badMs.optimizedTransitions.add(null); // optTr == null (L156)
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "collectModeRuleStarts", cmrsSig, tieAtn, badMs, 1));
+		badMs.optimizedTransitions.set(0, new EpsilonTransition(rKw2)); // optTr.target != rawTr.target (L156)
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "collectModeRuleStarts", cmrsSig, tieAtn, badMs, 1));
+		badMs.optimizedTransitions.set(0, new EpsilonTransition(rKw1));
+		rKw1.isPrecedenceRule = true; // L161
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "collectModeRuleStarts", cmrsSig, tieAtn, badMs, 1));
+		rKw1.isPrecedenceRule = false;
+		RuleStopState savedRkwStop = rKw1.stopState;
+		rKw1.stopState = null; // L161
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "collectModeRuleStarts", cmrsSig, tieAtn, badMs, 1));
+		rKw1.stopState = savedRkwStop;
+
+		// extractDfs: bad sn, wrong state slot, wrong stopState, depth == 0, tr == null, tr.target == null
+		Class<?>[] edfsSig = new Class<?>[] {
+			ATN.class, ATNState.class, RuleStopState.class, int.class,
+			boolean[].class, char[].class, int.class, java.util.List.class, int[].class
+		};
+		int nSt = tieAtn.states.size();
+		BasicState unreg = new BasicState(); unreg.stateNumber = 0; // atn.states.get(0) != unreg (L215)
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", edfsSig,
+			tieAtn, unreg, rKw1.stopState, nSt, new boolean[nSt], new char[32], 0, new java.util.ArrayList<String>(), new int[1]));
+		BasicState oobSt = new BasicState(); oobSt.stateNumber = nSt + 5; // sn >= nStates (L215)
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", edfsSig,
+			tieAtn, oobSt, rKw1.stopState, nSt, new boolean[nSt], new char[32], 0, new java.util.ArrayList<String>(), new int[1]));
+		// st == rKw2.stopState != rKw1.stopState (L219) and depth == 0 at stopState (L219)
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", edfsSig,
+			tieAtn, rKw2.stopState, rKw1.stopState, nSt, new boolean[nSt], new char[32], 1, new java.util.ArrayList<String>(), new int[1]));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", edfsSig,
+			tieAtn, rKw1.stopState, rKw1.stopState, nSt, new boolean[nSt], new char[32], 0, new java.util.ArrayList<String>(), new int[1]));
+		// tr == null & tr.target == null (L234)
+		BasicState nullTrSt = new BasicState(); add(tieAtn, nullTrSt, 0);
+		nullTrSt.optimizedTransitions = new java.util.ArrayList<Transition>();
+		nullTrSt.optimizedTransitions.add(null);
+		int nSt2 = tieAtn.states.size();
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", edfsSig,
+			tieAtn, nullTrSt, rKw1.stopState, nSt2, new boolean[nSt2], new char[32], 0, new java.util.ArrayList<String>(), new int[1]));
+		EpsilonTransition ntEps = new EpsilonTransition(rKw1.stopState);
+		ReflectTestSupport.setField(ntEps, "target", null);
+		nullTrSt.optimizedTransitions.set(0, ntEps);
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordAnalyzer.class, "extractDfs", edfsSig,
+			tieAtn, nullTrSt, rKw1.stopState, nSt2, new boolean[nSt2], new char[32], 0, new java.util.ArrayList<String>(), new int[1]));
+
+		// 4. LexerKeywordRuleSim L160-161 (enqueueFollows out-of-range), L311/L314-315/L317 (epsilonClose EMPTY_FULL_STATE_KEY & bad retSn),
+		//    L60, L116, L227, L251, L291!
+		Class<?> pqCls = Class.forName("org.antlr.v4.runtime.atn.LexerKeywordRuleSim$PhaseQueue");
+		Object pq = ReflectTestSupport.newInstance(pqCls, new Class<?>[] { int.class }, 8);
+		BasicState negF = new BasicState(); negF.stateNumber = -1;
+		BasicState hiF = new BasicState(); hiF.stateNumber = 99;
+		Class<?>[] efSig = new Class<?>[] { pqCls, java.util.List.class, int.class, int.class };
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordRuleSim.class, "enqueueFollows", efSig,
+			pq, java.util.Collections.singletonList(negF), 0, 8));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerKeywordRuleSim.class, "enqueueFollows", efSig,
+			pq, java.util.Collections.singletonList(hiF), 0, 8));
+
+		// epsilonClose with EMPTY_FULL_STATE_KEY in ArrayPredictionContext (L314-315), depth == 0 (L311), and bad retSn (L317)
+		Class<?> scCls = Class.forName("org.antlr.v4.runtime.atn.LexerKeywordRuleSim$SimConfig");
+		Class<?>[] scCtor = new Class<?>[] { ATNState.class, PredictionContext.class, int.class };
+		ArrayPredictionContext mixedCtx = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
+			new int[] { rKw1.stateNumber, PredictionContext.EMPTY_FULL_STATE_KEY });
+		java.util.List<Object> wl1 = new java.util.ArrayList<Object>();
+		wl1.add(ReflectTestSupport.newInstance(scCls, scCtor, rKw1.stopState, mixedCtx, 0));
+		assertNotNull(ReflectTestSupport.invokeStatic(LexerKeywordRuleSim.class, "epsilonClose",
+			new Class<?>[] { ATN.class, java.util.List.class, int.class }, tieAtn, wl1, tieAtn.states.size()));
+
+		java.util.List<Object> wlBad = new java.util.ArrayList<Object>();
+		wlBad.add(ReflectTestSupport.newInstance(scCls, scCtor, rKw1.stopState,
+			new SingletonPredictionContext(PredictionContext.EMPTY_FULL, -2), 1));
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordRuleSim.class, "epsilonClose",
+			new Class<?>[] { ATN.class, java.util.List.class, int.class }, tieAtn, wlBad, tieAtn.states.size()));
+
+		java.util.List<Object> wlOob = new java.util.ArrayList<Object>();
+		wlOob.add(ReflectTestSupport.newInstance(scCls, scCtor, rKw1.stopState,
+			new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 9999), 1));
+		assertNull(ReflectTestSupport.invokeStatic(LexerKeywordRuleSim.class, "epsilonClose",
+			new Class<?>[] { ATN.class, java.util.List.class, int.class }, tieAtn, wlOob, tieAtn.states.size()));
+
+		// verifyAsciiIdentifierRule: stopSn >= nStates / single-char rule (!canMatchLen2 -> L116) / bad state slot (L60)
+		ATN singleCharAtn = new ATN(ATNType.LEXER, 128);
+		singleCharAtn.ruleToStartState = new RuleStartState[2];
+		singleCharAtn.ruleToStopState = new RuleStopState[2];
+		singleCharAtn.ruleToTokenType = new int[2];
+		RuleStartState scRule = initRule(singleCharAtn, 0, 1);
+		scRule.addTransition(new AtomTransition(scRule.stopState, 'a'));
+		for (ATNState s : singleCharAtn.states) {
+			if (s != null) {
+				for (int i = 0; i < s.getNumberOfTransitions(); i++) s.addOptimizedTransition(s.transition(i));
+				s.freezeOptimizedTransitions();
+			}
+		}
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(singleCharAtn, scRule, singleCharAtn.states.size())); // !canMatchLen2
+		// null state slot & mismatched stateNumber (L60)
+		singleCharAtn.states.set(scRule.stateNumber, null);
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(singleCharAtn, scRule, singleCharAtn.states.size()));
+		singleCharAtn.states.set(scRule.stateNumber, scRule);
+		scRule.stateNumber = 999;
+		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(singleCharAtn, scRule, singleCharAtn.states.size()));
+		scRule.stateNumber = 0;
+
+		// isStrictPrefixOfRule & stepAndClose with null transition / null target (L251, L291)
+		BasicState nullTrSim = new BasicState(); add(singleCharAtn, nullTrSim, 0);
+		nullTrSim.optimizedTransitions = new java.util.ArrayList<Transition>();
+		nullTrSim.optimizedTransitions.add(null);
+		AtomTransition nullTgtAtom = new AtomTransition(scRule.stopState, 'a');
+		ReflectTestSupport.setField(nullTgtAtom, "target", null);
+		nullTrSim.optimizedTransitions.add(nullTgtAtom);
+		RuleStartState rNullSim = initRule(singleCharAtn, 1, 2);
+		rNullSim.optimizedTransitions = new java.util.ArrayList<Transition>();
+		rNullSim.optimizedTransitions.add(new EpsilonTransition(nullTrSim));
+		assertTrue(LexerKeywordRuleSim.isStrictPrefixOfRule(singleCharAtn, rNullSim, "", singleCharAtn.states.size()));
+		assertFalse(LexerKeywordRuleSim.matchesRuleExact(singleCharAtn, rNullSim, "a", singleCharAtn.states.size()));
+	}
 }

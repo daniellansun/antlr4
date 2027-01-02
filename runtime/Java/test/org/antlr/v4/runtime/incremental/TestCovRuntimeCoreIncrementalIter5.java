@@ -675,4 +675,164 @@ public class TestCovRuntimeCoreIncrementalIter5 {
 		tb.exitRule(14);
 		tb.abort();
 	}
+
+	@Test
+	public void testIncrementalEdgeBranchesModeStackResyncTriviaAndInterpreterAbort() {
+		// 1. IncrementalLexerSession:
+		//    - lexer error during applyEdits sets reusable=false (L378), next applyEdits falls back (L329 !old.reusable)
+		//    - oldDocLength != currentDocLength & newDocLength != newInput.size() (L329)
+		//    - nested pushMode(1) so resync matches mode==1 but fails stackId comparison (L548)!
+		ATN lexAtn = buildTwoModeAbLexerAtn();
+		// Allow '(' inside mode 1 to pushMode(1) again so we can test same mode == 1 with DIFFERENT stackId!
+		RuleStartState rPushM1 = new RuleStartState(); rPushM1.ruleIndex = 7;
+		BasicState rPushM1a = new BasicState(); rPushM1a.ruleIndex = 7;
+		RuleStopState rPushM1Stop = new RuleStopState(); rPushM1Stop.ruleIndex = 7;
+		rPushM1.stopState = rPushM1Stop;
+		lexAtn.addState(rPushM1); lexAtn.addState(rPushM1a); lexAtn.addState(rPushM1Stop);
+		lexAtn.modeToStartState.get(1).addTransition(new EpsilonTransition(rPushM1));
+		rPushM1.addTransition(new AtomTransition(rPushM1a, '('));
+		rPushM1a.addTransition(new ActionTransition(rPushM1Stop, 7, 0, false));
+		lexAtn.ruleToStartState = Arrays.copyOf(lexAtn.ruleToStartState, 8);
+		lexAtn.ruleToStartState[7] = rPushM1;
+		lexAtn.ruleToStopState = Arrays.copyOf(lexAtn.ruleToStopState, 8);
+		lexAtn.ruleToStopState[7] = rPushM1Stop;
+		lexAtn.ruleToTokenType = Arrays.copyOf(lexAtn.ruleToTokenType, 8);
+		lexAtn.ruleToTokenType[7] = T_LP;
+		lexAtn.clearDFA();
+
+		String[] rnames = new String[] { "AB", "LP", "WS", "A", "B", "RP", "WS1", "LP1" };
+		String[] mnames = new String[] { "DEFAULT_MODE", "M1" };
+		TwoModeAbLexer lex = new TwoModeAbLexer(CharStreams.fromString("(a a a)"), lexAtn, rnames, mnames);
+		IncrementalLexerSession sess = new IncrementalLexerSession(lex);
+
+		// Old doc "(a a a)": at index 2 ('a'), mode=1, stack=[0].
+		// Edit [0..1 -> "(("]: now at old index 2 ('a'), mode=1, stack=[0, 1] -> SAME mode, DIFFERENT stackId (L548)!
+		String base = "(a a a a a a)";
+		sess.lexInitial(CharStreams.fromString(base));
+		IncrementalLexerSession.LexResult nestRes = sess.applyEdits(
+			CharStreams.fromString("((a a a a a a)"), EditMap.single(base.length(), TextEdit.of(0, 1, "((")));
+		assertTrue(nestRes.incrementalUsed);
+
+		// Trigger lexer error ('!' unrecognized) during applyEdits -> snapshot.reusable = false (L378),
+		// then next applyEdits falls back via !old.reusable (L329)!
+		String baseClean = "a b a b a b";
+		sess.lexInitial(CharStreams.fromString(baseClean));
+		IncrementalLexerSession.LexResult errRes = sess.applyEdits(
+			CharStreams.fromString("! b a b a b"), EditMap.single(baseClean.length(), TextEdit.of(0, 1, "!")));
+		assertTrue(errRes.incrementalUsed);
+		IncrementalLexerSession.LexResult afterErr = sess.applyEdits(
+			CharStreams.fromString("a b a b a b"), EditMap.single(baseClean.length(), TextEdit.of(0, 1, "a")));
+		assertFalse(afterErr.incrementalUsed); // !old.reusable -> full re-lex!
+
+		// Mismatched oldDocLength & newDocLength -> fallback (L329):
+		assertFalse(sess.applyEdits(CharStreams.fromString("a b a b a b"),
+			EditMap.single(99, TextEdit.of(0, 1, "a"))).incrementalUsed);
+		assertFalse(sess.applyEdits(CharStreams.fromString("a b"),
+			EditMap.single(baseClean.length(), TextEdit.of(0, 1, "a"))).incrementalUsed);
+
+		// 2. TextEdit L89 (utf16End == 0):
+		TextEdit zeroEnd = TextEdit.fromUtf16Offsets("ab", 0, 0, "x");
+		assertEquals(0, zeroEnd.getOldStart());
+		assertEquals(0, zeroEnd.getOldEnd());
+
+		// 3. IncrementalTokenStream L316/L329 (LA/LT negative lookback past start) & L414 (true null token text):
+		CharStream nullTextCs = new CharStream() {
+			@Override public String getText(Interval interval) { return null; }
+			@Override public void consume() {}
+			@Override public int LA(int i) { return CharStream.EOF; }
+			@Override public int mark() { return 0; }
+			@Override public void release(int marker) {}
+			@Override public int index() { return 0; }
+			@Override public void seek(int index) {}
+			@Override public int size() { return 2; }
+			@Override public String getSourceName() { return "null-text"; }
+		};
+		IncrementalTokenStream.TokenSegment nullTxtSeg = new IncrementalTokenStream.TokenSegment(
+			new int[] { T_A, T_WS },
+			new int[] { Token.DEFAULT_CHANNEL, Token.HIDDEN_CHANNEL },
+			new int[] { 0, 5 }, // start=0,stop=0 -> nullTextCs.getText()==null (L414)! start=5,stop=2 -> charWidthOf stop<start!
+			new int[] { 0, 2 },
+			null, 0, 2, 0);
+		IncrementalTokenStream itsNull = new IncrementalTokenStream(
+			nullTextCs, new ListTokenSource(Collections.<Token>emptyList()),
+			new IncrementalTokenStream.TokenSegment[] { nullTxtSeg }, 0);
+		assertEquals(Token.EOF, itsNull.LA(-3)); // idx < 0 -> L316!
+		assertNull(itsNull.LT(-3));              // idx < 0 -> L329!
+		assertEquals("", itsNull.getText(Interval.of(0, 0))); // txt == null -> L414!
+
+		// 4. GreenTriviaPacker L47/L110/L114/L199:
+		//    - appendIncrementalToken where trailing trivia hits totalRaw without EOF (L47) & start<0/stop<start (L199)
+		//    - appendGenericToken where trailEnd >= total && syntaxTokIdx != stream.index() (L110) and trailing hits total (L114)
+		IncrementalTokenStream.TokenSegment negStartSeg = new IncrementalTokenStream.TokenSegment(
+			new int[] { T_A, T_WS },
+			new int[] { Token.DEFAULT_CHANNEL, Token.HIDDEN_CHANNEL },
+			new int[] { -1, 5 }, // start=-1 -> charWidthOf start<0! start=5,stop=2 -> charWidthOf stop<start!
+			new int[] { 0, 2 },
+			null, 0, 2, 0);
+		IncrementalTokenStream itsNegStart = new IncrementalTokenStream(
+			CharStreams.fromString("ab"), new ListTokenSource(Collections.<Token>emptyList()),
+			new IncrementalTokenStream.TokenSegment[] { negStartSeg }, 0);
+		GreenCstBuilder gb = new GreenCstBuilder();
+		gb.enterRule(0, 0, 0);
+		int afterInc = GreenTriviaPacker.appendIncrementalToken(gb, itsNegStart, CharStreams.fromString("ab"), 0, false, 0, new long[4]);
+		assertEquals(2, afterInc); // scanned trailing T_WS all the way to totalRaw=2 (L47 & L199)!
+
+		CommonToken t0 = new CommonToken(T_A, "a"); t0.setTokenIndex(0); t0.setStartIndex(0); t0.setStopIndex(0);
+		CommonToken t1 = new CommonToken(T_WS, " "); t1.setChannel(Token.HIDDEN_CHANNEL); t1.setTokenIndex(1); t1.setStartIndex(1); t1.setStopIndex(1);
+		CommonTokenStream noEofCts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(t0, t1)));
+		// Note: seek(0) without fill so stream.index()==0; pass syntaxTokIdx=1 (last tok) -> trailEnd(2)>=total && syntaxTokIdx!=index (L110)!
+		noEofCts.fill();
+		noEofCts.seek(0);
+		assertEquals(2, GreenTriviaPacker.appendGenericToken(gb, noEofCts, CharStreams.fromString("a "), 1, 0, false, 1, new long[4], new int[4]));
+		// Pass syntaxTokIdx=0 -> scans trailing T_WS at 1 and hits trailEnd==total(2) without EOF (L114)!
+		assertEquals(2, GreenTriviaPacker.appendGenericToken(gb, noEofCts, CharStreams.fromString("a "), 0, 0, false, 0, new long[4], new int[4]));
+		gb.exitRule(1);
+		gb.abort();
+
+		// 5. IncrementalParserInterpreter:
+		//    - L181: exception during incremental applyEdits executes finally -> parseSession.abortParse()!
+		//    - L240/L244: precedence rule with startState.transition(0).target instanceof DecisionState & precedence StarLoopEntryState exit (alt==2)!
+		ATN precAtn = new ATN(ATNType.PARSER, 10);
+		RuleStartState pr0 = new RuleStartState(); pr0.ruleIndex = 0; pr0.isPrecedenceRule = true;
+		BasicBlockStartState primaryDec = new BasicBlockStartState(); primaryDec.ruleIndex = 0;
+		BasicState pAlt1 = new BasicState(); pAlt1.ruleIndex = 0;
+		BasicState pAlt2 = new BasicState(); pAlt2.ruleIndex = 0;
+		BlockEndState pEnd = new BlockEndState(); pEnd.ruleIndex = 0;
+		primaryDec.endState = pEnd; pEnd.startState = primaryDec;
+		StarLoopEntryState pLoop = new StarLoopEntryState(); pLoop.ruleIndex = 0; pLoop.precedenceRuleDecision = true;
+		BasicState pLoopBody = new BasicState(); pLoopBody.ruleIndex = 0;
+		StarLoopbackState pLoopBack = new StarLoopbackState(); pLoopBack.ruleIndex = 0;
+		RuleStopState prStop = new RuleStopState(); prStop.ruleIndex = 0;
+		pr0.stopState = prStop;
+		pLoop.loopBackState = pLoopBack;
+		precAtn.addState(pr0); precAtn.addState(primaryDec); precAtn.addState(pAlt1); precAtn.addState(pAlt2);
+		precAtn.addState(pEnd); precAtn.addState(pLoop); precAtn.addState(pLoopBody); precAtn.addState(pLoopBack); precAtn.addState(prStop);
+		precAtn.defineDecisionState(primaryDec);
+		precAtn.defineDecisionState(pLoop);
+		pr0.addTransition(new EpsilonTransition(primaryDec));
+		primaryDec.addTransition(new EpsilonTransition(pAlt1));
+		primaryDec.addTransition(new EpsilonTransition(pAlt2));
+		pAlt1.addTransition(new AtomTransition(pEnd, T_A));
+		pAlt2.addTransition(new AtomTransition(pEnd, T_B));
+		pEnd.addTransition(new EpsilonTransition(pLoop));
+		pLoop.addTransition(new EpsilonTransition(pLoopBody));
+		pLoop.addTransition(new EpsilonTransition(prStop));
+		pLoopBody.addTransition(new AtomTransition(pLoopBack, T_B));
+		pLoopBack.addTransition(new EpsilonTransition(pLoop));
+		precAtn.ruleToStartState = new RuleStartState[] { pr0 };
+		precAtn.ruleToStopState = new RuleStopState[] { prStop };
+		precAtn.clearDFA();
+
+		IncrementalParserInterpreter precInterp = new IncrementalParserInterpreter(
+			"Prec.g4", VOCAB, new String[] { "expr" }, precAtn, lex);
+		GreenCst precCst = precInterp.parseInitial(CharStreams.fromString("bb"), 0);
+		assertEquals(2, precCst.getRootSlab().getTokenWidth(precCst.getRootIndex())); // 'b' + 'b' consumed, loop exits alt 2!
+		try {
+			precInterp.applyEdits(CharStreams.fromString("aa"), EditMap.single(2, TextEdit.of(0, 2, "aa")), 99);
+			fail("expected ArrayIndexOutOfBoundsException for invalid startRuleIndex");
+		}
+		catch (ArrayIndexOutOfBoundsException expected) {
+			assertTrue(expected.getMessage().contains("99"));
+		}
+	}
 }

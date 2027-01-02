@@ -479,4 +479,182 @@ public class TestCovTreeFlatBuilderAndHybrid {
 		assertEquals(0, FlatCstMaterializer.resolveRuleStartTokenIndex(deepCst, 0));
 		assertEquals(FlatCst.NONE, FlatCstMaterializer.resolveRuleStopTokenIndex(deepCst, 0));
 	}
+
+	@Test
+	public void testFlatCstBuilderFastPathSlowFallbackAndMaterializerSparseNullTokens() throws Exception {
+		CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(makeToks(T_A, T_B, T_A)));
+		cts.fill();
+		ATN atn = buildAtn();
+		Parser p = makeParser(atn, cts);
+
+		// 1. FlatCstBuilder.enterRule L210 (base >= fs.length, startState < 0, n == kp.length)
+		//    + pushRecursion L338 (startState < 0, n == kp.length, idx < deferredLivePrefix)
+		//    + unrollRecursion L387 (d != recMark, isMatchedEOF, tokens == null)
+		//    + match(state, ttype) L614 & consume(state) L681/684 (fastCommon==null, sessionState==null, tryConsumePacked==-1)
+		FlatCstBuilder fb = FlatCstBuilder.begin(p);
+		fb.enterRule(0, 0, 0, -1); // depth=1
+		// Push depth past initial frameStack length (64 frames = 512 ints) -> hits base >= fs.length at L210!
+		for (int i = 0; i < 66; i++) {
+			fb.enterRule(0, 0, 0, 0);
+		}
+		// startState < 0 and out-of-range altNum on parser-attached enterRule -> L210 slow fallback
+		fb.enterRule(0, 0, -1, 0);
+		fb.exitRule();
+		try {
+			fb.enterRule(0, 99999, 0, 0);
+			fail("expected IllegalArgumentException for OOB altNum");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("altNum"));
+		}
+		for (int i = 0; i < 66; i++) {
+			fb.exitRule();
+		}
+		// Match first token so stopTok >= 0, then hit pushRecursion with startState < 0, OOB altNum, and idx < deferredLivePrefix
+		fb.match(0, T_A);
+		int mark = fb.enterRecursionRule(0, 0, 0, 0);
+		fb.match(0, T_B);
+		fb.pushRecursion(0, 1, -1); // startState < 0 -> L338!
+		try {
+			fb.pushRecursion(0, 99999, 0); // OOB altNum -> L338!
+			fail("expected IllegalArgumentException for OOB altNum");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("altNum"));
+		}
+		fb.deferredLivePrefix = fb.depth;
+		fb.pushRecursion(0, 2, 0); // idx < deferredLivePrefix -> L338!
+		// Also pushRecursionSlow where parent's OFF_LAST_CHILD != prev (FlatCstBuilderOps L349)
+		int pLastSlot = ((fb.depth - 2) << FlatCstBuilder.FRAME_SHIFT) + FlatCstBuilder.OFF_LAST_CHILD;
+		int savedLast = fb.frameStack[pLastSlot];
+		fb.frameStack[pLastSlot] = FlatCst.NONE;
+		fb.pushRecursion(0, 3, -1);
+		fb.frameStack[pLastSlot] = savedLast;
+		fb.deferredLivePrefix = 0;
+		// unrollRecursion with wrong recMark (d != recMark -> L387)
+		try {
+			fb.unrollRecursion(mark + 9);
+			fail("expected IllegalStateException for mismatched recMark");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("Mismatched"));
+		}
+		// consume(state) when tryConsumePacked returns -1 (errorRecoveryMode == true -> L684!)
+		class ErrToggleStrategy extends DefaultErrorStrategy {
+			void enterErr(Parser r) { beginErrorCondition(r); }
+			void exitErr(Parser r) { endErrorCondition(r); }
+		}
+		ErrToggleStrategy desRec = new ErrToggleStrategy();
+		p.setErrorHandler(desRec);
+		desRec.enterErr(p);
+		fb.consume(0); // tryConsumePacked returns -1 in errorRecoveryMode -> consumeSlow (L684)!
+		desRec.exitErr(p);
+		// matchEOF + pushRecursion (L338 isMatchedEOF) + unrollRecursion (L387 isMatchedEOF)
+		fb.matchEOF(0);
+		fb.pushRecursion(0, 1, 0);
+		fb.unrollRecursion(mark);
+		fb.exitRule();
+		// FlatCstBuilderOps.releaseScratch mismatched array lengths (L130: parentIdx, firstChild, nextSibling)
+		fb.parentIdx = new int[1];
+		FlatCst built = fb.finish();
+		assertNotNull(built);
+		for (int mismatchKind = 0; mismatchKind < 2; mismatchKind++) {
+			CommonTokenStream mCts = new CommonTokenStream(new ListTokenSource(makeToks(T_A)));
+			mCts.fill();
+			FlatCstBuilder fbMis = FlatCstBuilder.begin(makeParser(atn, mCts));
+			fbMis.enterRule(0, 0, 0, -1);
+			fbMis.exitRule();
+			if (mismatchKind == 0) {
+				fbMis.firstChild = new int[1];
+			}
+			else {
+				fbMis.nextSibling = new int[1];
+			}
+			assertNotNull(fbMis.finish());
+		}
+
+		// FlatCstBuilder L387 (tokens == null in unrollRecursion), L614/L681 (sessionState == null)
+		Parser pNullTok = makeParser(atn, null);
+		FlatCstBuilder fbNullTok = FlatCstBuilder.begin(pNullTok);
+		fbNullTok.enterRule(0, 0, 0, -1);
+		int nMark = fbNullTok.enterRecursionRule(0, 0, 0, 0);
+		fbNullTok.lastConsumedTokIdx = 0;
+		fbNullTok.unrollRecursion(nMark);
+		fbNullTok.exitRule();
+		assertNotNull(fbNullTok.finish());
+
+		CommonTokenStream stNullCts = new CommonTokenStream(new ListTokenSource(makeToks(T_A, T_B)));
+		stNullCts.fill();
+		FlatCstBuilder fbStNull = FlatCstBuilder.begin(makeParser(atn, stNullCts));
+		fbStNull.enterRule(0, 0, 0, -1);
+		fbStNull.sessionState = null;
+		fbStNull.match(0, T_A); // L614 st == null!
+		fbStNull.consume(0); // L681 st == null!
+		fbStNull.exitRule();
+		assertNotNull(fbStNull.finish());
+
+		// match(state, ttype) & consume(state) with non-CommonTokenStream (fastCommon == null -> L614, L681)
+		org.antlr.v4.runtime.BufferedTokenStream plainBts =
+			new org.antlr.v4.runtime.BufferedTokenStream(new ListTokenSource(makeToks(T_A, T_B)));
+		plainBts.fill();
+		Parser pPlain = makeParser(atn, plainBts);
+		FlatCstBuilder fbPlain = FlatCstBuilder.begin(pPlain);
+		fbPlain.enterRule(0, 0, 0, -1);
+		fbPlain.match(0, T_A); // fastCommon == null -> L614!
+		fbPlain.consume(0); // fastCommon == null -> L681!
+		fbPlain.exitRule();
+		assertNotNull(fbPlain.finish());
+
+		// FlatCstBuilderOps L615: syncOrRecoverSlow(SYNC_LA) twice on nullable decision state (deferredSyncState >= 0)
+		ATN optAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState oS = new RuleStartState(); oS.ruleIndex = 0;
+		BasicBlockStartState oBlk = new BasicBlockStartState(); oBlk.ruleIndex = 0;
+		BasicState oA = new BasicState(); oA.ruleIndex = 0;
+		BlockEndState oEnd = new BlockEndState(); oEnd.ruleIndex = 0;
+		RuleStopState oStop = new RuleStopState(); oStop.ruleIndex = 0;
+		oS.stopState = oStop; oBlk.endState = oEnd;
+		for (ATNState st : new ATNState[] { oS, oBlk, oA, oEnd, oStop }) {
+			st.stateNumber = optAtn.states.size(); optAtn.addState(st);
+		}
+		oBlk.decision = 0; optAtn.decisionToState.add(oBlk);
+		oS.addTransition(new EpsilonTransition(oBlk));
+		oBlk.addTransition(new EpsilonTransition(oA));
+		oBlk.addTransition(new EpsilonTransition(oEnd));
+		oA.addTransition(new AtomTransition(oEnd, T_A));
+		oEnd.addTransition(new EpsilonTransition(oStop));
+		optAtn.ruleToStartState = new RuleStartState[] { oS };
+		optAtn.ruleToStopState = new RuleStopState[] { oStop };
+		CommonTokenStream optCts = new CommonTokenStream(new ListTokenSource(makeToks(T_B)));
+		optCts.fill();
+		Parser pOpt = makeParser(optAtn, optCts);
+		FlatCstBuilder fbOpt = FlatCstBuilder.begin(pOpt);
+		fbOpt.enterRule(0, 0, oS.stateNumber, -1);
+		FlatCstBuilderOps.syncOrRecoverSlow(fbOpt, FlatCstBuilderOps.SYNC_LA, oBlk.stateNumber, null); // latches deferredSyncState >= 0
+		FlatCstBuilderOps.syncOrRecoverSlow(fbOpt, FlatCstBuilderOps.SYNC_LA, oBlk.stateNumber, null); // deferredSyncState >= 0 already -> L615!
+		fbOpt.exitRule();
+		fbOpt.finish();
+
+		// FlatCst L251: getTokenType on KIND_TERMINAL and KIND_ERROR when tokens == null
+		FlatCst nullTokCst = new FlatCst(
+			new int[] { (FlatCst.KIND_TERMINAL << 30), (FlatCst.KIND_ERROR << 30) },
+			new int[] { FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, FlatCst.NONE },
+			new int[] { FlatCst.NONE, FlatCst.NONE },
+			0, null, RULES, null, null, null, null);
+		assertEquals(Token.INVALID_TYPE, nullTokCst.getTokenType(0));
+		assertEquals(Token.INVALID_TYPE, nullTokCst.getTokenType(1));
+
+		// 2. FlatCstMaterializer L123-124 (sparse rule with startIdx >= 0, stopIdx >= 0, tokens == null)
+		FlatCst sparseNullToks = new FlatCst(
+			new int[] { (0 << FlatCst.RULE_INDEX_SHIFT) },
+			new int[] { FlatCst.NONE },
+			new int[] { FlatCst.NONE },
+			new int[] { FlatCst.NONE },
+			0, null, RULES, null,
+			new int[] { 0 }, new int[] { 0 }, new int[] { 1 });
+		ParserRuleContext matNull = FlatCstMaterializer.materialize(sparseNullToks);
+		assertNotNull(matNull);
+		assertNull(matNull.start);
+		assertNull(matNull.stop);
+	}
 }

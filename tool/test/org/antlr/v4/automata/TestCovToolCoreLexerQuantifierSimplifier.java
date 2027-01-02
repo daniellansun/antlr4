@@ -523,7 +523,10 @@ public class TestCovToolCoreLexerQuantifierSimplifier {
 			}
 			assertEquals("plus-in-star rejection variant " + v, 0, LexerQuantifierSimplifier.simplify(atn));
 		}
+	}
 
+	@Test
+	public void testInDegreeAndFinalPrecisionGuardBranches() {
 		// 4. Remaining inDegree guards in trySimplifyPlusInStar (L194-196): plusStart, plusLoopEnd, starEnd, starLoop
 		for (int targetSlot = 0; targetSlot < 4; targetSlot++) {
 			ATN atn = newBaseLexerAtn(1);
@@ -699,5 +702,99 @@ public class TestCovToolCoreLexerQuantifierSimplifier {
 			starLoopEnd.addTransition(new EpsilonTransition(atn.ruleToStartState[0]));
 			assertEquals("edge kind " + kind, 0, LexerQuantifierSimplifier.simplify(atn));
 		}
+	}
+
+	@Test
+	public void testIter4RemainingQuantifierSimplifierBranches() {
+		// 1. L171: nested optional ((a)? )? where outerEnd loops back to outer OR outerEnd
+		for (int selfKind = 0; selfKind < 2; selfKind++) {
+			ATN atn = newBaseLexerAtn(1);
+			BasicBlockStartState outer = new BasicBlockStartState();
+			BlockEndState outerEnd = new BlockEndState();
+			BasicBlockStartState inner = new BasicBlockStartState();
+			BlockEndState innerEnd = new BlockEndState();
+			BasicState body = new BasicState();
+			for (ATNState st : new ATNState[] { outer, outerEnd, inner, innerEnd, body }) {
+				st.ruleIndex = 0;
+				atn.addState(st);
+			}
+			outer.endState = outerEnd; outerEnd.startState = outer;
+			inner.endState = innerEnd; innerEnd.startState = inner;
+			atn.ruleToStartState[0].addTransition(new EpsilonTransition(outer));
+			outer.addTransition(new EpsilonTransition(inner));
+			outer.addTransition(new EpsilonTransition(outerEnd));
+			inner.addTransition(new EpsilonTransition(body));
+			inner.addTransition(new EpsilonTransition(innerEnd));
+			body.addTransition(new AtomTransition(innerEnd, 'a'));
+			innerEnd.addTransition(new EpsilonTransition(outerEnd));
+			outerEnd.addTransition(new EpsilonTransition(selfKind == 0 ? outer : outerEnd));
+			atn.defineDecisionState(outer);
+			atn.defineDecisionState(inner);
+			assertEquals("self-looping outerEnd must not collapse", 0, LexerQuantifierSimplifier.simplify(atn));
+		}
+
+		// 2. L246 (next == null inside isPureGreedySubgraph) + L277 (tgt == null, stateNumber < 0, >= length)
+		ATN nullTgtAtn = newBaseLexerAtn(1);
+		BasicBlockStartState outer2 = new BasicBlockStartState();
+		BlockEndState outerEnd2 = new BlockEndState();
+		BasicBlockStartState inner2 = new BasicBlockStartState();
+		BlockEndState innerEnd2 = new BlockEndState();
+		BasicState body2 = new BasicState();
+		for (ATNState st : new ATNState[] { outer2, outerEnd2, inner2, innerEnd2, body2 }) {
+			st.ruleIndex = 0;
+			nullTgtAtn.addState(st);
+		}
+		outer2.endState = outerEnd2; outerEnd2.startState = outer2;
+		inner2.endState = innerEnd2; innerEnd2.startState = inner2;
+		nullTgtAtn.ruleToStartState[0].addTransition(new EpsilonTransition(outer2));
+		outer2.addTransition(new EpsilonTransition(inner2));
+		outer2.addTransition(new EpsilonTransition(outerEnd2));
+		inner2.addTransition(new EpsilonTransition(body2));
+		inner2.addTransition(new EpsilonTransition(innerEnd2));
+		EpsilonTransition nullTgtTr = new EpsilonTransition(innerEnd2);
+		nullTgtTr.target = null;
+		body2.addTransition(nullTgtTr); // transitionTarget == null -> L246 & L277!
+		BasicState negTarget = new BasicState(); negTarget.stateNumber = -1;
+		BasicState oobTarget = new BasicState(); oobTarget.stateNumber = 9999;
+		BasicState dummyHolder = new BasicState(); dummyHolder.ruleIndex = 0; nullTgtAtn.addState(dummyHolder);
+		dummyHolder.addTransition(new EpsilonTransition(negTarget));
+		dummyHolder.addTransition(new EpsilonTransition(oobTarget));
+		innerEnd2.addTransition(new EpsilonTransition(outerEnd2));
+		outerEnd2.addTransition(new EpsilonTransition(nullTgtAtn.ruleToStopState[0]));
+		nullTgtAtn.defineDecisionState(outer2);
+		nullTgtAtn.defineDecisionState(inner2);
+		assertEquals(0, LexerQuantifierSimplifier.simplify(nullTgtAtn));
+
+		// 3. L325: pruneAndRenumberDecisions with null, stateNumber == -1, stateNumber >= states.size(), and states.get(sn) != d
+		ATN pruneAtn = newBaseLexerAtn(1);
+		BasicBlockStartState pOuter = new BasicBlockStartState();
+		BlockEndState pOuterEnd = new BlockEndState();
+		BasicBlockStartState pInner = new BasicBlockStartState();
+		BlockEndState pInnerEnd = new BlockEndState();
+		BasicState pBody = new BasicState();
+		for (ATNState st : new ATNState[] { pOuter, pOuterEnd, pInner, pInnerEnd, pBody }) {
+			st.ruleIndex = 0;
+			pruneAtn.addState(st);
+		}
+		pOuter.endState = pOuterEnd; pOuterEnd.startState = pOuter;
+		pInner.endState = pInnerEnd; pInnerEnd.startState = pInner;
+		pruneAtn.ruleToStartState[0].addTransition(new EpsilonTransition(pOuter));
+		pOuter.addTransition(new EpsilonTransition(pInner));
+		pOuter.addTransition(new EpsilonTransition(pOuterEnd));
+		pInner.addTransition(new EpsilonTransition(pBody));
+		pInner.addTransition(new EpsilonTransition(pInnerEnd));
+		pBody.addTransition(new AtomTransition(pInnerEnd, 'x'));
+		pInnerEnd.addTransition(new EpsilonTransition(pOuterEnd));
+		pOuterEnd.addTransition(new EpsilonTransition(pruneAtn.ruleToStopState[0]));
+		pruneAtn.defineDecisionState(pOuter);
+		pruneAtn.defineDecisionState(pInner);
+		BasicBlockStartState oobDec = new BasicBlockStartState(); oobDec.stateNumber = 9999;
+		BasicBlockStartState mismatchDec = new BasicBlockStartState(); mismatchDec.stateNumber = pBody.stateNumber;
+		pruneAtn.decisionToState.add(null);
+		pruneAtn.decisionToState.add(oobDec);
+		pruneAtn.decisionToState.add(mismatchDec);
+		assertEquals(1, LexerQuantifierSimplifier.simplify(pruneAtn));
+		assertEquals(-1, oobDec.decision);
+		assertEquals(-1, mismatchDec.decision);
 	}
 }

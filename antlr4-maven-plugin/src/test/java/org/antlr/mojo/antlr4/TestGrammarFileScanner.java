@@ -110,6 +110,15 @@ public class TestGrammarFileScanner {
 		assertFalse(GrammarFileScanner.matches("a*b*c.g4", "aXXbYYd.g4"));
 		assertTrue(GrammarFileScanner.matches("foo+bar(1).[v2]$^.g4", "foo+bar(1).[v2]$^.g4"));
 		assertTrue(GrammarFileScanner.matches("/", "any/file.g4"));
+		assertTrue(GrammarFileScanner.matches("imports/**/", "imports/Base.g4"));
+		assertFalse(GrammarFileScanner.matches(".", "Foo.g4"));
+		assertFalse(GrammarFileScanner.matches("./.", "Foo.g4"));
+		assertFalse(GrammarFileScanner.matches("Foo.g4", "."));
+		assertTrue(GrammarFileScanner.matches("a/**", "a"));
+		assertFalse(GrammarFileScanner.matches("a/**/b", "a"));
+		assertTrue(GrammarFileScanner.matches("Foo*", "Foo"));
+		assertTrue(GrammarFileScanner.matches("Foo**", "Foo"));
+		assertFalse(GrammarFileScanner.matches("Foo*bar", "Foo"));
 		assertFalse(GrammarFileScanner.matches(null, "Foo.g4"));
 		assertFalse(GrammarFileScanner.matches("", "Foo.g4"));
 		assertFalse(GrammarFileScanner.matches("**/*.g4", null));

@@ -26,6 +26,7 @@ import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.StarLoopbackState;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.tree.ErrorNode;
@@ -623,6 +624,71 @@ public class TestParserCoreAndHotPaths {
 		suppress[0] = true;
 		raceP.addErrorListener(new BaseErrorListener());
 		assertNotSame(d1, raceP.getErrorListenerDispatch());
+	}
+
+	@Test
+	public void testParserLaAtSyncAndSoftKeywordEdgeBranches() throws RecognitionException {
+		ATN atn = buildChoiceAtn(2, 1, 2);
+		MiniParser p = new MiniParser(streamOfTypes(1, 2), atn, true);
+		p.setContext(new ParserRuleContext());
+		// _laAtSync: DefaultErrorStrategy with nextTokensContext != null -> takes _syncLaSlow() (Parser.java:580)
+		DefaultErrorStrategy des = (DefaultErrorStrategy) p.getErrorHandler();
+		des.nextTokensContext = p.getContext();
+		des.nextTokensState = 0;
+		assertEquals(1, p._laAt(0));
+		des.nextTokensContext = null;
+		// Custom DefaultErrorStrategy subclass (isSyncRequired()==true, fastErrorHandler==NO_FAST_DES!=_errHandler) -> _laAtSync() false branch!
+		p.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public void reportMatch(Parser recognizer) { super.reportMatch(recognizer); }
+		});
+		assertEquals(1, p._laAt(0));
+
+		// SoftKeywordSupport.textEqualsStreamRange: non-CodePointCharStream with expected == null returning null vs non-null (L55)
+		CharStream nullTextCs = new UnbufferedCharStream(new java.io.StringReader("ab")) {
+			@Override public int size() { return 2; }
+			@Override public String getText(Interval interval) { return null; }
+		};
+		CharStream nonNullTextCs = new UnbufferedCharStream(new java.io.StringReader("ab")) {
+			@Override public int size() { return 2; }
+			@Override public String getText(Interval interval) { return "ab"; }
+		};
+		assertTrue(SoftKeywordSupport.textEqualsStreamRange(nullTextCs, 0, 1, null));
+		assertFalse(SoftKeywordSupport.textEqualsStreamRange(nonNullTextCs, 0, 1, null));
+
+		// SoftKeywordSupport.kw: k==1 and k>=2 with CommonTokenStream p out of bounds (L187, L204, L209)
+		CommonTokenStream cts = streamOfTypes(1, 2);
+		cts.fill();
+		MiniParser pKw = new MiniParser(cts, atn, true);
+		pKw.setContext(new ParserRuleContext());
+		cts.cachedLT1 = null;
+		cts.p = -2;
+		assertFalse(SoftKeywordSupport.kw(pKw, 1, "t1"));
+		assertFalse(SoftKeywordSupport.kw(pKw, 2, "t2"));
+		cts.p = cts.fastTokens.size;
+		assertFalse(SoftKeywordSupport.kw(pKw, 1, "t1"));
+		assertFalse(SoftKeywordSupport.kw(pKw, 2, "t2"));
+
+		// SoftKeywordSupport.matchKw: both _errHandler!=fastNoReportMatchHandler and errorRecoveryMode==true (L224)
+		cts.seek(0);
+		pKw.setErrorHandler(new ANTLRErrorStrategy() {
+			@Override public void reset(Parser recognizer) {}
+			@Override public Token recoverInline(Parser recognizer) { return recognizer.getCurrentToken(); }
+			@Override public void recover(Parser recognizer, RecognitionException e) {}
+			@Override public void sync(Parser recognizer) {}
+			@Override public boolean inErrorRecoveryMode(Parser recognizer) { return false; }
+			@Override public void reportMatch(Parser recognizer) {}
+			@Override public void reportError(Parser recognizer, RecognitionException e) {}
+		});
+		Token matchedCustom = SoftKeywordSupport.matchKw(pKw, 0, 1, cts.LT(1).getText());
+		assertEquals(1, matchedCustom.getType());
+		cts.seek(0);
+		DefaultErrorStrategy recDes = new DefaultErrorStrategy();
+		pKw.setErrorHandler(recDes);
+		pKw.ensureErrorHandlerSynced();
+		recDes.beginErrorCondition(pKw);
+		Token matched = SoftKeywordSupport.matchKw(pKw, 0, 1, cts.LT(1).getText());
+		assertEquals(1, matched.getType());
+		assertFalse(pKw.errorRecoveryMode);
 	}
 
 }

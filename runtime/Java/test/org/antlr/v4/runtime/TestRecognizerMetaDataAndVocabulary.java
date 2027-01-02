@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.antlr.v4.runtime.LexerTestSupport.AtnBuilder;
@@ -553,5 +554,87 @@ public class TestRecognizerMetaDataAndVocabulary {
 			this.utf8 = utf8;
 			this.stringUtf8Idx = stringUtf8Idx;
 		}
+	}
+
+	@Test(timeout = 30000)
+	public void testRecognizerRemoveNullListenerAndConcurrentAddCasRetry() throws Exception {
+		final Recognizer<Token, ATNSimulator> rec = new Recognizer<Token, ATNSimulator>() {
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public String[] getRuleNames() { return new String[0]; }
+			@Override public String getGrammarFileName() { return "R.g4"; }
+			@Override public ATN getATN() { return null; }
+			@Override public IntStream getInputStream() { return null; }
+			@Override public TokenFactory getTokenFactory() { return CommonTokenFactory.DEFAULT; }
+			@Override public void setTokenFactory(TokenFactory input) { }
+		};
+		// removeErrorListener(null) exercises listener == null branch (Recognizer.java:425)
+		rec.removeErrorListener(null);
+		assertEquals(1, rec.getErrorListeners().size());
+
+		// Concurrent addErrorListener CAS contention exercises retry branch (Recognizer.java:406, 410)
+		final int threads = 4;
+		final int rounds = 200;
+		final CyclicBarrier barrier = new CyclicBarrier(threads);
+		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+		final Thread[] workers = new Thread[threads];
+		for (int i = 0; i < threads; i++) {
+			workers[i] = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						for (int r = 0; r < rounds; r++) {
+							barrier.await(15, TimeUnit.SECONDS);
+							rec.addErrorListener(new BaseErrorListener());
+						}
+					}
+					catch (Throwable t) {
+						err.compareAndSet(null, t);
+						for (Thread w : workers) {
+							if (w != null && w != Thread.currentThread()) {
+								w.interrupt();
+							}
+						}
+					}
+				}
+			}, "rec-cas-" + i);
+			workers[i].start();
+		}
+		boolean anyHung = false;
+		try {
+			for (Thread w : workers) {
+				w.join(15_000L);
+			}
+		}
+		finally {
+			for (Thread w : workers) {
+				if (w != null && w.isAlive()) {
+					anyHung = true;
+				}
+			}
+			if (anyHung) {
+				for (Thread w : workers) {
+					if (w != null && w.isAlive()) {
+						w.interrupt();
+					}
+				}
+				boolean interrupted = false;
+				for (Thread w : workers) {
+					if (w != null && w.isAlive()) {
+						try {
+							w.join(5_000L);
+						}
+						catch (InterruptedException ie) {
+							interrupted = true;
+						}
+					}
+				}
+				if (interrupted) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		}
+		assertFalse("worker threads must not hang", anyHung);
+		assertNull("unexpected worker error: " + err.get(), err.get());
+		assertEquals(1 + threads * rounds, rec.getErrorListeners().size());
 	}
 }

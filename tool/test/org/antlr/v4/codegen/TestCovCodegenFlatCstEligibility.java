@@ -29,9 +29,20 @@ import org.antlr.v4.codegen.model.chunk.TokenPropertyRef_text;
 import org.antlr.v4.codegen.model.chunk.TokenPropertyRef_type;
 import org.antlr.v4.codegen.model.decl.Decl;
 import org.antlr.v4.codegen.model.decl.TokenDecl;
+import org.antlr.v4.misc.OrderedHashMap;
+import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.BasicState;
+import org.antlr.v4.runtime.atn.RuleStartState;
+import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.tool.ANTLRMessage;
 import org.antlr.v4.tool.ANTLRToolListener;
+import org.antlr.v4.tool.AttributeDict;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LeftRecursiveRule;
+import org.antlr.v4.tool.LexerGrammar;
+import org.antlr.v4.tool.Rule;
+import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.antlr.v4.parse.ANTLRParser;
@@ -48,6 +59,8 @@ import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -409,5 +422,384 @@ public class TestCovCodegenFlatCstEligibility {
 		assertTrue(FlatCstActionLoweringHelper.containsAnyReserved("int x = _lbl_a;"));
 		assertTrue(FlatCstActionLoweringHelper.containsAnyReserved("_spBase + 1"));
 		assertFalse(FlatCstActionLoweringHelper.containsAnyReserved("normalIdent + 1"));
+	}
+
+	@Test
+	public void testBroadEligibilityFlatEligibilityAndGreenCstDeepBranches() {
+		// 1) Broad & strict eligibility: ruleRefsInActions (L 254, L 284!), throws, retvals,
+		//    ctx-dep preds, local/label collision, LeftRecursiveRule ref labels, element options,
+		//    reserved locals (_parentctx/_inv/_recMark), @init/@after/catch/finally, cyclic islands
+		String richG =
+			"grammar BroadAndStrictDeep;\n" +
+			"start : okRule refRule throwsRule retRule ctxPredRule lblLocalRule lrRule hookRule cycA badPred EOF ;\n" +
+			"okRule : ID ;\n" +
+			"refRule : sub { String s = $sub.text; } ;\n" +
+			"sub : ID ;\n" +
+			"throwsRule throws RuntimeException : ID ;\n" +
+			"retRule returns [int v] : ID { $v = 1; } ;\n" +
+			"ctxPredRule locals [int k] : {$k > 0}? ID | ID ;\n" +
+			"lblLocalRule locals [int k] : t=ID { int y = _inv + _recMark + _parentctx.getRuleIndex(); } ;\n" +
+			"lrRule : <assoc=right> a=lrRule '+' b=lrRule | ID ;\n" +
+			"hookRule @init { int a = 1; } @after { int b = 2; } : ID ; catch [RuntimeException e] { int c = _ctx.getRuleIndex(); } finally { int d = 3; }\n" +
+			"cycA : ID cycB { Object p = getParent(); } ;\n" +
+			"cycB : ID cycA | ID ;\n" +
+			"badPred : { _fc != null }? ID | ID ;\n" +
+			"ID : [a-z]+ ;\n";
+		ParsedModel rm = buildModel(richG);
+
+		// Strict FlatCstEligibilityAnalyzer guards + MAX_FLAT_RULES overflow (L 129-130!)
+		assertFalse(FlatCstEligibilityAnalyzer.analyze(null).eligible);
+		Tool quietTool = new Tool();
+		quietTool.removeListeners();
+		quietTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		LexerGrammar lg = (LexerGrammar) quietTool.createGrammar(
+			quietTool.parseGrammarFromString("lexer grammar LOnly; A : 'a';"));
+		assertFalse(FlatCstEligibilityAnalyzer.analyze(lg).eligible);
+		assertFalse(FlatCstEligibilityAnalyzer.analyze(rm.g).eligible);
+
+		// Broad eligibility guards: null/lexer/null-atn/empty-rules/null-funcs/contextSuperClass/MAX_FLAT_RULES
+		assertTrue(FlatCstBroadEligibilityHelper.analyze(null, rm.file.parser.funcs).entryEligible.isEmpty());
+		assertTrue(FlatCstBroadEligibilityHelper.analyze(lg, rm.file.parser.funcs).entryEligible.isEmpty());
+		assertTrue(FlatCstBroadEligibilityHelper.analyze(rm.g, null).entryEligible.isEmpty());
+
+		FlatCstBroadEligibilityHelper.Plan richPlan =
+			FlatCstBroadEligibilityHelper.analyze(rm.g, rm.file.parser.funcs);
+		assertTrue("okRule should be direct-eligible", richPlan.directEligible.contains("okRule"));
+		assertFalse("refRule with ruleRefsInActions must NOT be direct-eligible (L 254/284)",
+			richPlan.directEligible.contains("refRule"));
+		assertFalse("throwsRule must NOT be direct-eligible", richPlan.directEligible.contains("throwsRule"));
+		assertFalse("retRule must NOT be direct-eligible", richPlan.directEligible.contains("retRule"));
+		assertFalse("ctxPredRule must NOT be direct-eligible", richPlan.directEligible.contains("ctxPredRule"));
+		assertFalse("badPred must NOT be direct-eligible", richPlan.directEligible.contains("badPred"));
+
+		// Synthetic mutations (always restored in finally) for MAX_FLAT_RULES (L 129-130, L 99),
+		// null Rule entry (L 117), r.index >= MAX_FLAT_RULES (L 235), and null/invalid ATN state (L 488, L 508, L 515)
+		OrderedHashMap<String, Rule> origRules = rm.g.rules;
+		Rule okRule = rm.g.getRule("okRule");
+		int origOkIndex = okRule.index;
+		ATN origAtn = rm.g.atn;
+		int origAtnStatesSize = origAtn.states.size();
+		try {
+			// Exceed MAX_FLAT_RULES cleanly via size() override
+			OrderedHashMap<String, Rule> hugeRules = new OrderedHashMap<String, Rule>() {
+				@Override public int size() { return FlatCstEligibilityAnalyzer.MAX_FLAT_RULES + 1; }
+			};
+			hugeRules.putAll(origRules);
+			rm.g.rules = hugeRules;
+			FlatCstEligibilityAnalyzer.Result overRes = FlatCstEligibilityAnalyzer.analyze(rm.g);
+			assertFalse(overRes.eligible);
+			assertTrue(overRes.reasons.get(0).detail.contains("exceeds FlatCst 16-bit limit"));
+			assertTrue(FlatCstBroadEligibilityHelper.analyze(rm.g, rm.file.parser.funcs).entryEligible.isEmpty());
+
+			// Empty rules & null ATN
+			rm.g.rules = new OrderedHashMap<String, Rule>();
+			assertFalse(FlatCstEligibilityAnalyzer.analyze(rm.g).eligible);
+			assertTrue(FlatCstBroadEligibilityHelper.analyze(rm.g, rm.file.parser.funcs).entryEligible.isEmpty());
+			rm.g.rules = origRules;
+			rm.g.atn = null;
+			assertFalse(FlatCstEligibilityAnalyzer.analyze(rm.g).eligible);
+			assertTrue(FlatCstBroadEligibilityHelper.analyze(rm.g, rm.file.parser.funcs).entryEligible.isEmpty());
+			rm.g.atn = origAtn;
+
+			// Null rule in map & r.index >= MAX_FLAT_RULES for FlatCstEligibilityAnalyzer;
+			// null/bad/out-of-range ATN states for BOTH FlatCstEligibilityAnalyzer & FlatCstBroadEligibilityHelper (L 488, L 507-508, L 515)
+			BasicState badState = new BasicState(); badState.ruleIndex = -1;
+			BasicState hiIdxState = new BasicState(); hiIdxState.ruleIndex = 9999; // hits s.ruleIndex >= names.length -> L 508!
+			RuleStartState badTarget = new RuleStartState(); badTarget.ruleIndex = -1;
+			RuleStartState hiTarget = new RuleStartState(); hiTarget.ruleIndex = 9999;
+			BasicState callerWithBadTarget = new BasicState(); callerWithBadTarget.ruleIndex = 0;
+			callerWithBadTarget.addTransition(new RuleTransition(badTarget, -1, 0, badState));
+			callerWithBadTarget.addTransition(new RuleTransition(hiTarget, 9999, 0, badState));
+			origAtn.states.add(null);
+			origAtn.states.add(badState);
+			origAtn.states.add(hiIdxState);
+			origAtn.states.add(callerWithBadTarget);
+
+			OrderedHashMap<String, Rule> withNull = new OrderedHashMap<String, Rule>();
+			withNull.putAll(origRules);
+			withNull.put("__nullRule", null);
+			rm.g.rules = withNull;
+			okRule.index = FlatCstEligibilityAnalyzer.MAX_FLAT_RULES + 5;
+			FlatCstEligibilityAnalyzer.Result overIdxRes = FlatCstEligibilityAnalyzer.analyze(rm.g);
+			assertFalse(overIdxRes.eligible);
+			rm.g.rules = origRules;
+			okRule.index = origOkIndex;
+
+			// Rule with null attribute in args (L 476) & null/bad ATN states in FlatCstBroadEligibilityHelper (L 508, L 515)
+			AttributeDict badDict = new AttributeDict();
+			badDict.attributes.put("nullAttr", null);
+			okRule.args = badDict;
+			FlatCstBroadEligibilityHelper.Plan mutatedPlan =
+				FlatCstBroadEligibilityHelper.analyze(rm.g, rm.file.parser.funcs);
+			assertFalse("Rule with null arg attribute must be excluded",
+				mutatedPlan.directEligible.contains("okRule"));
+			okRule.args = null;
+		}
+		finally {
+			rm.g.rules = origRules;
+			okRule.index = origOkIndex;
+			okRule.args = null;
+			rm.g.atn = origAtn;
+			while (origAtn.states.size() > origAtnStatesSize) {
+				origAtn.states.remove(origAtn.states.size() - 1);
+			}
+		}
+
+		// 2) GreenCstCodeGenSupport deep branches (L 56, 61, 74, 83, 112-126, 139-151, 163-181)
+		GreenCstCodeGenSupport.populateGreenCst(null, rm.g, rm.file.parser);
+		GreenCstCodeGenSupport.populateGreenCst(rm.factory, null, rm.file.parser);
+		GreenCstCodeGenSupport.populateGreenCst(rm.factory, rm.g, null);
+		GreenCstCodeGenSupport.populateGreenCst(rm.factory, lg, rm.file.parser);
+
+		// Grammar with <r>Flat collision (ignored for GreenCst! L 144), two forward-only allow-listed predicates (L 126),
+		// and a left-recursive rule (isSyntheticLeftRecPreambleAction!)
+		String greenOkG =
+			"grammar GreenOkAndFlatCollide;\n" +
+			"start : s sFlat e EOF ;\n" +
+			"s : {_input.LA(1) == ID}? ID | {_input.LA(1) == NUM}? NUM ;\n" +
+			"sFlat : ID ;\n" +
+			"e : e '+' e | ID ;\n" +
+			"ID : [a-z]+ ; NUM : [0-9]+ ;\n";
+		ParsedModel gm = buildModel(greenOkG);
+		gm.file.parser.flatCstMethods = null;
+		GreenCstCodeGenSupport.populateGreenCst(gm.factory, gm.g, gm.file.parser);
+		assertNotNull("Grammar with <r>Flat collision & allow-listed preds must still emit GreenCst",
+			gm.file.parser.flatCstMethods);
+		assertFalse(gm.file.parser.flatCstMethods.isEmpty());
+
+		// Empty parser.funcs -> emitted.isEmpty() (L 83 false) and null parser.funcs (L 56)
+		List<RuleFunction> origFuncs = gm.file.parser.funcs;
+		ATN origGmAtn = gm.g.atn;
+		try {
+			gm.file.parser.funcs = null;
+			GreenCstCodeGenSupport.populateGreenCst(gm.factory, gm.g, gm.file.parser);
+			gm.file.parser.funcs = Collections.emptyList();
+			gm.file.parser.flatCstMethods = null;
+			GreenCstCodeGenSupport.populateGreenCst(gm.factory, gm.g, gm.file.parser);
+			assertNull(gm.file.parser.flatCstMethods);
+			gm.file.parser.funcs = origFuncs;
+
+			// Non-left-rec grammar with g.atn == null -> FlatCstEligibilityAnalyzer returns eligible=false with empty reasons -> L 151!
+			ParsedModel simpleGreenM = buildModel("grammar SimpleNullAtn;\ns : ID ;\nID : [a-z]+ ;\n");
+			ATN origSimpleAtn = simpleGreenM.g.atn;
+			try {
+				simpleGreenM.g.atn = null;
+				simpleGreenM.file.parser.flatCstMethods = null;
+				GreenCstCodeGenSupport.populateGreenCst(simpleGreenM.factory, simpleGreenM.g, simpleGreenM.file.parser);
+				assertNull("Ineligible null-ATN grammar must skip GreenCst via L 151",
+					simpleGreenM.file.parser.flatCstMethods);
+			}
+			finally {
+				simpleGreenM.g.atn = origSimpleAtn;
+			}
+
+			// Grammar-level contextSuperClass reason (reason.ruleName == null at L 145!)
+			ParsedModel superM = buildModel(
+				"grammar GreenSuper;\noptions { contextSuperClass = Object; }\ns : ID ;\nID : [a-z]+ ;\n");
+			superM.file.parser.flatCstMethods = null;
+			GreenCstCodeGenSupport.populateGreenCst(superM.factory, superM.g, superM.file.parser);
+			assertNull(superM.file.parser.flatCstMethods);
+
+			// Action containing _gc (L 120) and non-BlockStartState entry on LeftRecursiveRule (L 181)
+			ParsedModel gcRefM = buildModel("grammar GreenGcRef;\ns : { int x = _gc; } ID ;\nID : [a-z]+ ;\n");
+			gcRefM.file.parser.flatCstMethods = null;
+			GreenCstCodeGenSupport.populateGreenCst(gcRefM.factory, gcRefM.g, gcRefM.file.parser);
+			assertNull(gcRefM.file.parser.flatCstMethods);
+
+			Rule lr = gm.g.getRule("e");
+			assertTrue(lr instanceof LeftRecursiveRule);
+			RuleStartState lrStart = gm.g.atn.ruleToStartState[lr.index];
+			ATNState origTarget = lrStart.transition(0).target;
+			try {
+				ActionAST emptyAct = new ActionAST(new org.antlr.runtime.CommonToken(ANTLRParser.ACTION, "{}"));
+				BasicState directEntry = new BasicState();
+				emptyAct.atnState = directEntry;
+				lrStart.transition(0).target = directEntry;
+				lr.actions.add(null);
+				lr.actions.add(emptyAct);
+				gm.file.parser.flatCstMethods = null;
+				GreenCstCodeGenSupport.populateGreenCst(gm.factory, gm.g, gm.file.parser);
+				lr.actions.remove(lr.actions.size() - 1);
+				lr.actions.remove(lr.actions.size() - 1);
+			}
+			finally {
+				lrStart.transition(0).target = origTarget;
+			}
+		}
+		finally {
+			gm.file.parser.funcs = origFuncs;
+			gm.g.atn = origGmAtn;
+		}
+	}
+
+	@Test
+	public void testBroadEligibilityGreenAndFlatGuardsIter3() throws Exception {
+		// 1) GreenCstCodeGenSupport: r.actions==null, null action/text, <r>Flat allowed under -green-cst,
+		//    and isSyntheticLeftRecPreambleAction edge guards (moved from TestCovCodegenIter4FlatAndGreen)
+		ParsedModel greenFlatCol = buildModel("grammar GreenOk; r : A ; rFlat : A ; A : 'a' ;");
+		greenFlatCol.file.parser.flatCstMethods = null;
+		GreenCstCodeGenSupport.populateGreenCst(greenFlatCol.factory, greenFlatCol.g, greenFlatCol.file.parser);
+		assertNotNull(greenFlatCol.file.parser.flatCstMethods);
+
+		Rule gr = greenFlatCol.g.getRule("r");
+		List<ActionAST> savedGrActs = gr.actions;
+		try {
+			gr.actions = null;
+			greenFlatCol.file.parser.flatCstMethods = null;
+			GreenCstCodeGenSupport.populateGreenCst(greenFlatCol.factory, greenFlatCol.g, greenFlatCol.file.parser);
+			assertNotNull(greenFlatCol.file.parser.flatCstMethods);
+
+			ActionAST nullTxtAct = new ActionAST(new org.antlr.runtime.CommonToken(ANTLRParser.ACTION, null));
+			gr.actions = Arrays.asList(null, nullTxtAct);
+			greenFlatCol.file.parser.flatCstMethods = null;
+			GreenCstCodeGenSupport.populateGreenCst(greenFlatCol.factory, greenFlatCol.g, greenFlatCol.file.parser);
+			assertNull(greenFlatCol.file.parser.flatCstMethods);
+		}
+		finally {
+			gr.actions = savedGrActs;
+		}
+
+		ParsedModel lrGreen = buildModel("grammar LrGreenEdge; e : e '+' e | A ; A : 'a' ;");
+		LeftRecursiveRule lrE = (LeftRecursiveRule) lrGreen.g.getRule("e");
+		RuleStartState origRs = lrGreen.g.atn.ruleToStartState[lrE.index];
+		int origIdx = lrE.index;
+		try {
+			lrE.index = -1;
+			lrGreen.file.parser.flatCstMethods = null;
+			GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+			assertNull(lrGreen.file.parser.flatCstMethods);
+
+			lrE.index = origIdx;
+			lrGreen.g.atn.ruleToStartState[origIdx] = null;
+			GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+			assertNull(lrGreen.file.parser.flatCstMethods);
+
+			RuleStartState emptyRs = new RuleStartState();
+			emptyRs.isPrecedenceRule = true;
+			lrGreen.g.atn.ruleToStartState[origIdx] = emptyRs;
+			GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+			assertNull(lrGreen.file.parser.flatCstMethods);
+
+			org.antlr.v4.runtime.atn.BlockStartState emptyBlk = new org.antlr.v4.runtime.atn.BasicBlockStartState();
+			emptyRs.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(emptyBlk));
+			GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+			assertNull(lrGreen.file.parser.flatCstMethods);
+
+			emptyBlk.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(new BasicState()));
+			GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+			assertNull(lrGreen.file.parser.flatCstMethods);
+
+			lrE.index = 999;
+			GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+			assertNull(lrGreen.file.parser.flatCstMethods);
+			lrE.index = origIdx;
+			RuleStartState[] savedArr = lrGreen.g.atn.ruleToStartState;
+			try {
+				lrGreen.g.atn.ruleToStartState = null;
+				GreenCstCodeGenSupport.populateGreenCst(lrGreen.factory, lrGreen.g, lrGreen.file.parser);
+				assertNull(lrGreen.file.parser.flatCstMethods);
+			}
+			finally {
+				lrGreen.g.atn.ruleToStartState = savedArr;
+			}
+		}
+		finally {
+			lrE.index = origIdx;
+			lrGreen.g.atn.ruleToStartState[origIdx] = origRs;
+		}
+
+		// 2) FlatCstCodeGenSupport & FlatCstBroadEligibilityHelper remaining branches
+		FlatCstCodeGenSupport.populateFlatCst(greenFlatCol.factory, greenFlatCol.g, null);
+		List<RuleFunction> savedFuncs = greenFlatCol.file.parser.funcs;
+		try {
+			greenFlatCol.file.parser.funcs = null;
+			FlatCstCodeGenSupport.populateFlatCst(greenFlatCol.factory, greenFlatCol.g, greenFlatCol.file.parser);
+			assertNull(greenFlatCol.file.parser.flatCstMethods);
+		}
+		finally {
+			greenFlatCol.file.parser.funcs = savedFuncs;
+		}
+
+		// FlatCstBroadEligibilityHelper L96 (empty rules map / null rules), L147 (retvals != null, RULE_VARIANT_DELIMITER),
+		// L268 (outlinedAltHelpers non-empty with empty locals & empty roTokenLabels -> true),
+		// L312 (leftRecursiveRuleRefLabels tuple with null text), L361 (safe PredAST), L515 (RuleTransition with target==null)
+		ParsedModel bm = buildModel(
+			"grammar BroadIter3;\n" +
+			"start : cleanOut | retRule | e ;\n" +
+			"cleanOut : A ;\n" +
+			"retRule returns [int v] : A ;\n" +
+			"e : lhs=e '+' e | A ;\n" +
+			"A : 'a' ;\n");
+		Rule cleanR = bm.g.getRule("cleanOut");
+		LeftRecursiveRule lrBm = (LeftRecursiveRule) bm.g.getRule("e");
+		RuleFunction cleanRf = null;
+		for (RuleFunction rf : bm.file.parser.funcs) {
+			if ("cleanOut".equals(rf.name)) cleanRf = rf;
+		}
+		assertNotNull(cleanRf);
+
+		// Safe PredAST (L361 false branch) + null-text leftRec label (L312) + outlined helper with no locals/roLabels (L268 true)
+		// + RuleTransition with null target (L515)
+		org.antlr.v4.tool.ast.PredAST safePred = new org.antlr.v4.tool.ast.PredAST(
+			new org.antlr.runtime.CommonToken(ANTLRParser.SEMPRED, "{true}?"));
+		List<ActionAST> savedCleanActs = cleanR.actions;
+		List<org.antlr.v4.codegen.model.OutlinedAltHelper> savedOut = cleanRf.outlinedAltHelpers;
+		BasicState nullTgtState = new BasicState();
+		nullTgtState.ruleIndex = cleanR.index;
+		RuleTransition nullTgtTr = new RuleTransition(bm.g.atn.ruleToStartState[0], 0, 0, new BasicState());
+		nullTgtTr.target = null;
+		nullTgtState.addTransition(nullTgtTr);
+		bm.g.atn.states.add(nullTgtState);
+		org.antlr.v4.runtime.misc.Tuple2<GrammarAST, String> nullNameTuple =
+			org.antlr.v4.runtime.misc.Tuple.create(
+				new GrammarAST(new org.antlr.runtime.CommonToken(ANTLRParser.ID, null)), "e");
+		lrBm.leftRecursiveRuleRefLabels.add(nullNameTuple);
+		try {
+			cleanR.actions = Collections.<ActionAST>singletonList(safePred);
+			cleanRf.outlinedAltHelpers = Collections.singletonList(
+				new org.antlr.v4.codegen.model.OutlinedAltHelper(
+					bm.factory, "_h", "CleanOutContext", false, false, false, Collections.<SrcOp>emptyList()));
+			FlatCstBroadEligibilityHelper.Plan plan = FlatCstBroadEligibilityHelper.analyze(bm.g, bm.file.parser.funcs);
+			assertTrue(plan.directEligible.contains("cleanOut"));
+			assertFalse(plan.entryEligible.contains("retRule"));
+
+			// Rule name with RULE_VARIANT_DELIMITER (L147)
+			Rule delimR = new Rule(bm.g, "cleanOut$v", cleanR.ast, 1);
+			delimR.index = cleanR.index;
+			bm.g.rules.put("cleanOut$v", delimR);
+			RuleFunction delimRf = new RuleFunction(bm.factory, delimR);
+			delimRf.code = Collections.<SrcOp>emptyList();
+			List<RuleFunction> withDelim = new ArrayList<RuleFunction>(bm.file.parser.funcs);
+			withDelim.add(delimRf);
+			try {
+				FlatCstBroadEligibilityHelper.Plan pDelim = FlatCstBroadEligibilityHelper.analyze(bm.g, withDelim);
+				assertFalse(pDelim.entryEligible.contains("cleanOut$v"));
+			}
+			finally {
+				bm.g.rules.remove("cleanOut$v");
+			}
+
+			// Empty rules map (L96)
+			OrderedHashMap<String, Rule> savedRules = bm.g.rules;
+			try {
+				bm.g.rules = new OrderedHashMap<String, Rule>();
+				assertFalse(FlatCstBroadEligibilityHelper.analyze(bm.g, bm.file.parser.funcs).hasAnyEntry());
+				bm.g.rules = null;
+				assertFalse(FlatCstBroadEligibilityHelper.analyze(bm.g, bm.file.parser.funcs).hasAnyEntry());
+			}
+			finally {
+				bm.g.rules = savedRules;
+			}
+		}
+		finally {
+			cleanR.actions = savedCleanActs;
+			cleanRf.outlinedAltHelpers = savedOut;
+			lrBm.leftRecursiveRuleRefLabels.remove(nullNameTuple);
+			bm.g.atn.states.remove(nullTgtState);
+		}
 	}
 }

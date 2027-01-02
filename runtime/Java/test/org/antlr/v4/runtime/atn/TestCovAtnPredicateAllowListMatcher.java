@@ -15,6 +15,8 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.junit.Test;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -267,5 +269,68 @@ public class TestCovAtnPredicateAllowListMatcher {
 		assertEquals(Boolean.FALSE, PredicateAllowListMatcher.evaluateAllowListed("\"hello\".equals(_input.LT(1).getText())", null, null, null, nullTextStream));
 		assertEquals(Boolean.FALSE, PredicateAllowListMatcher.evaluateAllowListed("_kw(1, \"hello\")", null, null, null, nullTextStream));
 		assertNull(PredicateAllowListMatcher.evaluateAllowListed("_input.LT(1).getText().equals(\"hello\")", null, null, null, nullTextStream));
+	}
+
+	@Test
+	public void testCanonicalEvaluatorMalformedInputsAndIgnorableTail() throws Exception {
+		// Unterminated trailing block comment (!parser.skipIgnorable()) and trailing garbage (parser.pos != end).
+		assertFalse(PredicateAllowListMatcher.isAllowListed("true /* unterminated"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("true false"));
+
+		TokenStream ts = streamOf(tok(5, 0, "hello"), tok(6, 2, "world"));
+		// Direct short-circuit & channel != evaluation through evaluateAllowListed
+		assertEquals(Boolean.TRUE, PredicateAllowListMatcher.evaluateAllowListed(
+			"_input.LT(2).getChannel() != 0", null, null, null, ts));
+		assertEquals(Boolean.FALSE, PredicateAllowListMatcher.evaluateAllowListed(
+			"false && _input.LT(2).getChannel() != 0", null, null, null, ts));
+		assertEquals(Boolean.TRUE, PredicateAllowListMatcher.evaluateAllowListed(
+			"true || _input.LT(1).getChannel() == 0", null, null, null, ts));
+
+		Class<?> evalCls = Class.forName("org.antlr.v4.runtime.atn.PredicateAllowListMatcher$CanonicalEvaluator");
+		Constructor<?> ctor = evalCls.getDeclaredConstructor(String.class, TokenStream.class);
+		ctor.setAccessible(true);
+		Method evalM = evalCls.getDeclaredMethod("eval");
+		evalM.setAccessible(true);
+
+		// Valid canonical forms directly exercising LTC, !=, ==, text atoms, and short-circuiting.
+		assertEquals(Boolean.TRUE, evalM.invoke(ctor.newInstance("LTC(1)==0", ts)));
+		assertEquals(Boolean.TRUE, evalM.invoke(ctor.newInstance("LTC(2)!=0", ts)));
+		assertEquals(Boolean.FALSE, evalM.invoke(ctor.newInstance("false&&LTC(1)!=0", ts)));
+		assertEquals(Boolean.TRUE, evalM.invoke(ctor.newInstance("true||KW(1,5:hello)", ts)));
+
+		// Every malformed canonical grammar error path in CanonicalEvaluator must return null.
+		String[] malformed = {
+			"",
+			"true&&",
+			"true trailing",
+			"(true",
+			"(true]",
+			"UNKNOWN(1)",
+			"KW(",
+			"KW(1x)",
+			"KW(1,)",
+			"KW(1,-1:)",
+			"KW(1,2xab)",
+			"KW(1,99:ab)",
+			"KW(1,2:ab]",
+			"ELTX(1,2:he",
+			"LA(",
+			"LA()",
+			"LA(1x==5",
+			"LA(1)??5",
+			"LA(1)==-",
+			"LA(1)==999999999999999",
+			"LTT(1)==",
+			"LTC(1)!=999999999999999",
+			"false&&LA(1)==-"
+		};
+		for (String bad : malformed) {
+			Object evaluator = ctor.newInstance(bad, ts);
+			assertNull("Expected null for malformed canonical input: " + bad, evalM.invoke(evaluator));
+		}
+		// Re-evaluating an already-failed evaluator hits the defensive `if (failed || ...)` entry guard.
+		Object failedOnce = ctor.newInstance("UNKNOWN", ts);
+		assertNull(evalM.invoke(failedOnce));
+		assertNull(evalM.invoke(failedOnce));
 	}
 }

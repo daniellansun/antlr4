@@ -558,4 +558,73 @@ public class TestLegacyAntlrLexer {
 		});
 	}
 
+	@Test
+	public void testAngleDepthCharsetArgActionAndGatedSempredBoundaries() throws Exception {
+		// getRuleOrSubruleStartToken(): angleDepth > 0 true (matched <X>) and false (unmatched <)
+		for (String angleGrammar : new String[] { "A<X> :", "A < :" }) {
+			QuietAntlrLexer lex = new QuietAntlrLexer(new ANTLRStringStream(angleGrammar));
+			CommonTokenStream ts = new CommonTokenStream(lex);
+			lex.tokens = ts;
+			ts.fill();
+			ts.seek(ts.size());
+			Token startTok = lex.getRuleOrSubruleStartToken();
+			assertNotNull("Expected rule start token in: " + angleGrammar, startTok);
+			assertEquals("A", startTok.getText());
+		}
+
+		// mCOMMENT case 3 (bare '/') at backtracking == 1
+		QuietAntlrLexer slashBt1 = failRule("/ ");
+		slashBt1.mCOMMENT();
+		assertFalse(slashBt1.isFailed());
+
+		// mLEXER_CHAR_SET full range boundaries (LA8_0, escape body, non-escape body)
+		String lcsInput = "[\u0000\t\u000B\f\u000E[^\\\u0000\\\t\\\u000B\\\f\\\u000E\\a\\\uFFFF]";
+		QuietAntlrLexer lcsRanges = new QuietAntlrLexer(new ANTLRStringStream(lcsInput));
+		lcsRanges.mLEXER_CHAR_SET();
+		assertEquals(lcsInput.length(), lcsRanges.getCharIndex());
+
+		// mARG_ACTION full range boundaries (LA9_0)
+		String argInput = "[\u0000!#&(\\^a\uFFFF]";
+		QuietAntlrLexer argRanges = new QuietAntlrLexer(new ANTLRStringStream(argInput));
+		argRanges.mARG_ACTION();
+		assertEquals(argInput.length(), argRanges.getCharIndex());
+
+		// mACTION gated sempred: match('?') failing at bt==1, plus synpred4 false after WS and after '='
+		QuietAntlrLexer qFail = new QuietAntlrLexer(new ANTLRStringStream("{a}?")) {
+			@Override public void match(int c) throws MismatchedTokenException {
+				if (c == '?' && state.backtracking == 1) {
+					state.failed = true;
+					return;
+				}
+				super.match(c);
+			}
+		};
+		qFail.setBacktracking(1);
+		qFail.mACTION();
+		assertTrue(qFail.isFailed());
+
+		for (String nonGated : new String[] { "{a}? x", "{a}?=x" }) {
+			QuietAntlrLexer ng = new QuietAntlrLexer(new ANTLRStringStream(nonGated));
+			ng.mACTION();
+			assertEquals(ANTLRLexer.SEMPRED, ng.getStateType());
+			assertEquals(4, ng.getCharIndex());
+		}
+
+		// mACTION_ESC matchAny() failure at bt==1
+		QuietAntlrLexer escFail = new QuietAntlrLexer(new ANTLRStringStream("\\a")) {
+			@Override public void matchAny() {
+				super.matchAny();
+				state.failed = true;
+			}
+		};
+		escFail.setBacktracking(1);
+		escFail.mACTION_ESC();
+		assertTrue(escFail.isFailed());
+
+		// mNLCHARS with '\r'
+		QuietAntlrLexer crLex = new QuietAntlrLexer(new ANTLRStringStream("\r"));
+		crLex.mNLCHARS();
+		assertEquals(1, crLex.getCharIndex());
+	}
+
 }

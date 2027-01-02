@@ -16,6 +16,9 @@ import org.xml.sax.SAXException;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.util.List;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 
 import static org.antlr.mojo.antlr4.MojoTestSupport.instantiateHelpMojoWithResource;
 import static org.antlr.mojo.antlr4.MojoTestSupport.invokeStatic;
@@ -156,6 +159,41 @@ public class TestHelpMojo {
 			new Class<?>[]{String.class, int.class, int.class, int.class},
 			"word\twith\u00A0nbsp and a long description that should wrap", 1, 2, 20);
 		assertTrue(!lines.isEmpty() && lines.get(0) != null);
+	}
+
+	/** Public test factory throwing {@link ParserConfigurationException} from {@code newDocumentBuilder()}. */
+	public static final class FailingDocumentBuilderFactory extends DocumentBuilderFactory {
+		@Override public DocumentBuilder newDocumentBuilder() throws ParserConfigurationException {
+			throw new ParserConfigurationException("synthetic-pce");
+		}
+		@Override public void setAttribute(String name, Object value) { }
+		@Override public Object getAttribute(String name) { return null; }
+		@Override public void setFeature(String name, boolean value) { }
+		@Override public boolean getFeature(String name) { return false; }
+	}
+
+	@Test
+	public void testHelpMojoWrapsParserConfigurationException() {
+		String key = "javax.xml.parsers.DocumentBuilderFactory";
+		String prev = System.getProperty(key);
+		System.setProperty(key, FailingDocumentBuilderFactory.class.getName());
+		try {
+			final HelpMojo help = new HelpMojo();
+			help.setLog(new CapturingLog());
+			MojoExecutionException ex = assertThrows(MojoExecutionException.class, new ThrowingRunnable() {
+				@Override public void run() throws Throwable { help.execute(); }
+			});
+			assertTrue(ex.getCause() instanceof ParserConfigurationException);
+			assertTrue(ex.getMessage().contains("synthetic-pce"));
+		}
+		finally {
+			if (prev == null) {
+				System.clearProperty(key);
+			}
+			else {
+				System.setProperty(key, prev);
+			}
+		}
 	}
 
 	private static String runSyntheticHelp(String xml, boolean detail) throws Exception {

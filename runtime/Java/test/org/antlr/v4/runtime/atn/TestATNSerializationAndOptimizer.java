@@ -644,4 +644,178 @@ public class TestATNSerializationAndOptimizer {
 		}
 		return b.build();
 	}
+
+	@Test
+	public void optimizerGrowStackOverflowLoopbackEdgeGuardsAndSerializerFormatBranches() throws Exception {
+		// 1. ATNDeserializationOptimizer.growTailCallStack L866-867 (sp >= nextCap throws IAE without 2GB alloc!)
+		ATNDeserializationOptimizer.TailCallScratch scratch = new ATNDeserializationOptimizer.TailCallScratch(4);
+		try {
+			ReflectTestSupport.invokeStatic(ATNDeserializationOptimizer.class, "growTailCallStack",
+				new Class<?>[] { ATNDeserializationOptimizer.TailCallScratch.class, int.class }, scratch, 100);
+			org.junit.Assert.fail("expected IllegalArgumentException");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("exceeds limit"));
+		}
+
+		// 2. ATNDeserializationOptimizer.resolveDeferredStateLinks (L44), wireRuleStopStates (L67),
+		//    wireRuleTransitionReturn (L109), registerPrecedenceLoopEntry (L225),
+		//    findMaxPrecedenceLoopbackState / buildPrecedenceLoopbackStates (L244, L260, L263),
+		//    addDeduplicatedTransition (L542)
+		ATN atn = new ATN(ATNType.PARSER, 4);
+		RuleStartState rs = new RuleStartState();
+		rs.ruleIndex = 0;
+		rs.isPrecedenceRule = true;
+		RuleStopState stop = new RuleStopState();
+		stop.ruleIndex = 0;
+		PlusLoopbackState plb = new PlusLoopbackState();
+		plb.ruleIndex = 0;
+		StarLoopbackState slb = new StarLoopbackState();
+		slb.ruleIndex = 0;
+		LoopEndState le = new LoopEndState();
+		le.ruleIndex = 0;
+		BasicState b0 = new BasicState();
+		b0.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { rs, stop, plb, slb, le, b0 }) {
+			atn.addState(st);
+		}
+		atn.ruleToStartState = new RuleStartState[] { rs };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+		// resolveDeferredStateLinks with PlusLoopbackState, StarLoopbackState, null, and invalid state (L44)
+		ATNDeserializationOptimizer.resolveDeferredStateLinks(atn,
+			java.util.Arrays.asList(org.antlr.v4.runtime.misc.Tuple.create(le, plb.stateNumber),
+				org.antlr.v4.runtime.misc.Tuple.create(le, slb.stateNumber)),
+			java.util.Collections.<org.antlr.v4.runtime.misc.Tuple2<BlockStartState, Integer>>emptyList());
+
+		// wireRuleStopStates with ruleIndex >= nrules (L67)
+		RuleStopState hiStop = new RuleStopState(); hiStop.ruleIndex = 99;
+		ATN badStopAtn = new ATN(ATNType.PARSER, 4);
+		badStopAtn.addState(hiStop);
+		badStopAtn.ruleToStartState = new RuleStartState[1];
+		try {
+			ATNDeserializationOptimizer.wireRuleStopStates(badStopAtn);
+			org.junit.Assert.fail("expected IAE");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Invalid rule index"));
+		}
+
+		// wireRuleTransitionReturn with targetRuleIndex < 0 and >= length (L109)
+		ATN badRetAtn = new ATN(ATNType.PARSER, 4);
+		badRetAtn.ruleToStartState = new RuleStartState[] { rs };
+		BasicState badCaller = new BasicState();
+		RuleStartState negTarget = new RuleStartState(); negTarget.ruleIndex = -1;
+		badCaller.addTransition(new RuleTransition(negTarget, 0, 0, stop));
+		badRetAtn.addState(badCaller);
+		try {
+			ATNDeserializationOptimizer.wirePostEdgeGraph(badRetAtn);
+			org.junit.Assert.fail("expected IAE");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Invalid target rule index"));
+		}
+		negTarget.ruleIndex = 99;
+		try {
+			ATNDeserializationOptimizer.wirePostEdgeGraph(badRetAtn);
+			org.junit.Assert.fail("expected IAE");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Invalid target rule index"));
+		}
+
+		// registerPrecedenceLoopEntry with LoopEndState having 0 transitions (L225)
+		StarLoopEntryState sle = new StarLoopEntryState(); sle.ruleIndex = 0;
+		sle.addTransition(new EpsilonTransition(le)); // le has 0 transitions!
+		atn.addState(sle);
+		ATNDeserializationOptimizer.markPrecedenceDecisions(atn);
+		assertFalse(sle.precedenceRuleDecision);
+
+		// buildPrecedenceLoopbackStates with sn <= maxState (L244), outermostPrecedenceReturn >= 0 (L260), sn < 0 (L263)
+		RuleStopState lbStop = new RuleStopState(); lbStop.ruleIndex = 0;
+		BasicState st10 = new BasicState(); st10.stateNumber = 10;
+		BasicState st5 = new BasicState(); st5.stateNumber = 5;
+		BasicState stNeg = new BasicState(); stNeg.stateNumber = -1;
+		lbStop.addTransition(new EpsilonTransition(st10, -1));
+		lbStop.addTransition(new EpsilonTransition(st5, -1)); // sn <= maxState (L244)
+		lbStop.addTransition(new EpsilonTransition(st10, 0)); // outermostPrecedenceReturn != -1 (L260)
+		lbStop.addTransition(new EpsilonTransition(stNeg, -1)); // sn < 0 (L263)
+		int maxSn = (Integer) ReflectTestSupport.invokeStatic(ATNDeserializationOptimizer.class,
+			"findMaxPrecedenceLoopbackState", new Class<?>[] { RuleStopState.class }, lbStop);
+		assertEquals(10, maxSn);
+		java.util.BitSet lbs = (java.util.BitSet) ReflectTestSupport.invokeStatic(ATNDeserializationOptimizer.class,
+			"buildPrecedenceLoopbackStates", new Class<?>[] { RuleStopState.class, int.class }, lbStop, maxSn);
+		assertTrue(lbs.get(10) && lbs.get(5));
+
+		// addDeduplicatedTransition with outermostPrecedenceReturn >= 0 and target == null (L542)
+		java.util.List<Transition> dest = new java.util.ArrayList<Transition>();
+		java.util.BitSet seen = new java.util.BitSet();
+		Class<?>[] adtSig = new Class<?>[] { java.util.List.class, Transition.class, java.util.BitSet.class };
+		ReflectTestSupport.invokeStatic(ATNDeserializationOptimizer.class, "addDeduplicatedTransition",
+			adtSig, dest, new EpsilonTransition(st10, 0), seen);
+		EpsilonTransition nullTgt = new EpsilonTransition(st10, -1);
+		ReflectTestSupport.setField(nullTgt, "target", null);
+		ReflectTestSupport.invokeStatic(ATNDeserializationOptimizer.class, "addDeduplicatedTransition",
+			adtSig, dest, nullTgt, seen);
+		assertEquals(2, dest.size());
+
+		// 3. ATNSerializer branches: ruleNames null / oob (L314), needsEarlyVarint32Promotion all 6 sub-terms (L398),
+		//    stateSerializationName / transitionSerializationName oob (L767, L774), appendSets bad intervals (L828),
+		//    getTokenName lexer negative / > 0xFFFF / parser tokenNames oob (L847, L878)
+		ATN lexSer = ATNTestHelpers.AtnBuilder.lexer(256).build();
+		lexSer.ruleToTokenType = new int[0];
+		ATNSerializer ser = new ATNSerializer(lexSer, java.util.Collections.<String>emptyList());
+		assertNotNull(ATNSerializer.getDecoded(lexSer, java.util.Collections.<String>emptyList(), java.util.Collections.<String>emptyList()));
+		Class<?>[] promSig = new Class<?>[] { int.class, int.class, int.class, int.class };
+		assertFalse((Boolean) ReflectTestSupport.invoke(ser, "needsEarlyVarint32Promotion", promSig, 10, 1, 1, 1));
+		assertTrue((Boolean) ReflectTestSupport.invoke(ser, "needsEarlyVarint32Promotion", promSig, 0x10000, 1, 1, 1));
+		assertTrue((Boolean) ReflectTestSupport.invoke(ser, "needsEarlyVarint32Promotion", promSig, 10, 0x10000, 1, 1));
+		assertTrue((Boolean) ReflectTestSupport.invoke(ser, "needsEarlyVarint32Promotion", promSig, 10, 1, 0x10000, 1));
+		assertTrue((Boolean) ReflectTestSupport.invoke(ser, "needsEarlyVarint32Promotion", promSig, 10, 1, 1, 0x10000));
+		lexSer.lexerActions = new LexerAction[0x10000];
+		assertTrue((Boolean) ReflectTestSupport.invoke(ser, "needsEarlyVarint32Promotion", promSig, 10, 1, 1, 1));
+		lexSer.lexerActions = null;
+
+		for (int bad : new int[] { -1, 999 }) {
+			try { ATNSerializer.stateSerializationName(bad); org.junit.Assert.fail(); }
+			catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("Invalid ATN state type")); }
+			try { ATNSerializer.transitionSerializationName(bad); org.junit.Assert.fail(); }
+			catch (IllegalArgumentException expected) { assertTrue(expected.getMessage().contains("Invalid ATN transition type")); }
+		}
+		assertEquals("-2", ser.getTokenName(-2)); // LEXER t < 0 (L847)
+		assertEquals("65536", ser.getTokenName(0x10000)); // LEXER t > Character.MAX_VALUE (L847)
+		ATN parserSerAtn = ATNTestHelpers.buildParserAorB();
+		ATNSerializer pSer = new ATNSerializer(parserSerAtn, java.util.Collections.singletonList("R0"));
+		assertEquals("-2", pSer.getTokenName(-2)); // tokenNames != null && t < 0 (L878)
+		assertEquals("99", pSer.getTokenName(99)); // tokenNames != null && t >= size (L878)
+		// serialize with ruleNames having fewer entries than ruleIndex (L314)
+		RuleStartState r0Ser = parserSerAtn.ruleToStartState[0];
+		int savedRidx = r0Ser.ruleIndex;
+		r0Ser.ruleIndex = -1;
+		assertNotNull(new ATNSerializer(parserSerAtn, java.util.Collections.singletonList("R0")).serialize());
+		r0Ser.ruleIndex = 99;
+		assertNotNull(new ATNSerializer(parserSerAtn, java.util.Collections.singletonList("R0")).serialize());
+		r0Ser.ruleIndex = savedRidx;
+
+		// appendSets invalid interval: a < Token.EOF (-2) and b < a (5..3) (L828)
+		Class<?>[] asSig = new Class<?>[] {
+			StringBuilder.class, char[].class, int.class, int.class, int.class, ATNDeserializer.UnicodeDeserializer.class
+		};
+		ATNDeserializer.UnicodeDeserializer smpDes = ATNDeserializer.getUnicodeDeserializer(ATNDeserializer.UnicodeDeserializingMode.UNICODE_SMP);
+		char[] badNegA = new char[] { 1, 0, (char) 0xFFFE, (char) 0xFFFF, 1, 0 }; // a = -2 < EOF
+		try {
+			ReflectTestSupport.invoke(pSer, "appendSets", asSig, new StringBuilder(), badNegA, 0, 1, 0, smpDes);
+			org.junit.Assert.fail();
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Invalid ATN set interval"));
+		}
+		char[] badRev = new char[] { 1, 0, 5, 0, 3, 0 }; // a = 5, b = 3 < a
+		try {
+			ReflectTestSupport.invoke(pSer, "appendSets", asSig, new StringBuilder(), badRev, 0, 1, 0, smpDes);
+			org.junit.Assert.fail();
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("Invalid ATN set interval"));
+		}
+	}
 }

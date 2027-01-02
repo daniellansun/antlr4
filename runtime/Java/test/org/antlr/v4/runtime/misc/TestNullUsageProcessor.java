@@ -254,6 +254,228 @@ public class TestNullUsageProcessor {
 		assertEquals("Expected WARNING only on m2 (nearest-first BFS suppresses m3)", 1, unannotatedMethodWarnings);
 	}
 
+	@Test
+	public void mockEnvDeepBranchesPrimitivesSupertypesAndMirrorGuards() throws Exception {
+		// 1. Check default switch arm in checkPrimitiveTypeAnnotations (L171, L187),
+		//    NoType with non-VOID kind (L157), PrimitiveType with non-primitive kind (L190),
+		//    getAllSupertypes with null & ERROR declaring type (L250-251) and null/non-TypeElement/duplicate supertype (L260, L264),
+		//    and getAnnotationMirror with null annotationType (L322-323), null/ERROR targetType (L327-328), and null/ERROR mirrorType (L333)!
+		final List<String> msgs = new ArrayList<String>();
+		final MockEnv env = new MockEnv();
+		final DeclaredType notNullMirror = env.declared("NN", TypeKind.DECLARED);
+		final DeclaredType nullableMirror = env.declared("NL", TypeKind.DECLARED);
+		final DeclaredType errorMirror = env.declared("ERR", TypeKind.ERROR);
+		final javax.lang.model.type.NoType nonVoidNoType = proxy(javax.lang.model.type.NoType.class, "NONE", new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				return "getKind".equals(m.getName()) ? TypeKind.NONE : UNHANDLED;
+			}
+		});
+		final javax.lang.model.type.PrimitiveType fakeNonPrim = proxy(javax.lang.model.type.PrimitiveType.class, "NONPRIM", new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				return "getKind".equals(m.getName()) ? TypeKind.OTHER : UNHANDLED;
+			}
+		});
+		final DeclaredType superMirror = env.declared("SUPER", TypeKind.DECLARED);
+		final DeclaredType superMirror2 = env.declared("SUPER2", TypeKind.DECLARED);
+		final DeclaredType nonTypeSuperMirror = env.declared("NONTYPESUP", TypeKind.DECLARED);
+		final DeclaredType subMirror = env.declared("SUB", TypeKind.DECLARED);
+		final AnnotationMirror nnAnn = env.annMirror(notNullMirror);
+		final AnnotationMirror nlAnn = env.annMirror(nullableMirror);
+		final AnnotationMirror nullTypeAnn = env.annMirror(null);
+		final AnnotationMirror errTypeAnn = env.annMirror(errorMirror);
+
+		// Supertypes: super1 (unannotated method & param), super2 (unannotated method & param), super3 (@NotNull method, @Nullable param)
+		final VariableElement s1Param = paramEl(env, "s1p", Collections.<AnnotationMirror>emptyList(), null);
+		final VariableElement s3Param = paramEl(env, "s3p", Collections.singletonList(nlAnn), null);
+		final VariableElement subParam = paramEl(env, "subp", Arrays.asList(nullTypeAnn, errTypeAnn, nnAnn), fakeNonPrim);
+
+		final ExecutableElement s1Method = methodEl("s1m", Collections.<AnnotationMirror>emptyList(), s1Param);
+		final ExecutableElement s2Method = methodEl("s2m", Collections.<AnnotationMirror>emptyList(), s1Param);
+		final ExecutableElement s3Method = methodEl("s3m", Collections.singletonList(nnAnn), s3Param);
+
+		final TypeElement super1 = ifaceEl("S1", superMirror, s1Method);
+		final TypeElement super2 = ifaceEl("S2", superMirror2, s2Method);
+		final TypeElement super3 = ifaceEl("S3", notNullMirror, s3Method);
+		final TypeElement nullTypeDecl = env.typeEl("NullDecl", null);
+		final TypeElement errTypeDecl = env.typeEl("ErrDecl", errorMirror);
+		final TypeElement subDecl = env.typeEl("SubDecl", subMirror);
+		final Element nonTypeEl = proxy(Element.class, "Pkg", new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				return "getKind".equals(m.getName()) ? ElementKind.PACKAGE : UNHANDLED;
+			}
+		});
+
+		// Methods:
+		// mNullDecl -> declaringType.asType() == null (L250-251)
+		// mErrDecl  -> declaringType.asType().getKind() == ERROR (L250-251)
+		// mSubWarnTwice -> overrides super1 (unannotated) & super2 (unannotated) -> warns once, skips 2nd (L280, L297 warnedElements.add==false)!
+		// mSubErrThenUnann -> overrides super3 (@NotNull/@Nullable -> error) then super1 (unannotated -> !errorElements.contains==false L280, L297)!
+		// mNonVoidNoType -> returnType is NoType(NONE) (L157)!
+		// classEl -> ElementKind.CLASS hits default: continue (L171, L187)!
+		final ExecutableElement mNullDecl = env.element(ExecutableElement.class, ElementKind.METHOD, nullTypeDecl, Collections.singletonList(nlAnn));
+		final ExecutableElement mErrDecl = env.element(ExecutableElement.class, ElementKind.METHOD, errTypeDecl, Collections.singletonList(nlAnn));
+		final ExecutableElement mSub = proxy(ExecutableElement.class, "mSub", new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				String mn = m.getName();
+				if ("getKind".equals(mn)) return ElementKind.METHOD;
+				if ("getReturnType".equals(mn)) return nonVoidNoType; // L157!
+				if ("getModifiers".equals(mn)) return Collections.<Modifier>emptySet();
+				if ("getEnclosingElement".equals(mn)) return subDecl;
+				if ("getAnnotationMirrors".equals(mn)) return Arrays.asList(nullTypeAnn, errTypeAnn, nlAnn); // L333!
+				if ("getParameters".equals(mn)) return Collections.singletonList(subParam);
+				return UNHANDLED;
+			}
+		});
+		final TypeElement annotatedClass = env.element(TypeElement.class, ElementKind.CLASS, null, Collections.singletonList(nlAnn));
+
+		final TypeElement[] nnTypeRef = new TypeElement[] { env.typeEl("NotNull", notNullMirror) };
+		final TypeElement[] nlTypeRef = new TypeElement[] { env.typeEl("Nullable", nullableMirror) };
+		final List<TypeMirror> subDirectSupers = new ArrayList<TypeMirror>();
+
+		ProcessingEnvironment customEnv = new ProcessingEnvironment() {
+			final Messager msgr = new Messager() {
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m) { msgs.add(k + ":" + m); }
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m, Element e) { printMessage(k, m); }
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m, Element e, AnnotationMirror a) { printMessage(k, m); }
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m, Element e, AnnotationMirror a, AnnotationValue v) { printMessage(k, m); }
+			};
+			final Elements elems = proxy(Elements.class, "elems", new InvocationHandler() {
+				@Override public Object invoke(Object p, Method m, Object[] a) {
+					if ("getTypeElement".equals(m.getName())) {
+						String n = a[0].toString();
+						if (NullUsageProcessor.NotNullClassName.equals(n)) return nnTypeRef[0];
+						if (NullUsageProcessor.NullableClassName.equals(n)) return nlTypeRef[0];
+						return null;
+					}
+					if ("overrides".equals(m.getName())) return Boolean.TRUE;
+					return UNHANDLED;
+				}
+			});
+			final Types types = proxy(Types.class, "types", new InvocationHandler() {
+				@Override public Object invoke(Object p, Method m, Object[] a) {
+					if ("isSameType".equals(m.getName())) return a[0] == a[1];
+					if ("directSupertypes".equals(m.getName())) {
+						return a[0] == subMirror ? subDirectSupers : Collections.emptyList();
+					}
+					if ("asElement".equals(m.getName())) {
+						if (a[0] == superMirror) return super1;
+						if (a[0] == superMirror2) return super2;
+						if (a[0] == notNullMirror) return super3;
+						if (a[0] == nonTypeSuperMirror) return nonTypeEl;
+						return null;
+					}
+					return UNHANDLED;
+				}
+			});
+			@Override public Map<String, String> getOptions() { return Collections.emptyMap(); }
+			@Override public Messager getMessager() { return msgr; }
+			@Override public Filer getFiler() { return null; }
+			@Override public Elements getElementUtils() { return elems; }
+			@Override public Types getTypeUtils() { return types; }
+			@Override public SourceVersion getSourceVersion() { return SourceVersion.latestSupported(); }
+			@Override public Locale getLocale() { return Locale.ROOT; }
+		};
+
+		NullUsageProcessor proc = new NullUsageProcessor();
+		proc.init(customEnv);
+
+		final Set<Element> nnSet = new LinkedHashSet<Element>(Arrays.<Element>asList(subParam));
+		final Set<Element> nlSet = new LinkedHashSet<Element>(Arrays.<Element>asList(annotatedClass, mNullDecl, mErrDecl, mSub));
+		RoundEnvironment round = proxy(RoundEnvironment.class, "r", new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				if ("processingOver".equals(m.getName())) return Boolean.FALSE;
+				if ("getElementsAnnotatedWith".equals(m.getName())) {
+					if (a[0] == nnTypeRef[0]) return nnSet;
+					if (a[0] == nlTypeRef[0]) return nlSet;
+					return Collections.emptySet();
+				}
+				return UNHANDLED;
+			}
+		});
+
+		// Pass A: super1, super1 (duplicate -> L264), null (L260), nonTypeSuperMirror (L264), super2 -> warns once for mSub & subParam, skips 2nd (L280, L297)!
+		subDirectSupers.addAll(Arrays.asList(null, nonTypeSuperMirror, superMirror, superMirror, superMirror2));
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), round));
+		assertEquals(2, msgs.size()); // 1 warning on mSub + 1 warning on subParam!
+
+		// Pass B: super3 (@NotNull/@Nullable -> ERROR) BEFORE super1 (unannotated -> !errorElements.contains false L280/297)!
+		msgs.clear();
+		subDirectSupers.clear();
+		subDirectSupers.addAll(Arrays.asList(notNullMirror, superMirror));
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), round));
+		assertEquals(2, msgs.size()); // 2 errors, 0 duplicate warnings!
+
+		// Pass C: notNullType == null (L117, L322-323), nullableType == null (L117),
+		//         notNullType.asType() == null & ERROR (L327-328), and @Nullable->@Nullable / @NotNull->@NotNull overrides (L280, L297)!
+		final VariableElement s4Param = paramEl(env, "s4p", Collections.singletonList(nnAnn), null);
+		final ExecutableElement s4Method = methodEl("s4m", Collections.singletonList(nlAnn), s4Param);
+		nnTypeRef[0] = null;
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), round));
+		nnTypeRef[0] = env.typeEl("NotNull", notNullMirror);
+		TypeElement savedNl = nlTypeRef[0];
+		nlTypeRef[0] = null; // nullableType == null while notNullType != null (L117)!
+		assertTrue(proc.process(Collections.singleton(nnTypeRef[0]), round));
+		nlTypeRef[0] = savedNl;
+		nnTypeRef[0] = env.typeEl("NullTarget", null);
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), round));
+		nnTypeRef[0] = env.typeEl("ErrTarget", errorMirror);
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), round));
+		// Restore nnTypeRef & test L117 (notNullElements.isEmpty() with both types non-null), L280 & L297 cleanly!
+		nnTypeRef[0] = env.typeEl("NotNull", notNullMirror);
+		RoundEnvironment emptyNnRound = proxy(RoundEnvironment.class, "emptyNnRound", new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				if ("processingOver".equals(m.getName())) return Boolean.FALSE;
+				if ("getElementsAnnotatedWith".equals(m.getName())) return Collections.emptySet();
+				return UNHANDLED;
+			}
+		});
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), emptyNnRound)); // L117 !notNullElements.isEmpty() == false!
+		assertTrue(proc.process(Collections.singleton(nlTypeRef[0]), round)); // refreshes proc.notNullType & proc.nullableType
+		msgs.clear();
+		org.antlr.v4.runtime.RuntimeCoreTestSupport.invoke(
+			proc, NullUsageProcessor.class, "checkOverriddenMethod",
+			new Class<?>[] { ExecutableElement.class, ExecutableElement.class, Set.class, Set.class },
+			mSub, s4Method, new java.util.HashSet<Element>(), new java.util.HashSet<Element>());
+		assertTrue(msgs.isEmpty()); // @Nullable overrides @Nullable & @NotNull param overrides @NotNull param -> 0 warnings/errors!
+	}
+
+	private static VariableElement paramEl(final MockEnv env, String label,
+										   final List<AnnotationMirror> mirrors,
+										   final TypeMirror type) {
+		return proxy(VariableElement.class, label, new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				if ("getKind".equals(m.getName())) return ElementKind.PARAMETER;
+				if ("getAnnotationMirrors".equals(m.getName())) return mirrors;
+				if ("getSimpleName".equals(m.getName())) return env.name("x");
+				if (type != null && "asType".equals(m.getName())) return type;
+				return UNHANDLED;
+			}
+		});
+	}
+
+	private static ExecutableElement methodEl(String label, final List<AnnotationMirror> mirrors,
+											  final VariableElement param) {
+		return proxy(ExecutableElement.class, label, new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				if ("getKind".equals(m.getName())) return ElementKind.METHOD;
+				if ("getAnnotationMirrors".equals(m.getName())) return mirrors;
+				if ("getParameters".equals(m.getName())) return Collections.singletonList(param);
+				return UNHANDLED;
+			}
+		});
+	}
+
+	private static TypeElement ifaceEl(String label, final DeclaredType type, final ExecutableElement method) {
+		return proxy(TypeElement.class, label, new InvocationHandler() {
+			@Override public Object invoke(Object p, Method m, Object[] a) {
+				if ("getKind".equals(m.getName())) return ElementKind.INTERFACE;
+				if ("asType".equals(m.getName())) return type;
+				if ("getEnclosedElements".equals(m.getName())) return Collections.singletonList(method);
+				return UNHANDLED;
+			}
+		});
+	}
+
 	private static CompileResult compile(String pkg, String fileName, String source, boolean strictWerror) throws IOException {
 		JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
 		File tmp = Files.createTempDirectory("nup-test").toFile();

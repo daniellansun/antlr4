@@ -15,8 +15,8 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -422,5 +422,212 @@ public class TestCovTreeGreenBuilderAndScratch {
 		assertEquals(0, rootSliceB.finish(cs, RULES).compact().getRootSlab().getReferencedSlabCount());
 		GreenCst rCst = rB.finish(cs, RULES);
 		assertEquals(0, rCst.compact().getRootSlab().getReferencedSlabCount());
+	}
+
+	@Test
+	public void testBuilderOpsUnderestimatedCapacityGrowthAndScratchBundleValidation() {
+		CharStream cs = CharStreams.fromString("abcdefghijklmnopqrstuvwxyz");
+		GreenSlab target = buildSmallSubtree(cs, 2, 1, 1).getRootSlab();
+
+		// 1. GreenCstBuilderOps.linearizeAndFinish: rootBuildIdx >= 0 with nodeCount == 0 (L40)
+		GreenCstBuilder zeroNodes = new GreenCstBuilder();
+		try {
+			GreenCst emptyByCount = GreenCstBuilderOps.linearizeAndFinish(zeroNodes, 0, cs, RULES);
+			assertEquals(GreenSlab.NONE, emptyByCount.getRootIndex());
+			assertEquals(0L, emptyByCount.getLiveNodeCount());
+			zeroNodes.enterRule(0, 1, 0);
+			zeroNodes.exitRule(0);
+			GreenCst emptyByRoot = GreenCstBuilderOps.linearizeAndFinish(zeroNodes, -1, cs, RULES);
+			assertEquals(GreenSlab.NONE, emptyByRoot.getRootIndex());
+		}
+		finally {
+			zeroNodes.abort();
+		}
+
+		// 2. GreenCstBuilderOps.allocOutSlot growth (L169-175) & ensureRefCapacity null-init + doubling (L238-249, L333-335):
+		//    Build a root rule with 17 reused slices (18 nodes), then under-estimate nodeCount=2 and sliceCount=0
+		//    so LinearizeState dynamically resizes outKp..outMf (est=8 -> 20) and allocates (16) then doubles (32) ref arrays,
+		//    producing refCount(17) < refSlabIdxArr.length(32) on buildSlab!
+		GreenCstBuilder underEst = new GreenCstBuilder();
+		try {
+			underEst.enterRule(0, 1, 0);
+			for (int i = 0; i < 17; i++) {
+				underEst.appendReusedSlice(target, 0, i, i);
+			}
+			underEst.exitRule(16);
+			int savedNodes = underEst.nodeCount;
+			int savedSlices = underEst.sliceCount;
+			assertEquals(18, savedNodes);
+			assertEquals(17, savedSlices);
+			underEst.nodeCount = 2;
+			underEst.sliceCount = 0;
+			GreenCst grown = GreenCstBuilderOps.linearizeAndFinish(underEst, 0, cs, RULES);
+			underEst.nodeCount = savedNodes;
+			underEst.sliceCount = savedSlices;
+			assertEquals(18, grown.getRootSlab().getNodeCount());
+			assertEquals(1, grown.getRootSlab().getReferencedSlabCount());
+			assertEquals(1L + 17L * 2L, grown.getLiveNodeCount());
+		}
+		finally {
+			underEst.abort();
+		}
+
+		// Also exercise public detached-slice path: b.sliceCount == 2 > emitted refCount == 1 -> L333-335 trim copies!
+		GreenCstBuilder detached = new GreenCstBuilder();
+		detached.enterRule(0, 1, 0);
+		detached.appendReusedSlice(target, 0, 0, 0);
+		detached.exitRule(0);
+		detached.appendReusedSlice(target, 0, 1, 1); // frameTop < 0 with rootBuildIdx already set -> detached!
+		GreenCst detCst = detached.finish(cs, RULES);
+		assertEquals(2, detCst.getRootSlab().getNodeCount());
+		assertEquals(1, detCst.getRootSlab().getReferencedSlabCount());
+
+		// 3. GreenCstBuilderScratch.initPooledStacksAndSidecars all 6 remaining mismatch arms (L90):
+		//    Seed thread-local SCRATCH_POOL via releaseScratch's prevBundle restore path (oversized node array),
+		//    testing fm==null, fs==null, fp==null, fn.len!=fm.len, fn.len!=fs.len, fn.len!=fp.len!
+		int[] ok32 = new int[32];
+		int[] bad16 = new int[16];
+		int[][][] frameCases = new int[][][] {
+			{ ok32, null, ok32, ok32 },
+			{ ok32, ok32, null, ok32 },
+			{ ok32, ok32, ok32, null },
+			{ ok32, bad16, ok32, ok32 },
+			{ ok32, ok32, bad16, ok32 },
+			{ ok32, ok32, ok32, bad16 }
+		};
+		for (int[][] fc : frameCases) {
+			Object[] bundle = new Object[17];
+			for (int i = 0; i < 10; i++) {
+				bundle[i] = new int[64];
+			}
+			bundle[10] = fc[0];
+			bundle[11] = fc[1];
+			bundle[12] = fc[2];
+			bundle[16] = fc[3];
+			GreenCstBuilder seeder = new GreenCstBuilder(64);
+			seeder.poolBundle = bundle;
+			seeder.kindAndPayload = new int[40_000]; // > MAX_POOLED_NODE_CAP -> puts bundle directly into SCRATCH_POOL!
+			seeder.abort();
+
+			GreenCstBuilder consumer = new GreenCstBuilder(64);
+			assertEquals(GreenCstBuilder.INITIAL_STACK_CAP, consumer.frameNode.length);
+			assertEquals(consumer.frameNode.length, consumer.frameMaxReadTok.length);
+			assertEquals(consumer.frameNode.length, consumer.frameStopTok.length);
+			assertEquals(consumer.frameNode.length, consumer.framePrevLastChild.length);
+			consumer.abort();
+		}
+
+		// 4. GreenCstBuilderScratch.releaseScratch oversized slices (> 32,768), oversized trivia (> 65,536),
+		//    and undersized prevBundle (length < 17) with both prevBundle != null and prevBundle == null (L236/238/245/248):
+		GreenCstBuilder overWithPrev = new GreenCstBuilder(64);
+		Object[] validPrev = new Object[17];
+		validPrev[13] = new Object[16];
+		validPrev[14] = new int[16];
+		validPrev[15] = new long[32];
+		overWithPrev.poolBundle = validPrev;
+		overWithPrev.sliceSlabs = new Object[32_769];
+		overWithPrev.sliceTargetNodes = new int[32_769];
+		overWithPrev.triviaRecords = new long[65_537];
+		overWithPrev.abort();
+		assertNull(overWithPrev.poolBundle);
+
+		GreenCstBuilder overNoPrev = new GreenCstBuilder(64);
+		overNoPrev.poolBundle = null;
+		overNoPrev.sliceSlabs = new Object[32_769];
+		overNoPrev.sliceTargetNodes = new int[32_769];
+		overNoPrev.triviaRecords = new long[65_537];
+		overNoPrev.abort();
+
+		GreenCstBuilder shortPrev = new GreenCstBuilder(64);
+		shortPrev.poolBundle = new Object[10]; // length < BUNDLE_LEN (17) -> L248!
+		shortPrev.sliceSlabs = new Object[16];
+		shortPrev.sliceTargetNodes = new int[16];
+		shortPrev.triviaRecords = new long[32];
+		shortPrev.abort();
+
+		// 5. GreenCstBuilder remaining branches: tryReuseRule(2-arg) returning true (L123),
+		//    pushNewRecursionContext wrong framePrevLastChild & non-last sibling (L214/219/227),
+		//    appendToken triviaLen==0 with non-null array & triviaCount overflow > META_PAYLOAD_MASK (L333):
+		GreenCstBuilder bEdge = new GreenCstBuilder();
+		bEdge.setReuseHook(new GreenCstBuilder.ReuseHook() {
+			@Override
+			public boolean tryReuse(GreenCstBuilder builder, int ruleIndex, int invState, int entryPrecedence) {
+				return true;
+			}
+		});
+		assertTrue(bEdge.tryReuseRule(0, 1));
+		bEdge.enterRule(0, 1, 0);
+		int firstTok = bEdge.appendToken(1, 0, 1, 1, false, new long[1], 0, 0, 0); // packedTrivia != null, triviaLen == 0!
+		bEdge.enterRecursionRule(1, 1, 2, 1);
+		bEdge.appendToken(1, 0, 1, 1, false, null, 0, 0, 1);
+		// Point framePrevLastChild to an unrelated node (root 0, whose nextSibling is NONE != oldChild)
+		bEdge.framePrevLastChild[0] = 0;
+		// Advance lastChild[0] artificially to a different node so lastChild[oldParent] != oldChild (L227)
+		int oldChildNode = bEdge.currentRuleNode();
+		bEdge.lastChild[0] = firstTok;
+		bEdge.pushNewRecursionContext(1, 2);
+		// Also test scan reaching NONE without finding oldChild (L219, L222): detach oldChild from firstChild chain
+		int savedFc = bEdge.firstChild[0];
+		bEdge.firstChild[0] = firstTok;
+		bEdge.nextSibling[firstTok] = GreenSlab.NONE;
+		bEdge.framePrevLastChild[0] = GreenSlab.NONE;
+		bEdge.pushNewRecursionContext(1, 3);
+		bEdge.firstChild[0] = savedFc;
+		assertEquals(1, firstTok);
+		assertEquals(2, oldChildNode);
+		assertEquals(5, bEdge.currentRuleNode());
+		bEdge.exitRule(1);
+		// Trivia overflow guard: triviaCount == META_PAYLOAD_MASK -> nextTriviaCount > META_PAYLOAD_MASK omits FLAG_HAS_TRIVIA
+		int savedTrivia = bEdge.triviaCount;
+		bEdge.triviaCount = GreenSlab.META_PAYLOAD_MASK;
+		long[] oneTriv = new long[] { GreenSlab.packTriviaRecord(9, 1, 1, false, true) };
+		int ovTok = bEdge.appendToken(1, 0, 1, 1, false, oneTriv, 0, 1, 2);
+		assertEquals(0, bEdge.metaFlags[ovTok] & GreenSlab.FLAG_HAS_TRIVIA);
+		bEdge.triviaCount = savedTrivia;
+		bEdge.exitRule(2);
+		bEdge.abort();
+	}
+
+	@Test
+	public void testScratchPoolClearedAndShortBundles() throws Exception {
+		// GreenCstBuilderScratch L207: borrowScratch encountering cleared SoftReference & short bundle (< BUNDLE_LEN)
+		java.lang.reflect.Field poolField = GreenCstBuilderScratch.class.getDeclaredField("SCRATCH_POOL");
+		poolField.setAccessible(true);
+		java.lang.reflect.Field lenField = GreenCstBuilderScratch.class.getDeclaredField("BUNDLE_LEN");
+		lenField.setAccessible(true);
+		int bundleLen = lenField.getInt(null);
+		@SuppressWarnings("unchecked")
+		ThreadLocal<Object[]> scratchTl = (ThreadLocal<Object[]>) poolField.get(null);
+		Object[] holder = scratchTl.get();
+		Object savedHolder = holder[0];
+		try {
+			holder[0] = new java.lang.ref.SoftReference<Object[]>(null);
+			GreenCstBuilder bCleared = new GreenCstBuilder();
+			assertNotNull(bCleared.kindAndPayload);
+			assertNull(bCleared.poolBundle);
+			bCleared.abort();
+			assertTrue(holder[0] instanceof java.lang.ref.SoftReference);
+			@SuppressWarnings("unchecked")
+			Object[] returnedCleared = ((java.lang.ref.SoftReference<Object[]>) holder[0]).get();
+			assertNotNull(returnedCleared);
+			assertEquals(bundleLen, returnedCleared.length);
+
+			Object[] shortArr = new Object[4];
+			holder[0] = new java.lang.ref.SoftReference<Object[]>(shortArr);
+			GreenCstBuilder bShort = new GreenCstBuilder();
+			assertNotNull(bShort.kindAndPayload);
+			assertNotSame(shortArr, bShort.poolBundle);
+			assertNull(bShort.poolBundle);
+			bShort.abort();
+			assertTrue(holder[0] instanceof java.lang.ref.SoftReference);
+			@SuppressWarnings("unchecked")
+			Object[] returnedShort = ((java.lang.ref.SoftReference<Object[]>) holder[0]).get();
+			assertNotNull(returnedShort);
+			assertNotSame(shortArr, returnedShort);
+			assertEquals(bundleLen, returnedShort.length);
+		}
+		finally {
+			holder[0] = savedHolder;
+		}
 	}
 }

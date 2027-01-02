@@ -227,4 +227,113 @@ public class TestCovCodegenIter4StaticDfaTail {
 		// Non-LL(1) decision on T0 followed by 260 distinct T1..T260 -> 260 distinct columns > MAX_CLASSES=256 -> null!
 		assertNull(StaticParserDfaBuilder.buildEncodedSegments(wideAtn));
 	}
+
+	@Test
+	public void testIter4SurgicalStaticDfaBranchClosures() {
+		// 1) StaticLexerDfaBuilder L121 (maxTokenType > META_TYPE_MASK, empty modeToStartState)
+		//    & L166 (empty TokensStartState -> s0Configs.isEmpty())
+		ATN tooManyTokLex = new ATN(ATNType.LEXER, 5000);
+		tooManyTokLex.modeToStartState.add(new TokensStartState());
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(tooManyTokLex));
+
+		ATN emptyModesLex = new ATN(ATNType.LEXER, 10);
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(emptyModesLex));
+
+		ATN zeroRuleModeLex = new ATN(ATNType.LEXER, 10);
+		TokensStartState emptyStart = new TokensStartState();
+		emptyStart.stateNumber = 0;
+		zeroRuleModeLex.states.add(emptyStart);
+		zeroRuleModeLex.modeToStartState.add(emptyStart);
+		assertNull(StaticLexerDfaBuilder.buildEncodedSegments(zeroRuleModeLex));
+
+		// 2) StaticLexerDfaBuilder L438-440 (RuleStopState with merged ArrayPredictionContext containing
+		//    EMPTY_FULL_STATE_KEY + real return state) & L698 (ch == 0, ch > 3, two hidden states)
+		ATN fragCtxLex = compileLexerAtn(
+			"lexer grammar FragCtxLex;\n" +
+			"T1 : 'a' F 'b' ;\n" +
+			"T2 : 'a' F ;\n" +
+			"fragment F : 'x' F | 'x' ;\n" +
+			"WS0 : ' '+ -> channel(0) ;\n" +
+			"WS4 : '\\t'+ -> channel(4) ;\n" +
+			"H1  : '!'+ -> channel(1) ;\n" +
+			"H2  : '?'+ -> channel(2) ;\n");
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(fragCtxLex));
+
+		// 3) StaticLexerDfaV2Encoder L253 (ef2Count > 0 with non-EF2 START_SELF_LOOP_BASE state)
+		//    & L508 (contiguous low control range 0..31 -> remCount == 0, runLen >= 2)
+		//    & L513 (ctrl range + > 4 remaining stops -> remCount > 4)
+		ATN v2EncLex = compileLexerAtn(
+			"lexer grammar V2EncLex;\n" +
+			"ID    : [a-z]+ ;\n" +
+			"CMT   : '#' ~[\\r\\n]* ;\n" +
+			"PRINT : [\\u0020-\\u007F]+ ;\n" +
+			"MANY  : [\\u0020-\\u0030\\u0036-\\u007F]+ ;\n");
+		assertNotNull(StaticLexerDfaBuilder.buildEncodedSegments(v2EncLex));
+
+		// 4) StaticParserDfaBuilder L200 (maxTokenType < 0, > MAX_SUPPORTED_TOKEN_TYPE, empty decisionToState)
+		ATN negMaxTok = new ATN(ATNType.PARSER, -1);
+		negMaxTok.decisionToState.add(new StarLoopEntryState());
+		assertNull(StaticParserDfaBuilder.buildEncodedSegments(negMaxTok));
+
+		ATN hugeMaxTok = new ATN(ATNType.PARSER, 40000);
+		hugeMaxTok.decisionToState.add(new StarLoopEntryState());
+		assertNull(StaticParserDfaBuilder.buildEncodedSegments(hugeMaxTok));
+
+		ATN emptyDecs = new ATN(ATNType.PARSER, 4);
+		assertNull(StaticParserDfaBuilder.buildEncodedSegments(emptyDecs));
+
+		// 5) StaticParserDfaBuilder L308 (full SLL overflows 512 states -> hybrid prefix fallback returning:
+		//    multi-state prefix AND null prefix)
+		//    10 distinct prefix tokens * 55-token chain = 551 states > MAX_STATES_FULL (512),
+		//    while prefix depth<=4 only creates 1 + 10*3 = 31 <= MAX_STATES_PREFIX (64) states!
+		StringBuilder chain55 = new StringBuilder();
+		for (int i = 0; i < 55; i++) {
+			chain55.append("A ");
+		}
+		StringBuilder branches = new StringBuilder("(");
+		for (int i = 1; i <= 10; i++) {
+			if (i > 1) branches.append(" | ");
+			branches.append("T").append(i).append(' ').append(chain55);
+		}
+		branches.append(')');
+		StringBuilder toks10 = new StringBuilder("A:'a'; C:'c'; D:'d'; E:'e';\n");
+		for (int i = 1; i <= 10; i++) {
+			toks10.append("T").append(i).append(" : 't").append(i).append("' ;\n");
+		}
+		String deepBin =
+			"grammar DeepPrefix;\nstart : dec EOF ;\n" +
+			"dec : " + branches + " C | " + branches + " D | E ;\n" + toks10;
+		List<String> prefixSegs = StaticParserDfaBuilder.buildEncodedSegments(compileParserAtn(deepBin));
+		assertNotNull(prefixSegs);
+
+		String prefixNullG =
+			"grammar PrefixNull;\nstart : dec EOF ;\n" +
+			"dec : " + branches + " C | " + branches + " D ;\n" + toks10;
+		// Zero resolved accepts within depth 4 -> prefix returns null (L308 prefix == null)!
+		assertNull(StaticParserDfaBuilder.buildEncodedSegments(compileParserAtn(prefixNullG)));
+
+		// 6) StaticParserDfaClosure L279 (RuleStopState pops into caller leading to semantic predicate -> flags[0])
+		//    & L435 (NOT_SET ~A inside a multi-alt parser decision)
+		ATN closureTailAtn = compileParserAtn(
+			"grammar ClosureTail;\n" +
+			"start : predPop | notSetDec ;\n" +
+			"predPop : sub {true}? B | sub C ;\n" +
+			"sub : A ;\n" +
+			"notSetDec : ~A B | ~B C | D ;\n" +
+			"A:'a'; B:'b'; C:'c'; D:'d';\n");
+		List<String> ctSegs = StaticParserDfaBuilder.buildEncodedSegments(closureTailAtn);
+		assertNotNull(ctSegs);
+
+		// 7) StaticPrecedenceDfaBuilder L164 (epsilon envelope with ActionTransition, PredicateTransition, and RULE transition)
+		ATN precPureCheckAtn = compileParserAtn(
+			"grammar PrecEnvelope;\n" +
+			"start : eAct | ePred | eRule ;\n" +
+			"eAct  : eAct { int x = 0; } '+' eAct | A ;\n" +
+			"ePred : ePred {true}? '+' ePred | A ;\n" +
+			"eRule : eRule op eRule | A ;\n" +
+			"op : '+' | '-' ;\n" +
+			"A : 'a' ;\n");
+		List<String> precSegs = StaticParserDfaBuilder.buildEncodedSegments(precPureCheckAtn);
+		assertNull("Impure precedence envelopes (action, predicate, rule transition) must yield null segments", precSegs);
+	}
 }

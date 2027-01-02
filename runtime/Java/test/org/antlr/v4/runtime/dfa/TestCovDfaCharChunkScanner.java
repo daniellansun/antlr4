@@ -586,15 +586,15 @@ public class TestCovDfaCharChunkScanner {
 		assertEquals(FlatLexerTable.STOP_EOF, DfaTestHelpers.stopOf(ovL));
 		assertEquals(1, DfaTestHelpers.countOf(ovL));
 
-		// 4. TFLAG_HAS_NON_ASCII set (without sidecar): STOP_COMPLEX_NON_ASCII routes to handleComplexToken -> STOP_MISS
+		// 4. TFLAG_HAS_NON_ASCII set (20-arg ctor): STOP_COMPLEX_NON_ASCII routes via decodeComplexWalkArg -> handleComplexToken -> STOP_MISS
 		byte[] idClass = new byte[128];
 		for (int c = 0; c < 128; c++) {
 			idClass[c] = (byte) c;
 		}
 		FlatLexerTable nonAsciiTbl = new FlatLexerTable(
-			dfa, dfa.s0.get(), dfa.getClearEpoch(), 15, FlatLexerTable.TFLAG_HAS_NON_ASCII,
+			dfa, dfa.s0.get(), dfa.getClearEpoch(), 15, 0,
 			wsTbl.startTrans, null, idClass, 7, new short[15 * 128], wsTbl.stateMeta, wsTbl.selfMasks,
-			0L, true, false, 0L, -1, true, 0);
+			0L, true, false, 0L, -1, true, 0, FlatLexerTable.TFLAG_HAS_NON_ASCII);
 		int hNaE = pageHeader(nonAsciiTbl, 0, 32, flags, 0, false, false);
 		int hNaL = pageHeader(nonAsciiTbl, 0, 32, flags, 0, true, false);
 		assertEquals(FlatLexerTable.STOP_MISS,
@@ -602,7 +602,68 @@ public class TestCovDfaCharChunkScanner {
 		assertEquals(FlatLexerTable.STOP_MISS,
 			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(nonAsciiTbl, "alpha\u00E9;", out, 0, sim, hNaL)));
 
-		// 5. walkWithLineBreaksChars when tokenStart < winBase triggers initial refillWindow
+		// 5. Additional CharChunk branch density:
+		//    - KIND_CHANNEL at exact EOF with keepChannel=0 -> canDiscard==false -> STOP_SLOW (L293)
+		//    - Leading ' ' followed by '\r' with extCrFree==false & extCrFree==true, and '\u00E9' (L354, L538, L837, L875)
+		//    - Direct '\n'/'\r' entering compressed walk (L428)
+		//    - Sealed exit followed by '\r' vs non-ASCII in walkCompressedChars (L723)
+		//    - walkCompressedLineFreeChars with CR/LF self-loop stopping on '\r', '\n', and normal char (L778)
+		//    - scanLeadingRunChars hitting lineDelta >= (1 << 14) -> LEAD_NOT_ELIGIBLE (L837)
+		int hSkipOnlyE = pageHeader(wsTbl, 0, 64, FlatLexerTable.FLAG_SKIP_ELIGIBLE, 0, false, false);
+		int hSkipOnlyL = pageHeader(wsTbl, 0, 64, FlatLexerTable.FLAG_SKIP_ELIGIBLE, 0, true, false);
+		int hHidOnlyE = pageHeader(wsTbl, 0, 64, FlatLexerTable.FLAG_HIDDEN_ELIGIBLE, 0, false, false);
+		int hHidOnlyL = pageHeader(wsTbl, 0, 64, FlatLexerTable.FLAG_HIDDEN_ELIGIBLE, 0, true, false);
+		assertEquals(FlatLexerTable.STOP_SLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageCompressedExt(wsTbl, "#abc", out, 0, sim, hWsE)));
+		assertEquals(FlatLexerTable.STOP_SLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageCompressedExt(wsTbl, "#abc;", out, 0, sim, hSkipOnlyE)));
+		assertEquals(FlatLexerTable.STOP_SLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(wsTbl, "#abc;", out, 0, sim, hSkipOnlyL)));
+		assertEquals(FlatLexerTable.STOP_SLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageCompressedExt(wsTbl, "%skip;", out, 0, sim, hHidOnlyE)));
+		assertEquals(FlatLexerTable.STOP_SLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(wsTbl, "%skip;", out, 0, sim, hHidOnlyL)));
+
+		// Leading ' ' + '\r' with extCrFree == false and ' ' + '\u00E9' in both eager & line-free
+		long wsNoCr = charMask(' ', '\t', '\n');
+		FlatLexerTable noCrTbl = buildSyntheticCompressedTable(dfa, true, wsNoCr, false, 0L, -1, true);
+		int hNoCrE = pageHeader(noCrTbl, 0, 64, flags, 0, false, false);
+		int hNoCrL = pageHeader(noCrTbl, 0, 64, flags, 0, true, false);
+		sim.syncFastLinePos(1, 0);
+		FlatLexerCharChunkScanner.scanPageCompressedExt(noCrTbl, " \r; \u00E9;", out, 0, sim, hNoCrE);
+		FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(noCrTbl, " \r; \u00E9;", out, 0, sim, hNoCrL);
+		// Leading ' ' + '\r' with extCrFree == true + sealed exit '^xx\r;' and '^xx\u00E9;'
+		sim.syncFastLinePos(1, 0);
+		FlatLexerCharChunkScanner.scanPageCompressedExt(wsTbl, " \r;^xx\r;^xx\u00E9;", out, 0, sim, hWsE);
+		FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(wsTbl, " \r;~xx;~xx\r;~xx\n;", out, 0, sim, hWsL);
+
+		// Start char '\n' and '\r' mapped to non-terminal state -> hits (t != '\n' && t != '\r') FALSE branches on L428!
+		FlatLexerTable nlWalkTbl = buildSyntheticCompressedTable(dfa, true, 0L, true, 0L, -1, true);
+		nlWalkTbl.startTrans['\n'] = 10;
+		nlWalkTbl.startTrans['\r'] = 10;
+		int hNlE = pageHeader(nlWalkTbl, 0, 32, flags, 0, false, false);
+		sim.syncFastLinePos(1, 0);
+		FlatLexerCharChunkScanner.scanPageCompressedExt(nlWalkTbl, "\n*x/\r*x/", out, 0, sim, hNlE);
+
+		// Leading ' ' + '\r' with wsNoCr & skipCrFree == true hits (c != '\r' || extCrFree) TRUE branch on L354/L538/L837/L875!
+		FlatLexerTable noCrTrueTbl = buildSyntheticCompressedTable(dfa, true, wsNoCr, true, 0L, -1, true);
+		int hNoCrTE = pageHeader(noCrTrueTbl, 0, 32, flags, 0, false, false);
+		int hNoCrTL = pageHeader(noCrTrueTbl, 0, 32, flags, 0, true, false);
+		sim.syncFastLinePos(1, 0);
+		FlatLexerCharChunkScanner.scanPageCompressedExt(noCrTrueTbl, " \r;  \r;", out, 0, sim, hNoCrTE);
+		FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(noCrTrueTbl, " \r;  \r;", out, 0, sim, hNoCrTL);
+		// KIND_CHANNEL with channel == 0 == keepChannel emits token (L293 & L453/L631)!
+		FlatLexerTable ch0Tbl = buildSyntheticCompressedTable(dfa, true, 0L, true, 0L, -1, true);
+		ch0Tbl.stateMeta[6] = DfaTestHelpers.metaChannel(TOK_HID, 0, FlatLexerTable.FLAG_EOF_ERROR);
+		int hCh0E = pageHeader(ch0Tbl, 0, 32, flags, 0, false, false);
+		int hCh0L = pageHeader(ch0Tbl, 0, 32, flags, 0, true, false);
+		sim.syncFastLinePos(1, 0);
+		assertEquals(1, DfaTestHelpers.countOf(
+			FlatLexerCharChunkScanner.scanPageCompressedExt(ch0Tbl, "#abc", out, 0, sim, hCh0E)));
+		assertEquals(1, DfaTestHelpers.countOf(
+			FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(ch0Tbl, "#abc", out, 0, sim, hCh0L)));
+
+		// 6. walkWithLineBreaksChars when tokenStart < winBase triggers initial refillWindow
 		char[] scratch = new char[FlatLexerCharChunkScanner.CHUNK_CHARS];
 		long ml = FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(
 			wsTbl, "/*xx\nxx/", scratch, (100L << 32) | 200L, 0, wsTbl.startTrans['/']);

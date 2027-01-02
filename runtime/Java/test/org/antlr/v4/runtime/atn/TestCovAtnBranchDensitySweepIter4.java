@@ -403,4 +403,163 @@ public class TestCovAtnBranchDensitySweepIter4 {
 		kAtn3.ruleToStartState[0].addTransition(new RuleTransition(kAtn3.ruleToStartState[1], 1, 0, unregFol));
 		assertFalse(LexerKeywordRuleSim.verifyAsciiIdentifierRule(kAtn3, kAtn3.ruleToStartState[0], kAtn3.states.size()));
 	}
+
+	@Test
+	public void testColdDfaLexerStaticFastPathAndAotRegistryRemainingBranches() {
+		// 1. ColdDfaSupport L203/L215 (sn < 0 & sn >= nStates on target & RuleTransition.followState),
+		//    L242 (null action, LexerCustomAction, LexerIndexedCustomAction, custom CUSTOM action),
+		//    L304 (predicates != null, src == null, !isReadOnly, isEmpty, hasSemanticContext), L354 (predicated non-ASCII reach)!
+		ATN lexAtn = newLexerAtn(1, 2, 4);
+		TokensStartState ms0 = lexAtn.modeToStartState.get(0);
+		BasicState negTgt = new BasicState(); negTgt.stateNumber = -1;
+		BasicState oobTgt = new BasicState(); oobTgt.stateNumber = 9999;
+		BasicState goodBody = new BasicState(); goodBody.ruleIndex = 0; lexAtn.addState(goodBody);
+		eps(ms0, lexAtn.ruleToStartState[0]);
+		eps(lexAtn.ruleToStartState[0], goodBody);
+		goodBody.addTransition(new EpsilonTransition(negTgt)); // L203 sn < 0!
+		goodBody.addTransition(new EpsilonTransition(oobTgt)); // L203 sn >= nStates!
+		goodBody.addTransition(new RuleTransition(lexAtn.ruleToStartState[1], 1, 0, negTgt)); // L215 sn < 0!
+		goodBody.addTransition(new RuleTransition(lexAtn.ruleToStartState[1], 1, 0, oobTgt)); // L215 sn >= nStates!
+		assertTrue(ColdDfaSupport.computeLexerModePredFree(lexAtn, 0));
+
+		// L242: computeLexerAllModesLineFree with null element, LexerCustomAction, LexerIndexedCustomAction, custom CUSTOM action
+		LexerAction customKindAction = new LexerAction() {
+			@Override public LexerActionType getActionType() { return LexerActionType.CUSTOM; }
+			@Override public boolean isPositionDependent() { return false; }
+			@Override public void execute(org.antlr.v4.runtime.Lexer lexer) { }
+		};
+		lexAtn.lexerActions = new LexerAction[] { null, LexerSkipAction.INSTANCE };
+		assertTrue(ColdDfaSupport.computeLexerAllModesLineFree(lexAtn));
+		lexAtn.lexerActions = new LexerAction[] { new LexerCustomAction(0, 0) };
+		assertFalse(ColdDfaSupport.computeLexerAllModesLineFree(lexAtn));
+		lexAtn.lexerActions = new LexerAction[] { new LexerIndexedCustomAction(0, LexerSkipAction.INSTANCE) };
+		assertFalse(ColdDfaSupport.computeLexerAllModesLineFree(lexAtn));
+		lexAtn.lexerActions = new LexerAction[] { customKindAction };
+		assertFalse(ColdDfaSupport.computeLexerAllModesLineFree(lexAtn));
+		lexAtn.lexerActions = new LexerAction[0];
+
+		// L304 & L354: isBmpNonAsciiSelfLoop guard matrix + predicated non-ASCII transition failing computeStaticReachNoPred!
+		DFA lexDfa = lexAtn.modeToDFA[0];
+		ATNConfigSet mutCs = new ATNConfigSet();
+		mutCs.add(ATNConfig.create(goodBody, 1, PredictionContext.EMPTY_LOCAL));
+		DFAState predState = new DFAState(lexDfa, mutCs.clone(true));
+		predState.predicates = new DFAState.PredPrediction[0];
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(lexDfa, predState)); // predicates != null
+		DFAState mutState = new DFAState(lexDfa, mutCs);
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(lexDfa, mutState)); // !src.isReadOnly()
+		DFAState emptyState = new DFAState(lexDfa, new ATNConfigSet().clone(true));
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(lexDfa, emptyState)); // src.isEmpty()
+		ATNConfigSet semCs = new ATNConfigSet();
+		semCs.add(ATNConfig.create(goodBody, 1, PredictionContext.EMPTY_LOCAL, new SemanticContext.Predicate(0, 0, false)));
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(lexDfa, new DFAState(lexDfa, semCs.clone(true)))); // hasSemanticContext
+		// L354: state whose BMP non-ASCII transition lands on a PredicateTransition -> computeStaticReachNoPred returns false!
+		ATN predLexAtn = newLexerAtn(1, 1, 4);
+		BasicState plLoop = new BasicState(); plLoop.ruleIndex = 0; predLexAtn.addState(plLoop);
+		BasicState plPred = new BasicState(); plPred.ruleIndex = 0; predLexAtn.addState(plPred);
+		eps(predLexAtn.modeToStartState.get(0), predLexAtn.ruleToStartState[0]);
+		eps(predLexAtn.ruleToStartState[0], plLoop);
+		plLoop.addTransition(new RangeTransition(plPred, 128, 0xFFFF));
+		plPred.addTransition(new PredicateTransition(plLoop, 0, 0, false));
+		plLoop.freezeOptimizedTransitions();
+		plPred.freezeOptimizedTransitions();
+		ATNConfigSet plCs = new ATNConfigSet();
+		plCs.add(ATNConfig.create(plLoop, 1, PredictionContext.EMPTY_LOCAL));
+		assertFalse(ColdDfaSupport.isBmpNonAsciiSelfLoop(predLexAtn.modeToDFA[0], new DFAState(predLexAtn.modeToDFA[0], plCs.clone(true))));
+
+		// 2. LexerStaticFastPathAnalyzer L361/L368 (publishedOut == null), L434/L438 (verifyCrSelfLoop pred fail),
+		//    L506/L518 (markAcyclicIfZeroBailout == false), L590/L661 (RuleStopState with optTrans > 0)!
+		ATN fastLex = newLexerAtn(1, 3, 4);
+		TokensStartState fms = fastLex.modeToStartState.get(0);
+		// Rule 0: skip [ \t\r]+ ; Rule 1: hidden [\f]+ ; Rule 2: 'a' -> pred -> loop on '\r' (for verifyCrSelfLoop!)
+		BasicState skBody = new BasicState(); skBody.ruleIndex = 0; fastLex.addState(skBody);
+		BasicState skLoop = new BasicState(); skLoop.ruleIndex = 0; fastLex.addState(skLoop);
+		eps(fms, fastLex.ruleToStartState[0]); eps(fastLex.ruleToStartState[0], skBody);
+		skBody.addTransition(new SetTransition(skLoop, IntervalSet.of(' ', ' ').or(IntervalSet.of('\t', '\t')).or(IntervalSet.of('\r', '\r'))));
+		eps(skLoop, skBody);
+		skLoop.addTransition(new ActionTransition(fastLex.ruleToStopState[0], 0, 0, false));
+		BasicState hdBody = new BasicState(); hdBody.ruleIndex = 1; fastLex.addState(hdBody);
+		BasicState hdLoop = new BasicState(); hdLoop.ruleIndex = 1; fastLex.addState(hdLoop);
+		eps(fms, fastLex.ruleToStartState[1]); eps(fastLex.ruleToStartState[1], hdBody);
+		hdBody.addTransition(new AtomTransition(hdLoop, '\f'));
+		eps(hdLoop, hdBody);
+		hdLoop.addTransition(new ActionTransition(fastLex.ruleToStopState[1], 1, 1, false));
+		fastLex.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE, new LexerChannelAction(1) };
+		finalizeAtn(fastLex);
+		LexerATNSimulator fastSim = new LexerATNSimulator(fastLex);
+		DFA fastDfa = fastLex.modeToDFA[0];
+		ATNConfigSet s0Cfgs = fastSim.computeStartState(org.antlr.v4.runtime.CharStreams.fromString(" "), fms);
+		DFAState fastS0 = new DFAState(fastDfa, s0Cfgs.clone(true));
+		// Direct call to probeFastSkipOrHiddenChar with publishedOut == null (L361 & L368!)
+		int[] sig = new int[128], uniqSigs = new int[128], uniqRep = new int[128];
+		OrderedATNConfigSet reach = new OrderedATNConfigSet(8);
+		OrderedATNConfigSet verify = new OrderedATNConfigSet(8);
+		Class<?>[] pfwSig = new Class<?>[] {
+			LexerATNSimulator.class, DFA.class, ATNConfigSet.class,
+			OrderedATNConfigSet.class, OrderedATNConfigSet.class, int.class, int.class, long[].class
+		};
+		ReflectTestSupport.invokeStatic(LexerStaticFastPathAnalyzer.class, "probeFastSkipOrHiddenChar",
+			pfwSig, fastSim, fastDfa, fastS0.configs, reach, verify, ' ', 0, null);
+		ReflectTestSupport.invokeStatic(LexerStaticFastPathAnalyzer.class, "probeFastSkipOrHiddenChar",
+			pfwSig, fastSim, fastDfa, fastS0.configs, reach, verify, '\f', 0, null);
+		// L506 & L518: computeStaticAsciiSelfLoop with markAcyclicIfZeroBailout == false on non-ASCII-only & non-looping state!
+		long[] sigL = new long[128], uniqSigsL = new long[128];
+		int[] uniqRepI = new int[128];
+		Class<?>[] csalSig = new Class<?>[] {
+			LexerATNSimulator.class, DFAState.class, boolean.class, boolean.class, long[].class, long[].class, int[].class
+		};
+		BasicState nonAsciiOnly = new BasicState(); nonAsciiOnly.ruleIndex = 2; fastLex.addState(nonAsciiOnly);
+		nonAsciiOnly.addTransition(new RangeTransition(nonAsciiOnly, 128, 200));
+		nonAsciiOnly.freezeOptimizedTransitions();
+		ATNConfigSet naOnlyCs = new ATNConfigSet();
+		naOnlyCs.add(ATNConfig.create(nonAsciiOnly, 3, PredictionContext.EMPTY_LOCAL));
+		assertNull(ReflectTestSupport.invokeStatic(LexerStaticFastPathAnalyzer.class, "computeStaticAsciiSelfLoop",
+			csalSig, fastSim, new DFAState(fastDfa, naOnlyCs.clone(true)), false, false, sigL, uniqSigsL, uniqRepI));
+		// State with non-looping ASCII atom -> (selfLo | selfHi) == 0L with markAcyclicIfZeroBailout == false (L518!)
+		BasicState oneAtom = new BasicState(); oneAtom.ruleIndex = 2; fastLex.addState(oneAtom);
+		oneAtom.addTransition(new AtomTransition(fastLex.ruleToStopState[2], 'z'));
+		oneAtom.freezeOptimizedTransitions();
+		ATNConfigSet nonLoopCs = new ATNConfigSet();
+		nonLoopCs.add(ATNConfig.create(oneAtom, 3, PredictionContext.EMPTY_LOCAL));
+		assertNull(ReflectTestSupport.invokeStatic(LexerStaticFastPathAnalyzer.class, "computeStaticAsciiSelfLoop",
+			csalSig, fastSim, new DFAState(fastDfa, nonLoopCs.clone(true)), false, false, sigL, uniqSigsL, uniqRepI));
+		// L434/L438: verifyCrSelfLoop where reach has predicate on '\r' -> computeStaticReachNoPred returns false!
+		BasicState crPred = new BasicState(); crPred.ruleIndex = 2; fastLex.addState(crPred);
+		BasicState crPredGate = new BasicState(); crPredGate.ruleIndex = 2; fastLex.addState(crPredGate);
+		crPred.addTransition(new AtomTransition(crPredGate, '\r'));
+		crPredGate.addTransition(new PredicateTransition(crPred, 2, 0, false));
+		crPred.freezeOptimizedTransitions(); crPredGate.freezeOptimizedTransitions();
+		ATNConfigSet crPredCs = new ATNConfigSet();
+		crPredCs.add(ATNConfig.create(crPred, 3, PredictionContext.EMPTY_LOCAL));
+		OrderedATNConfigSet crReach = new OrderedATNConfigSet(4);
+		crReach.add(ATNConfig.create(crPred, 3, PredictionContext.EMPTY_LOCAL));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerStaticFastPathAnalyzer.class, "provesCrSelfLoop",
+			new Class<?>[] { LexerATNSimulator.class, ATNConfigSet.class, OrderedATNConfigSet.class, OrderedATNConfigSet.class },
+			fastSim, crPredCs.clone(true), crReach, verify));
+		// Also L438: reach self-loops on '\r' cleanly, while src has predicate on '\r' -> computeStaticReachNoPred(src, '\r') false!
+		BasicState crClean = new BasicState(); crClean.ruleIndex = 2; fastLex.addState(crClean);
+		crClean.addTransition(new AtomTransition(crClean, '\r'));
+		crClean.freezeOptimizedTransitions();
+		OrderedATNConfigSet crCleanReach = new OrderedATNConfigSet(4);
+		crCleanReach.add(ATNConfig.create(crClean, 3, PredictionContext.EMPTY_LOCAL));
+		assertFalse((Boolean) ReflectTestSupport.invokeStatic(LexerStaticFastPathAnalyzer.class, "provesCrSelfLoop",
+			new Class<?>[] { LexerATNSimulator.class, ATNConfigSet.class, OrderedATNConfigSet.class, OrderedATNConfigSet.class },
+			fastSim, crPredCs.clone(true), crCleanReach, verify));
+
+		// 3. AtnAotRegistrySupport L66/L74/L158/L163/L180/L217/L236/L255/L338 guards!
+		ATN aotAtn = newParserAtn(2, 4);
+		AtnOptRegistry aotReg = aotAtn.getOptRegistry();
+		// ensureAotParserDecoded when aotState is null (not AotState), when dropped==true, when !isCurrent() (L163)
+		AtnAotRegistrySupport.ensureAotParserDecoded(aotReg); // aotState == null
+		AtnAotRegistrySupport.registerAotParserSource(aotReg, "not-a-valid-source");
+		assertNull(AtnAotRegistrySupport.getAotLexerTable(aotReg.aotState, -1)); // mode < 0 (L66)
+		assertNull(AtnAotRegistrySupport.getAotLexerTable(aotReg.aotState, 99)); // mode >= length (L66)
+		assertNull(AtnAotRegistrySupport.getAotNonAsciiSidecar(aotReg.aotState, -1)); // mode < 0 (L74)
+		assertNull(AtnAotRegistrySupport.getAotNonAsciiSidecar(aotReg.aotState, 99)); // mode >= length (L74)
+		assertNull(AtnAotRegistrySupport.getOrDecodeAotPrecedenceEntry(aotReg, aotReg.aotState, 99)); // decision >= arr.length (L158)
+		aotReg.dropped = true;
+		AtnAotRegistrySupport.ensureAotParserDecoded(aotReg); // reg.dropped == true (L163)
+		aotReg.dropped = false;
+		aotAtn.bumpStructuralEpoch();
+		AtnAotRegistrySupport.ensureAotParserDecoded(aotReg); // !reg.isCurrent() (L163)
+	}
 }

@@ -511,6 +511,31 @@ public class TestLegacyAntlrParser {
 		assertNotNull(pTokEee.tokensSpec().getTree());
 		assertFalse(pTokEee.errors.isEmpty());
 
+		// FlipTokenStream catch blocks for labeledAlt (POUND mismatch) and qid (DOT mismatch)
+		QuietAntlrParser pLblCatch = new QuietAntlrParser(new CommonTokenStream(new QuietAntlrLexer(new ANTLRStringStream("ID#lbl")))) {
+			@Override
+			public Object match(IntStream in, int ttype, BitSet follow) throws RecognitionException {
+				if (ttype == ANTLRParser.POUND) {
+					throw new MismatchedTokenException(ttype, in);
+				}
+				return super.match(in, ttype, follow);
+			}
+		};
+		assertNotNull(pLblCatch.labeledAlt().getTree());
+		assertFalse(pLblCatch.errors.isEmpty());
+
+		QuietAntlrParser pQidCatch = new QuietAntlrParser(new CommonTokenStream(new QuietAntlrLexer(new ANTLRStringStream("a.b")))) {
+			@Override
+			public Object match(IntStream in, int ttype, BitSet follow) throws RecognitionException {
+				if (ttype == ANTLRParser.DOT) {
+					throw new MismatchedTokenException(ttype, in);
+				}
+				return super.match(in, ttype, follow);
+			}
+		};
+		assertNotNull(pQidCatch.qid().getTree());
+		assertFalse(pQidCatch.errors.isEmpty());
+
 		// Base ANTLRParser metadata & default grammarError (quieted)
 		try (ToolTestSupport.StdCapture std = ToolTestSupport.captureStd()) {
 			ANTLRParser bare = new ANTLRParser(new CommonTokenStream(new QuietAntlrLexer(new ANTLRStringStream("grammar T; a:;"))));
@@ -600,10 +625,26 @@ public class TestLegacyAntlrParser {
 				ret.getClass().getMethod("getTree").invoke(ret);
 			}
 		}
-		// Default CommonTreeAdaptor triggers ClassCastException into rule finally blocks
+		// Default CommonTreeAdaptor triggers ClassCastException across rule finally blocks
 		String[][] defaultAdaptorEntries = {
 			{ "A='a';", "v3tokenSpec" }, { "ID | INT", "ruleBlock" }, { "'a' | 'b'", "lexerRuleBlock" },
-			{ "ID", "id" }, { "ID | INT", "alternativeEntry" }, { "a : ID ;", "ruleEntry" }, { "(ID)", "blockEntry" }
+			{ "ID", "id" }, { "ID | INT", "alternativeEntry" }, { "a : ID ;", "ruleEntry" }, { "(ID)", "blockEntry" },
+			{ "options { language=Java; }", "prequelConstruct" }, { "options { language=Java; }", "optionsSpec" },
+			{ "language=Java", "option" }, { "Java", "optionValue" }, { "import L;", "delegateGrammars" },
+			{ "L", "delegateGrammar" }, { "tokens { A }", "tokensSpec" }, { "channels { C }", "channelsSpec" },
+			{ "@header { }", "action" }, { "lexer", "actionScopeName" }, { "mode M; A : 'a' ;", "modeSpec" },
+			{ "a : ID ;", "rules" }, { "a : ID ;", "rule" }, { "a : ID ;", "parserRule" },
+			{ "catch [E e] { }", "exceptionGroup" }, { "catch [E e] { }", "exceptionHandler" },
+			{ "finally { }", "finallyClause" }, { "returns [int x]", "rulePrequels" },
+			{ "returns [int x]", "rulePrequel" }, { "returns [int x]", "ruleReturns" },
+			{ "throws E", "throwsSpec" }, { "locals [int x]", "localsSpec" }, { "@init { }", "ruleAction" },
+			{ "A : 'a' ;", "lexerRule" }, { "x='a'", "labeledLexerElement" }, { "('a')", "lexerBlock" },
+			{ "-> skip", "lexerCommands" }, { "skip;", "lexerCommand" }, { "skip", "lexerCommandExpr" },
+			{ "skip", "lexerCommandName" }, { "ID | INT", "altList" }, { "{;}", "actionElement" },
+			{ "x=ID", "labeledElement" }, { "(ID)?", "ebnf" }, { "?", "blockSuffix" }, { "?", "ebnfSuffix" },
+			{ ".", "wildcard" }, { "~ID", "notSet" }, { "('a'|'b')", "blockSet" }, { "'a'", "setElement" },
+			{ "(ID)", "block" }, { "<ID>", "templateArgs" }, { "ID", "templateArg" }, { "'a'..'z'", "range" },
+			{ "'a'", "terminal" }, { "<k=v>", "elementOptions" }, { "k=v", "elementOption" }, { "a.b", "qid" }
 		};
 		for (String[] pair : defaultAdaptorEntries) {
 			ToolANTLRParser p = new ToolANTLRParser(new CommonTokenStream(new ToolANTLRLexer(new ANTLRStringStream(pair[0]), quiet)), quiet);

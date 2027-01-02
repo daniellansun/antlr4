@@ -488,4 +488,231 @@ public class TestCovRuntimeCoreFlatSupportIter5 {
 		Token m2 = SoftKeywordSupport.matchKw(p2, atn.states.get(0).stateNumber, T_A, "expected_kw");
 		assertEquals(T_A, m2.getType());
 	}
+
+	@Test
+	public void testFlatSupportTriviaBridgeRecoveryAndPackedCursorEdgeBranches() throws RecognitionException {
+		ATN atn = buildSimpleParserAtn(ATNType.PARSER);
+
+		// 1. FlatCstTriviaBridge OOB, non-packed, chunks/delta/size mismatch, stop<start, null ATN & null interp (L66/114/129/154/201/239/244/276/351/473):
+		CommonTokenStream packed = buildPackedStream("a b");
+		// OOB negative & >= size on CommonTokenStream (fall back to tokens.get -> catch IOOBE on negative/huge, or wrap get):
+		CommonTokenStream safeGetCts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>")
+		))) {
+			@Override public Token get(int i) { return (i >= 0 && i < size()) ? super.get(i) : null; }
+		};
+		safeGetCts.fill();
+		assertEquals(Lexer.DEFAULT_TOKEN_CHANNEL, FlatCstTriviaBridge.tokenChannelAt(safeGetCts, -1)); // index < 0 (L66)
+		assertEquals(Lexer.DEFAULT_TOKEN_CHANNEL, FlatCstTriviaBridge.tokenChannelAt(safeGetCts, 99)); // index >= size (L66)
+		assertEquals(-1, FlatCstTriviaBridge.tokenStartCharIndex(safeGetCts, -1)); // L114
+		assertEquals(-1, FlatCstTriviaBridge.tokenStartCharIndex(safeGetCts, 99)); // L114
+		assertEquals(-1, FlatCstTriviaBridge.tokenStopCharIndex(safeGetCts, -1));  // L129
+		assertEquals(-1, FlatCstTriviaBridge.tokenStopCharIndex(safeGetCts, 99));  // L129
+		assertFalse(FlatCstTriviaBridge.tokenContainsNewline(safeGetCts, -1));     // L239
+		assertFalse(FlatCstTriviaBridge.tokenContainsNewline(safeGetCts, 99));     // L239
+
+		// visitTriviaRange (L154) & readTokenMeta4 (L201): hi > list.size, chunks != null, packedDeltaChunks != null, size != packedSize
+		final int[] vCount = new int[1];
+		org.antlr.v4.runtime.tree.flat.FlatCstTriviaIndex.TriviaVisitor counter =
+			new org.antlr.v4.runtime.tree.flat.FlatCstTriviaIndex.TriviaVisitor() {
+				@Override public void visit(int i, int t, int c, int s, int e) { vCount[0]++; }
+			};
+		int[] out4 = new int[4];
+		packed.fastTokens.packedDeltaChunks = new byte[1][];
+		FlatCstTriviaBridge.visitTriviaRange(packed, 0, 1, counter);
+		FlatCstTriviaBridge.readTokenMeta4(packed, 0, out4);
+		packed.fastTokens.packedDeltaChunks = null;
+		int origPackedSz = packed.fastTokens.packedSize;
+		packed.fastTokens.packedSize = 0;
+		FlatCstTriviaBridge.visitTriviaRange(packed, 0, 1, counter);
+		FlatCstTriviaBridge.readTokenMeta4(packed, 0, out4);
+		packed.fastTokens.packedSize = origPackedSz;
+		CommonTokenStream oobFallbackCts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>")
+		))) {
+			@Override public Token get(int i) { return (i >= 0 && i < size()) ? super.get(i) : new CommonToken(Token.EOF, "<EOF>"); }
+		};
+		oobFallbackCts.fill();
+		FlatCstTriviaBridge.readTokenMeta4(oobFallbackCts, -1, out4); // index < 0 -> L201
+		assertEquals(Token.EOF, out4[0]);
+		FlatCstTriviaBridge.readTokenMeta4(oobFallbackCts, 99, out4); // index >= size -> L201
+		assertEquals(Token.EOF, out4[0]);
+		assertTrue(vCount[0] >= 2);
+
+		// packed token with stop < start (zero-length token -> L244!) & charRangeContainsNewline stop >= size (L276)
+		CommonTokenStream zeroLenPacked = buildPackedStream("a");
+		// Replace slot 0's compact len (bits 29..36) with 0 so stop = start - 1 < start!
+		zeroLenPacked.fastTokens.packedMetaA[0][0] &= ~(0xFFL << TokenList.COMPACT_LEN_SHIFT);
+		assertFalse(FlatCstTriviaBridge.tokenContainsNewline(zeroLenPacked, 0)); // L244 stop < start!
+		assertFalse(FlatCstTriviaBridge.charRangeContainsNewline(CharStreams.fromString("ab"), 0, 99)); // L276 stop >= size!
+
+		// isLosslessSource with lexer.getATN() == null (L351) & isLexerIncrementalPure with interp == null (L473)
+		Lexer nullAtnLex = new Lexer(CharStreams.fromString("a")) {
+			@Override public ATN getATN() { return null; }
+			@Override public String[] getRuleNames() { return new String[0]; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return VOCAB; }
+			@Override public String getGrammarFileName() { return "Null.g4"; }
+		};
+		nullAtnLex.setInterpreter(null);
+		assertFalse(FlatCstTriviaBridge.isLexerIncrementalPure(nullAtnLex)); // interp == null (L473)!
+		CommonTokenStream nullAtnCts = new CommonTokenStream(nullAtnLex);
+		assertFalse(FlatCstTriviaBridge.isLosslessSource(nullAtnCts, 0)); // atn == null (L351)!
+
+		// 2. FlatCstParserSupport remaining branches:
+		//    - la1 & fastLa1 with p < 0 and p >= list.size (L179, L197)
+		//    - tryMatchPacked with packedDeltaChunks != null and sz != packedSize (L275)
+		//    - canReusePredictSpine with custom error listener & null interp & custom interp subclass (L497)
+		//    - isDirectPrecParserEligible with _parseListeners == null & custom handler (L555)
+		//    - reportMatchIfNeeded with BailErrorStrategy (reportMatchRequired==false && errorRecoveryMode==false -> L588)
+		//    - installDeferredNextTokens with des == null, handler != des, and nextTokensContext != null (L680)
+		CommonTokenStream pCts = buildPackedStream("ab");
+		Parser p = newParser(pCts, atn);
+		pCts.p = -1;
+		assertEquals(T_A, FlatCstParserSupport.la1(pCts, pCts)); // L179 idx < 0
+		pCts.p = -1;
+		assertEquals(T_A, FlatCstParserSupport.fastLa1(pCts));   // L197 idx < 0!
+		pCts.p = 99;
+		assertEquals(Token.EOF, FlatCstParserSupport.la1(pCts, pCts)); // L179 idx >= size
+		assertEquals(Token.EOF, FlatCstParserSupport.fastLa1(pCts));   // L197 idx >= size
+		// Object-mode CommonTokenStream -> tryMatchPacked list.packedMode == false (L275)!
+		CommonTokenStream objMatchCts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>"))));
+		objMatchCts.fill();
+		assertEquals(0, FlatCstParserSupport.tryMatchPacked(p, objMatchCts, T_A));
+		pCts.p = 0;
+		pCts.fastTokens.packedDeltaChunks = new byte[1][];
+		assertEquals(0, FlatCstParserSupport.tryMatchPacked(p, pCts, T_A)); // L275 packedDeltaChunks != null!
+		pCts.fastTokens.packedDeltaChunks = null;
+		pCts.p = 0;
+		int origP = pCts.fastTokens.packedSize;
+		pCts.fastTokens.packedSize = 0;
+		assertEquals(0, FlatCstParserSupport.tryMatchPacked(p, pCts, T_A)); // L275 sz != packedSize!
+		pCts.fastTokens.packedSize = origP;
+
+		// canReusePredictSpine (L497)
+		p.setInterpreter(null);
+		assertFalse(FlatCstParserSupport.canReusePredictSpine(p));
+		p.setInterpreter(new ParserATNSimulator(p, atn) {});
+		assertFalse(FlatCstParserSupport.canReusePredictSpine(p));
+		p.setInterpreter(new ParserATNSimulator(p, atn));
+		p.addErrorListener(new BaseErrorListener());
+		assertFalse(FlatCstParserSupport.canReusePredictSpine(p));
+		p.removeErrorListeners();
+		assertTrue(FlatCstParserSupport.canReusePredictSpine(p));
+
+		// isDirectPrecParserEligible (L555) & reportMatchIfNeeded (L588) & installDeferredNextTokens (L680)
+		p.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public void sync(Parser recognizer) {}
+		});
+		assertFalse(FlatCstParserSupport.isDirectPrecParserEligible(p)); // _parseListeners==null, handler!=fastDirectPrecHandler (L555)
+		// Custom DefaultErrorStrategy subclass overriding only sync() has reportMatchRequired==false && errorRecoveryMode==false -> L588 false!
+		p.fastNoReportMatchHandler = null;
+		p.reportMatchRequired = false;
+		p.errorRecoveryMode = false;
+		FlatCstParserSupport.reportMatchIfNeeded(p);
+		p.setErrorHandler(new BailErrorStrategy());
+		assertTrue(FlatCstParserSupport.isDirectPrecParserEligible(p));
+		FlatCstParserSupport.reportMatchIfNeeded(p);
+		FlatCstParserSupport.installDeferredNextTokens(p, 0, ParserRuleContext.EMPTY); // fastErrorHandler == null (L680)
+		DefaultErrorStrategy des = new DefaultErrorStrategy();
+		p.setErrorHandler(des);
+		p.fastErrorHandler = des;
+		des.nextTokensContext = ParserRuleContext.EMPTY;
+		FlatCstParserSupport.installDeferredNextTokens(p, 0, ParserRuleContext.EMPTY); // nextTokensContext != null (L680)
+		p._errHandler = new BailErrorStrategy();
+		FlatCstParserSupport.installDeferredNextTokens(p, 0, ParserRuleContext.EMPTY); // _errHandler != des (L680)
+		p.setErrorHandler(des);
+
+		// 3. FlatCstRecoverySupport remaining branches:
+		//    - la1Slow p = -2 (< 0 and != -1 -> L63), currentTokenIndexSlow p >= 0 (L72)
+		//    - advancePackedSlow: next pointing directly to hidden EOF (L119), unfilled packed refill (L135/L142),
+		//      unfilled non-packed pullNextMatchIndex returning -1 (L157)
+		//    - recoverInlineAndDrain with recordMissingAsError==false, t==null, and spine child non-Terminal/non-Error (L237/L240/L374)
+		CommonTokenStream pRec = buildPackedStream("a ");
+		pRec.p = 0;
+		assertEquals(0, FlatCstRecoverySupport.currentTokenIndexSlow(pRec, pRec)); // L72 p != -1
+		// Hidden EOF directly at index 1 so next=1 hits L119 (channelAtFast(1)!=0 && typeAtFast(1)==EOF)!
+		CommonTokenStream hidDirect = buildPackedStream("a");
+		hidDirect.fastTokens.packedMetaA[0][1] = (hidDirect.fastTokens.packedMetaA[0][1] & ~(3L << TokenList.COMPACT_CHANNEL_SHIFT))
+			| (1L << TokenList.COMPACT_CHANNEL_SHIFT);
+		assertEquals(0, FlatCstRecoverySupport.advancePackedSlow(hidDirect, hidDirect.fastTokens, 0, 1, 0, T_A)); // L119!
+
+		// Unfilled packed stream -> advancePackedSlow triggers CodePointTokenBatcher.appendPackedBatch refill (L135/L142)!
+		LexerAtnTestBuilder lexBuilder = new LexerAtnTestBuilder();
+		lexBuilder.literal(T_A, "a");
+		lexBuilder.literal(T_B, "b");
+		lexBuilder.literal(T_WS, " ");
+		final ATN lexAtn = lexBuilder.build();
+		Lexer unfillLex = new Lexer(CharStreams.fromString("a b a")) {
+			{ setInterpreter(new LexerATNSimulator(this, lexAtn)); }
+			@Override public ATN getATN() { return lexAtn; }
+			@Override public String[] getRuleNames() { return new String[] { "A", "B", "WS" }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return VOCAB; }
+			@Override public String getGrammarFileName() { return "U.g4"; }
+		};
+		CommonTokenStream unfillCts = new CommonTokenStream(unfillLex);
+		unfillCts.LA(1);
+		unfillCts.fetchedEOF = false;
+		assertEquals(0, FlatCstRecoverySupport.advancePackedSlow(unfillCts, unfillCts.fastTokens, 0, unfillCts.fastTokens.size, 0, 0));
+
+		// Unfilled non-packed stream with empty TokenSource returning EOF -> pullNextMatchIndex (L157)
+		CommonTokenStream emptyUnfilled = new CommonTokenStream(new TokenSource() {
+			@Override public Token nextToken() { return new CommonToken(Token.EOF, "<EOF>"); }
+			@Override public int getLine() { return 1; }
+			@Override public int getCharPositionInLine() { return 0; }
+			@Override public CharStream getInputStream() { return null; }
+			@Override public String getSourceName() { return "e"; }
+			@Override public void setTokenFactory(TokenFactory factory) {}
+			@Override public TokenFactory getTokenFactory() { return CommonTokenFactory.DEFAULT; }
+		});
+		assertEquals(0, FlatCstRecoverySupport.advancePackedSlow(emptyUnfilled, emptyUnfilled.fastTokens, 0, 0, 0, 0));
+
+		// recoverInlineAndDrain L237/L240/L374: custom handler returning null, synthetic, and adding a RuleContext child to spine!
+		final FlatCstParserSupport.LeafSink noopSink = new FlatCstParserSupport.LeafSink() {
+			@Override public void acceptToken(int tokenIndex) {}
+			@Override public void acceptErrorToken(int tokenIndex) {}
+			@Override public void acceptMissingToken(Token token) {}
+		};
+		Parser pDrain = newParser(pCts, atn);
+		pDrain.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser recognizer) {
+				recognizer._ctx.addChild(new ParserRuleContext()); // neither ErrorNode nor TerminalNode -> L374!
+				return null; // t == null -> L237 & L240!
+			}
+		});
+		assertEquals(-1, FlatCstRecoverySupport.recoverInlineAndDrain(pDrain, new ParserRuleContext(), noopSink, true));
+		pDrain.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser recognizer) {
+				CommonToken syn = new CommonToken(T_A, "<missing>");
+				syn.setTokenIndex(-1);
+				return syn;
+			}
+		});
+		assertEquals(-1, FlatCstRecoverySupport.recoverInlineAndDrain(pDrain, new ParserRuleContext(), noopSink, false)); // recordMissingAsError==false (L237)!
+		pDrain.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser recognizer) {
+				CommonToken real = new CommonToken(T_A, "a");
+				real.setTokenIndex(0);
+				recognizer._ctx.addChild(new TerminalNodeImpl(real)); // lastIdx becomes 0 >= 0 -> L240 false!
+				return real;
+			}
+		});
+		assertEquals(0, FlatCstRecoverySupport.recoverInlineAndDrain(pDrain, new ParserRuleContext(), noopSink, true));
+
+		// 4. FlatCstPackedCursor L118 (bindPage cur < 0 & cur >= sz) & L144 (refreshAndLa1 idx >= size):
+		CommonTokenStream curCts = buildPackedStream("ab");
+		Parser curP = newParser(curCts, atn);
+		FlatCstParserSupport.SessionState curSt = FlatCstParserSupport.beginSession(curP);
+		try {
+			curCts.p = 99;
+			assertEquals(Token.EOF, FlatCstPackedCursor.fastLa1(curCts, curSt)); // idx >= size -> L144 & L118!
+			curCts.p = -2;
+			assertEquals(Token.EOF, FlatCstPackedCursor.tryMatchPacked(curP, curCts, curSt, T_A) == -1 ? Token.EOF : 0); // cur < 0 -> L118!
+		}
+		finally {
+			FlatCstParserSupport.endSession(curP, curSt);
+		}
+	}
 }

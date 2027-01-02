@@ -50,6 +50,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -430,5 +431,285 @@ public class TestCovToolCoreWitnessAndLeftRecDeep {
 		assertEquals(1, emptyRes.size());
 		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT, emptyRes.get(0).verdict);
 		assertNotNull(emptyRes.get(0).derivationTrees);
+	}
+
+	@Test
+	public void testVerifierBudgetMsllFinderCapsAndMinDerivBranches() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. ConflictWitnessVerifier L298: shallow non-nullable step with 2^7 = 128 decisions/step * 200 A tokens
+		//    (> 25,600 > 20,000 MAX_PARSE_DECISIONS) cleanly with zero LL1Analyzer recursion blowup
+		StringBuilder dblG = new StringBuilder(
+			"parser grammar DblBudget;\ntokens { A, B }\ns : step+ ;\nstep : A a1 ;\n");
+		for (int i = 1; i < 8; i++) {
+			dblG.append("a").append(i).append(" : a").append(i + 1).append(" a").append(i + 1).append(" ;\n");
+		}
+		dblG.append("a8 : B? ;\n");
+		Grammar gBudget = process(dblG.toString(), eq);
+		org.antlr.v4.runtime.atn.DecisionState budDec = gBudget.atn.decisionToState.get(0);
+		BitSet twoAlts = new BitSet(); twoAlts.set(1); twoAlts.set(2);
+		int[] budgetTokens = new int[200];
+		Arrays.fill(budgetTokens, gBudget.getTokenType("A"));
+		AtnConflictWitnessFinder.CandidateWitness budCw = new AtnConflictWitnessFinder.CandidateWitness(
+			budDec, 0, budgetTokens, new int[0], new int[0], twoAlts, true, false);
+		List<ConflictWitnessVerifier.VerificationResult> budRes =
+			ConflictWitnessVerifier.verifyAll(gBudget, Collections.singletonList(budCw));
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT, budRes.get(0).verdict);
+
+		// 2. ConflictWitnessVerifier L189 & L373 (msllUnallowed[0] == true via allow-listed pred marked isCtxDependent=true)
+		//    tested on BOTH combined grammar (hasRealLexer=true) and pure parser grammar (hasRealLexer=false)
+		for (String gSpec : new String[] {
+			"grammar MsllCtxComb; s : a | b ; a : {_kw(1, \"x\")}? 'x' ; b : 'x' ;",
+			"parser grammar MsllCtxPure; tokens { X } s : a | b ; a : {_input.LA(1) == 1}? X ; b : X ;"
+		}) {
+			Grammar gMc = process(gSpec, eq);
+			for (ATNState st : gMc.atn.states) {
+				if (st == null) continue;
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					if (st.transition(i) instanceof PredicateTransition) {
+						PredicateTransition pt = (PredicateTransition) st.transition(i);
+						st.setTransition(i, new PredicateTransition(pt.target, pt.ruleIndex, pt.predIndex, true));
+					}
+				}
+			}
+			List<AtnConflictWitnessFinder.CandidateWitness> mcCands =
+				AtnConflictWitnessFinder.findCandidates(gMc, MinDerivationTable.build(gMc));
+			assertFalse(mcCands.isEmpty());
+			List<ConflictWitnessVerifier.VerificationResult> mcRes = ConflictWitnessVerifier.verifyAll(gMc, mcCands);
+			assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_PREDICATED_CONFLICT, mcRes.get(0).verdict);
+		}
+
+		// 3. ConflictWitnessVerifier: identical parse trees (L191, L382), MSLL stack overflow > 64 (L373),
+		//    pure parser SLL->LL + pred + EOF-only + over-cap (>256) (L161, L163, L174, L181, L204),
+		//    non-target decision ambig/full-context (L311, L320), non-EOF trailing token (L328),
+		//    VerificationResult(null trees) (L122), g.atn == null (L138), implicitLexer.atn == null (L145), null sempred val (L403)
+		Grammar sameTreeG = process("parser grammar SameTree; tokens { A, B } s : (A B | A B) ;", eq);
+		List<ConflictWitnessVerifier.VerificationResult> sameRes = ConflictWitnessVerifier.verifyAll(
+			sameTreeG, AtnConflictWitnessFinder.findCandidates(sameTreeG, MinDerivationTable.build(sameTreeG)));
+		assertFalse(sameRes.isEmpty());
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT, sameRes.get(0).verdict);
+
+		Grammar msllOverflowG = process(
+			"parser grammar MsllOv;\n" +
+			"tokens { X }\n" +
+			"s : a a a a a a a ;\n" +
+			"a : x1 | x2 ;\n" +
+			"x1 : X ;\n" +
+			"x2 : X ;\n", eq);
+		List<ConflictWitnessVerifier.VerificationResult> ovRes = ConflictWitnessVerifier.verifyAll(
+			msllOverflowG, AtnConflictWitnessFinder.findCandidates(msllOverflowG, MinDerivationTable.build(msllOverflowG)));
+		assertFalse(ovRes.isEmpty());
+
+		Grammar pureSll = process(
+			"parser grammar PureSll;\n" +
+			"tokens { LP, LB, ID, PLUS, SEMI }\n" +
+			"s : LP r PLUS SEMI | LB r SEMI ;\n" +
+			"r : ID PLUS | ID ;\n", eq);
+		List<AtnConflictWitnessFinder.CandidateWitness> psCands =
+			AtnConflictWitnessFinder.findCandidates(pureSll, MinDerivationTable.build(pureSll));
+		List<ConflictWitnessVerifier.VerificationResult> psRes = ConflictWitnessVerifier.verifyAll(pureSll, psCands);
+		boolean sawPureSll = false;
+		for (ConflictWitnessVerifier.VerificationResult r : psRes) {
+			if (r.verdict == ConflictWitnessVerifier.Verdict.VERIFIED_SLL_TO_LL_CONFLICT) {
+				sawPureSll = true;
+				assertTrue(r.tokenLevelOnly);
+			}
+		}
+		assertTrue("expected VERIFIED_SLL_TO_LL_CONFLICT on pure parser grammar", sawPureSll);
+
+		// Pure parser unallow-listed pred (L181), EOF-only (L174), over-cap witness (L161/L163), trailing token (L328), non-target decision (L311/L320)
+		Grammar purePred = process("parser grammar PurePr; tokens { A } s : {ok()}? A | A ;", eq);
+		List<ConflictWitnessVerifier.VerificationResult> ppRes = ConflictWitnessVerifier.verifyAll(
+			purePred, AtnConflictWitnessFinder.findCandidates(purePred, MinDerivationTable.build(purePred)));
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_PREDICATED_CONFLICT, ppRes.get(0).verdict);
+
+		int[] overCap = new int[WitnessSentenceBuilder.MAX_WITNESS_TOKENS + 5];
+		Arrays.fill(overCap, 1);
+		org.antlr.v4.runtime.atn.DecisionState psDec0 = pureSll.atn.decisionToState.get(0);
+		AtnConflictWitnessFinder.CandidateWitness cwOver = new AtnConflictWitnessFinder.CandidateWitness(
+			psDec0, 0, overCap, new int[0], new int[0], twoAlts, false, false);
+		AtnConflictWitnessFinder.CandidateWitness cwEofOnly = new AtnConflictWitnessFinder.CandidateWitness(
+			psDec0, 0, new int[] { org.antlr.v4.runtime.Token.EOF }, new int[0], new int[0], twoAlts, false, false);
+		AtnConflictWitnessFinder.CandidateWitness cwTrailing = new AtnConflictWitnessFinder.CandidateWitness(
+			sameTreeG.atn.decisionToState.get(0), 0, new int[] { 1, 2, 2 }, new int[0], new int[0], twoAlts, true, false);
+		// Non-target decision id (decision 999 while decision 0 reports ambig / full-ctx -> L311, L320 false)
+		BasicBlockStartState fakeDec999 = new BasicBlockStartState();
+		fakeDec999.decision = 999;
+		AtnConflictWitnessFinder.CandidateWitness cwWrongDecAmb = new AtnConflictWitnessFinder.CandidateWitness(
+			fakeDec999, 0, new int[] { 1, 2 }, new int[0], new int[0], twoAlts, true, false);
+		AtnConflictWitnessFinder.CandidateWitness cwWrongDecSll = new AtnConflictWitnessFinder.CandidateWitness(
+			fakeDec999, 0, psCands.get(0).fullWitness, new int[0], new int[0], twoAlts, false, false);
+		assertEquals(2, ConflictWitnessVerifier.verifyAll(pureSll, Arrays.asList(cwOver, cwEofOnly)).size());
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT,
+			ConflictWitnessVerifier.verifyAll(sameTreeG, Collections.singletonList(cwTrailing)).get(0).verdict);
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT,
+			ConflictWitnessVerifier.verifyAll(sameTreeG, Collections.singletonList(cwWrongDecAmb)).get(0).verdict);
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT,
+			ConflictWitnessVerifier.verifyAll(pureSll, Collections.singletonList(cwWrongDecSll)).get(0).verdict);
+
+		assertNotNull(new ConflictWitnessVerifier.VerificationResult(
+			cwOver, ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT, true, "x", null).derivationTrees);
+		Grammar gNullLexAtn = process("grammar NullLexA; s : 'a' | 'a' ;", eq);
+		gNullLexAtn.implicitLexer.atn = null;
+		gNullLexAtn.sempreds.put(new org.antlr.v4.tool.ast.PredAST(new CommonToken(ANTLRParser.SEMPRED, "{true}?")), null);
+		assertFalse(ConflictWitnessVerifier.verifyAll(
+			gNullLexAtn, Collections.singletonList(cwOver)).isEmpty());
+		gNullLexAtn.atn = null;
+		assertTrue(ConflictWitnessVerifier.verifyAll(gNullLexAtn, Collections.singletonList(cwOver)).isEmpty());
+
+		// 4. AtnConflictWitnessFinder L266 & L330 (> MAX_CONFIGS_PER_BFS_STATE = 256 in step())
+		//    plus L127 (atn==null, minTable==null), L231 (ruleIndex < 0), L395/L399/L414
+		StringBuilder wideBfs = new StringBuilder("parser grammar WideBfs;\ntokens { A, B, C }\ns : p | q ;\np : A big ;\nq : A B C ;\nbig : ");
+		for (int i = 0; i < 265; i++) {
+			if (i > 0) wideBfs.append(" | ");
+			wideBfs.append("B C");
+		}
+		wideBfs.append(" ;\n");
+		Grammar gWide = process(wideBfs.toString(), eq);
+		assertTrue("oversized config set in step() should return null and skip candidate",
+			AtnConflictWitnessFinder.findCandidates(gWide, MinDerivationTable.build(gWide)).isEmpty());
+		assertTrue(AtnConflictWitnessFinder.findCandidates(gWide, null).isEmpty());
+		gWide.atn = null;
+		assertTrue(AtnConflictWitnessFinder.findCandidates(gWide, MinDerivationTable.build(sameTreeG)).isEmpty());
+	}
+
+	@Test
+	public void testLeftRecAnalyzerMinDerivClampingAnalysisPipelineAndCycleDetector() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+
+		// 1. MinDerivationTable: length clamping (> 128 -> L188, L215, L305, L319),
+		//    PrecedencePredicateTransition with prec < curPrec (L293), LoopEndState with != 1 transition (L94),
+		//    relaxPrefixTarget equal-len lower-prec (L340)
+		StringBuilder longG = new StringBuilder("parser grammar LongMin;\ntokens { A }\ns : sub A ;\nsub : ");
+		for (int i = 0; i < 135; i++) {
+			longG.append("A ");
+		}
+		longG.append(";\n");
+		Grammar gLong = process(longG.toString(), eq);
+		MinDerivationTable longTbl = MinDerivationTable.build(gLong);
+		assertNull("rule exceeding MAX_MIN_DERIVATION_LEN=128 has null min derivation", longTbl.getMinRuleTokens(1));
+
+		// PrecedencePredicateTransition with precedence (1) < curPrec (5) via RuleTransition(prec=5) -> L293 false
+		Grammar gPrec = process("grammar PrecMin; e : e '+' e | 'x' ;", eq);
+		BasicState hiPrecStart = new BasicState(); hiPrecStart.ruleIndex = 0;
+		BasicState loPrecTgt = new BasicState(); loPrecTgt.ruleIndex = 0;
+		BasicState dummyFollow = new BasicState(); dummyFollow.ruleIndex = 0;
+		org.antlr.v4.runtime.atn.RuleStartState precCallee = new org.antlr.v4.runtime.atn.RuleStartState();
+		precCallee.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { hiPrecStart, loPrecTgt, dummyFollow, precCallee }) gPrec.atn.addState(st);
+		gPrec.atn.ruleToStartState[0].addTransition(new org.antlr.v4.runtime.atn.RuleTransition(precCallee, 0, 5, dummyFollow));
+		precCallee.addTransition(new PrecedencePredicateTransition(loPrecTgt, 1)); // 1 < 5 -> L293 false!
+		// Equal length with lower precedence (0 < 5) reaches precCallee -> L340
+		gPrec.atn.ruleToStartState[0].addTransition(new EpsilonTransition(precCallee));
+		assertNotNull(MinDerivationTable.build(gPrec));
+
+		// isSyntheticPrecedenceStar with LoopEndState having 0 transitions (L94 false)
+		org.antlr.v4.runtime.atn.StarLoopEntryState badStar = new org.antlr.v4.runtime.atn.StarLoopEntryState();
+		badStar.ruleIndex = 0;
+		badStar.addTransition(new EpsilonTransition(new BasicState()));
+		badStar.addTransition(new EpsilonTransition(new LoopEndState())); // 0 transitions!
+		assertFalse(MinDerivationTable.isSyntheticPrecedenceStar(gPrec, badStar));
+
+		// 2. LeftRecursiveRuleAnalyzer: stripAltLabel (L372-373) & getArtificialOpPrecRule without loaded templates (L278)
+		Grammar gLra = process("grammar LraCov; e : e '+' e #Add | '-' other #Neg | ID #Id ; other : ID ; ID : [a-z]+ ;", eq);
+		org.antlr.v4.tool.LeftRecursiveRule lrRule = (org.antlr.v4.tool.LeftRecursiveRule) gLra.getRule("e");
+		LeftRecursiveRuleAnalyzer lra = new LeftRecursiveRuleAnalyzer(
+			lrRule.getOriginalAST(), gLra.tool, "e", "Java");
+		Field coreF = LeftRecursiveRuleAnalyzer.class.getDeclaredField("core");
+		coreF.setAccessible(true);
+		DirectLeftRecursiveRuleAnalyzer core = (DirectLeftRecursiveRuleAnalyzer) coreF.get(lra);
+		assertTrue(core.analyzeRule(lrRule.getOriginalAST()));
+		AltAST firstAlt = (AltAST) ((GrammarAST) lrRule.getOriginalAST().getFirstChildWithType(ANTLRParser.BLOCK)).getChild(0);
+		lra.stripAltLabel(firstAlt); // L372-373!
+		lra.numAlts = core.numAlts;
+		String directRule = lra.getArtificialOpPrecRule(); // L278 recRuleTemplates==null && codegenTemplates==null
+		assertTrue(directRule.contains("_prec("));
+		lra.loadPrecRuleTemplates();
+		String stRule = lra.getArtificialOpPrecRule();
+		assertTrue(stRule.contains("e"));
+
+		// DirectLeftRecursiveRuleAnalyzer remaining branches: L149 (null id / non-leaf id), L156 (modifier),
+		// L213 (isLeftRec && !matchExceptionGroup), L268 (options==null), L421-422 (non-rec stripLeftRecursion),
+		// L524 (unregistered alt nextPrecedence), L536/L555/L629/L644/L677
+		RuleAST nullIdRule = new RuleAST(ANTLRParser.RULE);
+		setChildren(nullIdRule, null, new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK")));
+		assertFalse(core.analyzeRule(nullIdRule));
+		RuleAST nonLeafIdRule = new RuleAST(ANTLRParser.RULE);
+		GrammarAST rrChild = new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "e"));
+		rrChild.addChild(node(ANTLRParser.ID, "extra"));
+		nonLeafIdRule.addChild(rrChild);
+		nonLeafIdRule.addChild(new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK")));
+		assertFalse(core.analyzeRule(nonLeafIdRule));
+
+		// Valid left-rec rule with trailing invalid child after BLOCK -> isLeftRec==true && matchExceptionGroup==false (L213)
+		RuleAST trailingBad = (RuleAST) lrRule.getOriginalAST().dupTree();
+		trailingBad.addChild(node(ANTLRParser.SEMI, ";"));
+		assertFalse(new DirectLeftRecursiveRuleAnalyzer(lrRule.getOriginalAST(), gLra.tool, "e").analyzeRule(trailingBad));
+
+		AltAST noOptAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		noOptAlt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		assertFalse(core.setAltAssoc(noOptAlt, 99)); // options == null (L268)
+		assertEquals(null, core.stripLeftRecursion(noOptAlt)); // non-recursive alt (L421-422)
+		assertEquals(core.precedence(777) + 1, core.nextPrecedence(777)); // right == null (L524)
+
+		Method renderM = DirectLeftRecursiveRuleAnalyzer.class.getDeclaredMethod(
+			"renderSynthesizedAst", GrammarAST.class, StringBuilder.class);
+		renderM.setAccessible(true);
+		AltAST altWithNull = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		setChildren(altWithNull, (Object) null);
+		BlockAST blkWithNull = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+		setChildren(blkWithNull, (Object) null);
+		TerminalAST emptyOptTok = new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID"));
+		emptyOptTok.setOption("k", node(ANTLRParser.ID, "v"));
+		emptyOptTok.getOptions().clear();
+		StringBuilder rsb = new StringBuilder();
+		renderM.invoke(null, altWithNull, rsb);
+		renderM.invoke(null, blkWithNull, rsb);
+		renderM.invoke(null, emptyOptTok, rsb);
+		assertTrue(rsb.toString().contains("ID"));
+
+		// 3. AnalysisPipeline L271: multi-alt optional (non-collapsible) whose exitLook is empty -> exitLook.add(Token.EOF)
+		Grammar gExitNil = process("grammar ExitNil; a : 'c' b ; b : ('a' 'x' | 'b' 'y')? | 'd' a ;", new ErrorQueue());
+		assertNotNull(gExitNil.decisionLOOK);
+
+		// 4. LeftRecursionDetector L210: RuleTransition targeting active rs0 with out-of-range rule index (-1)
+		//    hits syncRulesVisited -> rulesVisitedPerRuleCheck.contains(rs0) -> addRulesToCycle (L209-210)
+		Grammar gLrd = process("grammar LrdCycle; a : 'x' ; b : 'y' ; c : 'z' ;", new ErrorQueue());
+		gLrd.getRule("c").index = -1;
+		org.antlr.v4.runtime.atn.ATN lrdAtn = new org.antlr.v4.runtime.atn.ATN(org.antlr.v4.runtime.atn.ATNType.PARSER, 4);
+		org.antlr.v4.runtime.atn.RuleStartState rs0 = new org.antlr.v4.runtime.atn.RuleStartState(); rs0.ruleIndex = 0;
+		org.antlr.v4.runtime.atn.RuleStopState stop0 = new org.antlr.v4.runtime.atn.RuleStopState(); stop0.ruleIndex = 0;
+		rs0.stopState = stop0;
+		lrdAtn.addState(rs0); lrdAtn.addState(stop0);
+		lrdAtn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[] { rs0 };
+		lrdAtn.ruleToStopState = new org.antlr.v4.runtime.atn.RuleStopState[] { stop0 };
+		rs0.addTransition(new org.antlr.v4.runtime.atn.RuleTransition(rs0, 2, 0, stop0));
+		gLrd.atn = lrdAtn;
+		LeftRecursionDetector det = new LeftRecursionDetector(gLrd, lrdAtn);
+		det.check();
+		assertFalse("expected left-recursion cycle via out-of-range rule index", det.listOfRecursiveCycles.isEmpty());
+
+		// 5. DirectLeftRecursiveRuleAnalyzer additional branches: L156 (modifier public), L405 (non-self rightmost RULE_REF),
+		//    L585 (greedy QuantifierAST), plus ConflictWitnessVerifier L161 (null fullWitness) & L403 (null key in sempreds)
+		Grammar gMod = process("grammar LrMod; e : e '+' e | '-' other | ID ; other : ID ; ID : [a-z]+ ;", new ErrorQueue());
+		assertNotNull(gMod.atn);
+		// Build a left-rec rule AST carrying a RULEMODIFIERS child to cover L156 cleanly
+		RuleAST modRule = (RuleAST) lrRule.getOriginalAST().dupTree();
+		modRule.insertChild(1, node(ANTLRParser.PUBLIC, "public"));
+		assertTrue(new DirectLeftRecursiveRuleAnalyzer(lrRule.getOriginalAST(), gLra.tool, "e").analyzeRule(modRule));
+		OptionalBlockAST greedyOpt = new OptionalBlockAST(ANTLRParser.OPTIONAL, new CommonToken(ANTLRParser.OPTIONAL, "?"), null);
+		greedyOpt.addChild(new TerminalAST(new CommonToken(ANTLRParser.TOKEN_REF, "ID")));
+		StringBuilder gsb = new StringBuilder();
+		renderM.invoke(null, greedyOpt, gsb);
+		assertEquals("ID?", gsb.toString());
+
+		AtnConflictWitnessFinder.CandidateWitness nullWitnessCw = new AtnConflictWitnessFinder.CandidateWitness(
+			gMod.atn.decisionToState.get(0), 0, new int[0], new int[0], new int[0], new BitSet(), false, false);
+		Field fwF = AtnConflictWitnessFinder.CandidateWitness.class.getDeclaredField("fullWitness");
+		fwF.setAccessible(true);
+		fwF.set(nullWitnessCw, null);
+		gMod.sempreds.put(null, Integer.valueOf(7));
+		assertEquals(ConflictWitnessVerifier.Verdict.UNVERIFIED_SLL_CONFLICT,
+			ConflictWitnessVerifier.verifyAll(gMod, Collections.singletonList(nullWitnessCw)).get(0).verdict);
 	}
 }

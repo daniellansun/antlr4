@@ -531,4 +531,220 @@ public class TestCovAtnParserSimAndSerializerBranchesIter5 {
 		ATNDeserializationColdSupport.identifyTailCallsReverseBfs(coldAtn);
 		assertFalse(((RuleTransition) cr0.transition(0)).optimizedTailCall);
 	}
+
+	@Test
+	public void testParserATNSimulatorRemainingNonAssertDecisionBranches() {
+		// 1. Precedence DFA with parser == null (L723, L1910, L2232) & la == EOF (L723, L1822) & la > maxTokenType (L1822)!
+		ATN precAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState pr0 = new RuleStartState(); pr0.isPrecedenceRule = true;
+		RuleStopState ps0 = new RuleStopState(); pr0.stopState = ps0;
+		StarLoopEntryState sle = new StarLoopEntryState(); sle.precedenceRuleDecision = true;
+		LoopEndState le = new LoopEndState();
+		BasicState opArm = new BasicState();
+		StarLoopbackState slb = new StarLoopbackState();
+		addState(precAtn, pr0, 0); addState(precAtn, ps0, 0);
+		addState(precAtn, sle, 0); addState(precAtn, le, 0);
+		addState(precAtn, opArm, 0); addState(precAtn, slb, 0);
+		precAtn.defineDecisionState(sle);
+		pr0.addTransition(new EpsilonTransition(sle));
+		sle.addTransition(new PrecedencePredicateTransition(opArm, 2));
+		sle.addTransition(new EpsilonTransition(le));
+		opArm.addTransition(new AtomTransition(slb, 1));
+		slb.addTransition(new EpsilonTransition(sle));
+		le.addTransition(new EpsilonTransition(ps0));
+		precAtn.ruleToStartState = new RuleStartState[] { pr0 };
+		precAtn.ruleToStopState = new RuleStopState[] { ps0 };
+		ATNDeserializationOptimizer.freezeAndFinalize(precAtn);
+		precAtn.clearDFA();
+
+		// With real parser: warm precedence DFA, then test LA(1) == Token.EOF (-1) -> L723 la >= 0 false & L1822 t >= 0 false!
+		SimpleParser spPrec = new SimpleParser(precAtn, new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList())));
+		spPrec.getInterpreter().force_global_context = false;
+		assertEquals(2, spPrec.getInterpreter().adaptivePredict(spPrec.getTokenStream(), 0, ParserRuleContext.EMPTY));
+		// LA(1) == 99 (> maxTokenType = 4) -> L1822 t <= maxTokenType false!
+		CommonTokenStream tsHi = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(new CommonToken(99, "hi"))));
+		assertEquals(2, spPrec.getInterpreter().adaptivePredict(tsHi, 0, ParserRuleContext.EMPTY));
+		// Parser == null on precedence DFA hits L723 parser != null false before computeStartState!
+		ParserATNSimulator nullParserPrecSim = new ParserATNSimulator(null, precAtn);
+		CommonTokenStream tsA = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(new CommonToken(1, "a"))));
+		try {
+			nullParserPrecSim.adaptivePredict(tsA, 0, ParserRuleContext.EMPTY);
+			fail("Expected NullPointerException when parser == null on uncached precedence DFA");
+		}
+		catch (NullPointerException expected) {
+			assertEquals(0, tsA.index());
+		}
+
+		// 2. SLL decision (dfa.isSllDecision() == true) + outerContext == null on cold & warm SLL & warm multi-token accept
+		//    (L902, L924, L983) + force_global_context = true (L1041)!
+		ATN sllAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState sr0 = new RuleStartState(); RuleStopState ss0 = new RuleStopState(); sr0.stopState = ss0;
+		BasicBlockStartState sllBlk = new BasicBlockStartState(); sllBlk.sll = true;
+		BlockEndState sllEnd = new BlockEndState(); sllBlk.endState = sllEnd; sllEnd.startState = sllBlk;
+		BasicState sa1 = new BasicState(), sa1b = new BasicState(), sa2 = new BasicState(), sa2b = new BasicState();
+		addState(sllAtn, sr0, 0); addState(sllAtn, ss0, 0);
+		addState(sllAtn, sllBlk, 0); addState(sllAtn, sllEnd, 0);
+		addState(sllAtn, sa1, 0); addState(sllAtn, sa1b, 0);
+		addState(sllAtn, sa2, 0); addState(sllAtn, sa2b, 0);
+		sllAtn.defineDecisionState(sllBlk);
+		sr0.addTransition(new EpsilonTransition(sllBlk));
+		sllBlk.addTransition(new EpsilonTransition(sa1));
+		sllBlk.addTransition(new EpsilonTransition(sa2));
+		sa1.addTransition(new AtomTransition(sa1b, 1)); sa1b.addTransition(new AtomTransition(sllEnd, 2));
+		sa2.addTransition(new AtomTransition(sa2b, 1)); sa2b.addTransition(new AtomTransition(sllEnd, 3));
+		sllEnd.addTransition(new EpsilonTransition(ss0));
+		sllAtn.ruleToStartState = new RuleStartState[] { sr0 };
+		sllAtn.ruleToStopState = new RuleStopState[] { ss0 };
+		ATNDeserializationOptimizer.freezeAndFinalize(sllAtn);
+		sllAtn.clearDFA();
+
+		SimpleParser sllParser = new SimpleParser(sllAtn, new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(2, "b")))));
+		ParserATNSimulator sllSim = sllParser.getInterpreter();
+		// Cold & warm with outerContext == null (L902, L924, L983)
+		assertEquals(1, sllSim.adaptivePredict(sllParser.getTokenStream(), 0, null));
+		sllParser.getTokenStream().seek(0);
+		assertEquals(1, sllSim.adaptivePredict(sllParser.getTokenStream(), 0, null));
+		// Cold & warm with non-null outerContext on sllDecision == true (L902, L924)
+		sllAtn.clearDFA();
+		sllParser.getTokenStream().seek(0);
+		assertEquals(1, sllSim.adaptivePredict(sllParser.getTokenStream(), 0, ParserRuleContext.EMPTY));
+		sllParser.getTokenStream().seek(0);
+		assertEquals(1, sllSim.adaptivePredict(sllParser.getTokenStream(), 0, ParserRuleContext.EMPTY));
+		// force_global_context = true (L1041!)
+		sllSim.force_global_context = true;
+		sllParser.getTokenStream().seek(0);
+		assertEquals(1, sllSim.adaptivePredict(sllParser.getTokenStream(), 0, ParserRuleContext.EMPTY));
+		sllSim.force_global_context = false;
+
+		// 3. Local exact conflict (!dipsIntoOuterContext && isExactConflict -> L1848 false) +
+		//    predicated ambiguity with reportAmbiguities=true & cardinality==1 (L1895) + L1440 (input.index()==stopIndex vs !=) +
+		//    ctx-dependent predicate with inContext==false & inContext==true (L2875) +
+		//    orphan ParserRuleContext(null, inv) in full-context start state (L1534, L2338)!
+		ATN ambAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState ar0 = new RuleStartState(); RuleStopState as0 = new RuleStopState(); ar0.stopState = as0;
+		RuleStartState ar1 = new RuleStartState(); RuleStopState as1 = new RuleStopState(); ar1.stopState = as1;
+		BasicBlockStartState ambBlk = new BasicBlockStartState();
+		BlockEndState ambEnd = new BlockEndState(); ambBlk.endState = ambEnd; ambEnd.startState = ambBlk;
+		BasicState aa1 = new BasicState(), aa1p = new BasicState(), aa2 = new BasicState(), aa2p = new BasicState();
+		BasicState callSite = new BasicState(), callFol = new BasicState();
+		addState(ambAtn, ar0, 0); addState(ambAtn, as0, 0);
+		addState(ambAtn, ar1, 1); addState(ambAtn, as1, 1);
+		addState(ambAtn, ambBlk, 0); addState(ambAtn, ambEnd, 0);
+		addState(ambAtn, aa1, 0); addState(ambAtn, aa1p, 0);
+		addState(ambAtn, aa2, 0); addState(ambAtn, aa2p, 0);
+		addState(ambAtn, callSite, 1); addState(ambAtn, callFol, 1);
+		ambAtn.defineDecisionState(ambBlk);
+		ar0.addTransition(new EpsilonTransition(ambBlk));
+		// Alt 1: ctx-dependent predicate (rule 0, pred 0, isCtxDependent=true) -> tok 1 -> tok 2
+		// Alt 2: plain -> tok 1 -> tok 2 (ambiguous on [1, 2]!)
+		ambBlk.addTransition(new EpsilonTransition(aa1));
+		ambBlk.addTransition(new EpsilonTransition(aa2));
+		aa1.addTransition(new PredicateTransition(aa1p, 0, 0, true)); // isCtxDependent = true (L2875!)
+		aa1p.addTransition(new AtomTransition(aa2p, 1));
+		aa2p.addTransition(new AtomTransition(ambEnd, 2));
+		BasicState aa2m = new BasicState(); addState(ambAtn, aa2m, 0);
+		aa2.addTransition(new AtomTransition(aa2m, 1));
+		aa2m.addTransition(new AtomTransition(ambEnd, 2));
+		ambEnd.addTransition(new EpsilonTransition(as0));
+		ar1.addTransition(new EpsilonTransition(callSite));
+		callSite.addTransition(new RuleTransition(ar0, 0, 0, callFol));
+		as0.addTransition(new EpsilonTransition(callFol));
+		callFol.addTransition(new AtomTransition(as1, 3));
+		ambAtn.ruleToStartState = new RuleStartState[] { ar0, ar1 };
+		ambAtn.ruleToStopState = new RuleStopState[] { as0, as1 };
+		ATNDeserializationOptimizer.freezeAndFinalize(ambAtn);
+		ambAtn.clearDFA();
+
+		CommonTokenStream ambTs = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(2, "b"))));
+		SimpleParser ambParser = new SimpleParser(ambAtn, ambTs);
+		ParserATNSimulator ambSim = ambParser.getInterpreter();
+		ambSim.reportAmbiguities = true;
+		ambSim.enable_global_context_dfa = true;
+		// Orphan ParserRuleContext(null, callSite.stateNumber) exercises L1534 & L2338 remainingContext == null exit!
+		ParserRuleContext orphanCtx = new ParserRuleContext(null, callSite.stateNumber);
+		// predResult = false -> alt 1 filtered out -> conflictingAlts cardinality == 1 with reportAmbiguities=true (L1895!)
+		ambParser.predResult = false;
+		assertEquals(2, ambSim.adaptivePredict(ambTs, 0, orphanCtx));
+		// predResult = true -> both alts match with reportAmbiguities=true -> hits L1440 warm & cold!
+		ambParser.predResult = true;
+		ambTs.seek(0);
+		assertEquals(1, ambSim.adaptivePredict(ambTs, 0, orphanCtx));
+		ambTs.seek(0);
+		assertEquals(1, ambSim.adaptivePredict(ambTs, 0, orphanCtx));
+		// L2875: computeReachSet/closure with isCtxDependent==true predicate when inContext==false (SLL!) vs inContext==true!
+		ambAtn.clearDFA();
+		ambSim.enable_global_context_dfa = false;
+		ambSim.setPredictionMode(PredictionMode.SLL);
+		ambTs.seek(0);
+		assertEquals(1, ambSim.adaptivePredict(ambTs, 0, orphanCtx));
+		// Warm SLL completeAccept with reportAmbiguities=true & outerContext==null (L1351)
+		ambTs.seek(0);
+		assertEquals(1, ambSim.adaptivePredict(ambTs, 0, null));
+
+		// 4. SemanticContext remaining lattice branches (L601, L787, L791, L839, L879)!
+		SemanticContext.Predicate sp1 = new SemanticContext.Predicate(0, 1, false);
+		SemanticContext.Predicate sp2 = new SemanticContext.Predicate(0, 2, false);
+		SemanticContext.Predicate sp3 = new SemanticContext.Predicate(0, 3, false);
+		SemanticContext.Predicate sp4 = new SemanticContext.Predicate(0, 4, false);
+		// L601: or(OR(p1,p2), AND(p3,p4)) (non-absorbed) & or(OR(p1,p2), AND(p1,p3)) (absorbed!)
+		SemanticContext or12 = SemanticContext.or(sp1, sp2);
+		assertSame(or12, SemanticContext.or(or12, SemanticContext.and(sp1, sp3)));
+		assertTrue(SemanticContext.or(or12, SemanticContext.and(sp3, sp4)) instanceof SemanticContext.OR);
+		// L787 & L791: filterAbsorbed with >64 operands (droppedArr != null) AND two opposite ORs (one absorbed, one checked against dropped!)
+		SemanticContext bigAnd = SemanticContext.and(
+			SemanticContext.or(sp1, new SemanticContext.Predicate(0, 99, false)),
+			SemanticContext.or(sp2, new SemanticContext.Predicate(0, 98, false)));
+		for (int i = 0; i < 68; i++) {
+			bigAnd = SemanticContext.and(bigAnd, new SemanticContext.Predicate(0, 100 + i, false));
+		}
+		// Now AND with sp1 & sp2 -> >64 operands triggers droppedArr != null and absorbs both ORs (L787, L791)!
+		SemanticContext absorbedBig = SemanticContext.and(bigAnd, SemanticContext.and(sp1, sp2));
+		assertTrue(absorbedBig instanceof SemanticContext.AND);
+		// L839: mergeOperands on two distinct equal leaves (a != b && a.equals(b))
+		SemanticContext[] eqLeaf = (SemanticContext[]) ReflectTestSupport.invokeStatic(
+			SemanticContext.class, "mergeOperands",
+			new Class<?>[] { SemanticContext.class, SemanticContext.class, boolean.class },
+			new SemanticContext.Predicate(0, 7, false), new SemanticContext.Predicate(0, 7, false), true);
+		assertEquals(1, eqLeaf.length);
+		// L879: mergeOperands with hasOpposite == true && count == 1 (1-element AND holding OR(p1,p2) merged with same OR!)
+		SemanticContext singleOrAnd = ReflectTestSupport.newInstance(SemanticContext.AND.class,
+			new Class<?>[] { SemanticContext[].class }, (Object) new SemanticContext[] { or12 });
+		SemanticContext[] oneOpp = (SemanticContext[]) ReflectTestSupport.invokeStatic(
+			SemanticContext.class, "mergeOperands",
+			new Class<?>[] { SemanticContext.class, SemanticContext.class, boolean.class },
+			singleOrAnd, or12, true);
+		assertEquals(1, oneOpp.length);
+
+		// 5. ParserATNSimulator L1135/L1149 (snapshotStartState() == true), L1848 (local exact conflict !dips && isExact),
+		//    and L1910 (precedence DFA with pre-populated s0full)!
+		ParserATNSimulator snapSim = new ParserATNSimulator(sllParser, sllAtn) {
+			@Override protected boolean snapshotStartState() { return true; }
+		};
+		sllParser.getTokenStream().seek(0);
+		assertEquals(1, snapSim.adaptivePredict(sllParser.getTokenStream(), 0, ParserRuleContext.EMPTY));
+		// Local exact conflict without predicates (alt 1: tok 1; alt 2: tok 1) in LL mode -> L1848 !dips && isExact -> attemptFullContext=false!
+		ATN exactAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState er0 = new RuleStartState(); RuleStopState es0 = new RuleStopState(); er0.stopState = es0;
+		BasicBlockStartState eBlk = new BasicBlockStartState(); BlockEndState eEnd = new BlockEndState();
+		eBlk.endState = eEnd; eEnd.startState = eBlk;
+		BasicState ea1 = new BasicState(), ea2 = new BasicState();
+		addState(exactAtn, er0, 0); addState(exactAtn, es0, 0);
+		addState(exactAtn, eBlk, 0); addState(exactAtn, eEnd, 0);
+		addState(exactAtn, ea1, 0); addState(exactAtn, ea2, 0);
+		exactAtn.defineDecisionState(eBlk);
+		er0.addTransition(new EpsilonTransition(eBlk));
+		eBlk.addTransition(new EpsilonTransition(ea1)); eBlk.addTransition(new EpsilonTransition(ea2));
+		ea1.addTransition(new AtomTransition(eEnd, 1)); ea2.addTransition(new AtomTransition(eEnd, 1));
+		eEnd.addTransition(new EpsilonTransition(es0));
+		exactAtn.ruleToStartState = new RuleStartState[] { er0 };
+		exactAtn.ruleToStopState = new RuleStopState[] { es0 };
+		ATNDeserializationOptimizer.freezeAndFinalize(exactAtn);
+		exactAtn.clearDFA();
+		CommonTokenStream exactTs = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(new CommonToken(1, "a"))));
+		SimpleParser exactP = new SimpleParser(exactAtn, exactTs);
+		exactP.getInterpreter().setPredictionMode(PredictionMode.LL);
+		assertEquals(1, exactP.getInterpreter().adaptivePredict(exactTs, 0, ParserRuleContext.EMPTY));
+	}
 }

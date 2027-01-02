@@ -428,4 +428,115 @@ public class TestCovRuntimeCoreTailSweep {
 		assertEquals("", emc2.formatCaller()); // callerRuleIndex=99 >= length (B321)
 		assertTrue(emc2.formatFound().contains("a"));
 	}
+
+	@Test
+	public void testFinalQuickWinBranchesParserSmallChildListStreamsTreesAndRecognizer() throws Exception {
+		// 1. Parser L580 (_laAtSync with des == _errHandler && des.nextTokensContext != null -> 100% L / 100% B on Parser!)
+		ATN choiceAtn = ParserTestSupport.buildChoiceAtn(2, T_A, T_B);
+		Parser p = new Parser(new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>"))))) {
+			@Override public ATN getATN() { return choiceAtn; }
+			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return VOCAB; }
+			@Override public String getGrammarFileName() { return "P.g4"; }
+		};
+		p.setInterpreter(new ParserATNSimulator(p, choiceAtn));
+		DefaultErrorStrategy des = new DefaultErrorStrategy();
+		p.setErrorHandler(des);
+		p._ctx = new ParserRuleContext();
+		des.nextTokensContext = p._ctx;
+		assertEquals(T_A, p._laAt(choiceAtn.states.get(0).stateNumber)); // hits Parser L580 false arm!
+
+		// 2. Recognizer L425 (removeErrorListener(null) with non-null listener in list, and with null listener in list)
+		p.removeErrorListeners();
+		p.addErrorListener(new BaseErrorListener());
+		p.removeErrorListener(null); // current[0] != null -> L425 false!
+		assertEquals(1, p.getErrorListeners().size());
+
+		// 3. SmallChildListOps L58-59 & L124-125 (newCap < minCap when oldCap == 0),
+		//    and SmallChildListWalker L399 (raw CommonToken with scl.owner == null)
+		SmallChildList sclGrow1 = new SmallChildList();
+		sclGrow1.add(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "a")));
+		sclGrow1.add(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "b")));
+		sclGrow1.add(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "c")));
+		sclGrow1.add(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "d")));
+		// Force empty tail array (oldCap==0) on 4-element SmallChildList so append & insert hit newCap < minCap (L58-59, L124-125)!
+		sclGrow1.thirdOrTail = new Object[0];
+		sclGrow1.sizeAndMod = (sclGrow1.sizeAndMod & ~SmallChildList.SIZE_MASK) | 2;
+		// Actually size=4 -> idx=2, minCap=3, oldCap=0 -> newCap=0 < minCap -> newCap=minCap!
+		sclGrow1.sizeAndMod = (sclGrow1.sizeAndMod & ~SmallChildList.SIZE_MASK) | 4;
+		sclGrow1.add(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "e"))); // L58-59!
+		assertEquals(5, sclGrow1.size());
+		sclGrow1.thirdOrTail = new Object[0];
+		sclGrow1.sizeAndMod = (sclGrow1.sizeAndMod & ~SmallChildList.SIZE_MASK) | 4;
+		sclGrow1.add(0, new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "f"))); // L124-125!
+		assertEquals(5, sclGrow1.size());
+
+		// 4. StructuralTokens L70 (cache miss on maxTok & cache miss on vocab -> 100% L / 100% B on StructuralTokens!)
+		Vocabulary v1 = new VocabularyImpl(new String[] { null, "'('", "')'" }, new String[] { null, "LP", "RP" });
+		Vocabulary v2 = new VocabularyImpl(new String[] { null, "'['", "']'" }, new String[] { null, "LB", "RB" });
+		assertNotNull(StructuralTokens.fromVocabulary(v1, 2));
+		assertNotNull(StructuralTokens.fromVocabulary(v1, 1)); // same vocab, different maxTok -> L70!
+		assertNotNull(StructuralTokens.fromVocabulary(v2, 1)); // different vocab, same maxTok -> L70!
+
+		// 5. UnbufferedCharStream L310 & L447 (literal '\uFFFF' before EOF -> 100% L / 100% B on UnbufferedCharStream!)
+		UnbufferedCharStream ucs = new UnbufferedCharStream(new java.io.StringReader("\uFFFFa"));
+		assertEquals(0xFFFF, ucs.LA(1)); // hitEOF == false with c == MAX_VALUE (L310)!
+		ucs.consume();
+		assertEquals('a', ucs.LA(1));
+		ucs.consume();
+		assertEquals(IntStream.EOF, ucs.LA(1)); // hitEOF == true (L447)
+		// Stream ending with '\uFFFF' right before EOF so index < n - 1 sees c == MAX_VALUE while hitEOF == true (L310)!
+		UnbufferedCharStream ucs2 = new UnbufferedCharStream(new java.io.StringReader("\uFFFF"));
+		assertEquals(0xFFFF, ucs2.LA(1));
+		assertEquals(IntStream.EOF, ucs2.LA(2)); // triggers fill to EOF while index=0 < n-1!
+		assertEquals(0xFFFF, ucs2.LA(1));       // hitEOF==true && index != n-1 && c == MAX_VALUE (L310)!
+
+		// 6. Trees L114 ('\r' escaping) & L153-157 (doubledStackCapacity overflow & clamping)
+		org.antlr.v4.runtime.tree.TerminalNodeImpl crNode = new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_A, "a\rb"));
+		assertEquals("a\\rb", org.antlr.v4.runtime.tree.Trees.toStringTree(crNode));
+		assertEquals(Integer.valueOf(Integer.MAX_VALUE), RuntimeCoreTestSupport.invokeStatic(
+			org.antlr.v4.runtime.tree.Trees.class, "doubledStackCapacity",
+			new Class<?>[] { int.class, int.class }, Integer.MAX_VALUE >>> 1, 1));
+		try {
+			RuntimeCoreTestSupport.invokeStatic(
+				org.antlr.v4.runtime.tree.Trees.class, "doubledStackCapacity",
+				new Class<?>[] { int.class, int.class }, Integer.MAX_VALUE - 4, 10);
+			org.junit.Assert.fail("expected OutOfMemoryError");
+		}
+		catch (OutOfMemoryError expected) {
+			assertTrue(expected.getMessage().contains("overflow"));
+		}
+
+		// 7. ParserInterpreter L453, L456, L536 (ruleIndex >= 64 activeSpineHigh & ruleIndex >= ruleNames.length)
+		ATN bigRuleAtn = new ATN(ATNType.PARSER, 4);
+		int numRules = 66;
+		bigRuleAtn.ruleToStartState = new RuleStartState[numRules];
+		bigRuleAtn.ruleToStopState = new RuleStopState[numRules];
+		for (int i = 0; i < numRules; i++) {
+			RuleStartState rs = new RuleStartState(); rs.ruleIndex = i;
+			RuleStopState st = new RuleStopState(); st.ruleIndex = i;
+			rs.stopState = st;
+			bigRuleAtn.addState(rs); bigRuleAtn.addState(st);
+			bigRuleAtn.ruleToStartState[i] = rs;
+			bigRuleAtn.ruleToStopState[i] = st;
+		}
+		// Rule 65 matches T_A (will fail on T_B to also hit L536 ruleIndex >= ruleNames.length!)
+		bigRuleAtn.ruleToStartState[65].addTransition(new AtomTransition(bigRuleAtn.ruleToStopState[65], T_A));
+		CommonTokenStream piCts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(Token.EOF, "<EOF>"))));
+		piCts.fill();
+		// Pass short ruleNames (length 1 < 66) so rule 65 exercises both activeSpineHigh (L456) and OOB ruleNames (L536)!
+		ParserInterpreter pi = new ParserInterpreter("Big.g4", VOCAB, Collections.singletonList("r0"), bigRuleAtn, piCts);
+		pi.removeErrorListeners();
+		assertNotNull(pi.parse(65)); // enters and exits rule 65 -> clears activeSpineHigh bit (L456)!
+		// Parse T_B expecting T_A in rule 65 with trace=true? Or force error on rule 65 -> L536!
+		CommonTokenStream piBad = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_B, "b"), new CommonToken(Token.EOF, "<EOF>"))));
+		piBad.fill();
+		ParserInterpreter piErr = new ParserInterpreter("Big.g4", VOCAB, Collections.singletonList("r0"), bigRuleAtn, piBad);
+		piErr.removeErrorListeners();
+		assertNotNull(piErr.parse(65));
+	}
 }

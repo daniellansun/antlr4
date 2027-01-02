@@ -12,9 +12,11 @@ import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
+import java.util.AbstractList;
 import java.util.BitSet;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.AtnBuilder;
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.atom;
@@ -595,6 +597,132 @@ public class TestStaticLl1AndLexerAnalyzers {
 		assertNotNull(cd.detect(cfgSet(
 			new ATNConfig(sole, 1, pc1), new ATNConfig(sole, 2, pc1),
 			new ATNConfig(ps0, 1, pc1), new ATNConfig(ps0, 2, pc1)).clone(true), pcc, true));
+	}
+
+	@Test
+	public void staticLl1AnalyzerConcurrentMutationGuardsAndSeedEdgeBranches() throws Exception {
+		// 1. StaticLL1Analyzer L109-111, L116-117 (buildSummary) and L132-134, L142-143 (seed):
+		//    hook atn.states so isWithinBudget() succeeds and then ruleStarts/ruleStops or snapshotStates fails budget!
+		for (int mode = 0; mode < 5; mode++) {
+			final int curMode = mode;
+			final ATN a = ATNTestHelpers.buildParserAorB();
+			final List<ATNState> realStates = a.states;
+			final int[] calls = new int[1];
+			List<ATNState> hookList = new AbstractList<ATNState>() {
+				@Override public ATNState get(int index) { return realStates.get(index); }
+				@Override public int size() {
+					int n = realStates.size();
+					if (calls[0]++ == 0) {
+						if (curMode == 0) a.ruleToStartState = null;
+						else if (curMode == 1) a.ruleToStopState = null;
+						else if (curMode == 2) a.ruleToStartState = new RuleStartState[0];
+						else if (curMode == 3) a.ruleToStopState = new RuleStopState[2];
+					}
+					return n;
+				}
+				@Override
+				@SuppressWarnings("unchecked")
+				public <T> T[] toArray(T[] arr) {
+					if (curMode == 4) {
+						return (T[]) new ATNState[0]; // states.length == 0 fails isWithinBudgetCounts!
+					}
+					return realStates.toArray(arr);
+				}
+			};
+			setField(a, "states", hookList);
+			a.statesSnapshot = null;
+			assertNull(StaticLL1Analyzer.buildSummary(a));
+
+			// Repeat for StaticLL1Analyzer.seed()
+			final ATN a2 = ATNTestHelpers.buildParserAorB();
+			final List<ATNState> real2 = a2.states;
+			final int[] calls2 = new int[1];
+			List<ATNState> hookList2 = new AbstractList<ATNState>() {
+				@Override public ATNState get(int index) { return real2.get(index); }
+				@Override public int size() {
+					int n = real2.size();
+					if (calls2[0]++ == 0) {
+						if (curMode == 0) a2.ruleToStartState = null;
+						else if (curMode == 1) a2.ruleToStopState = null;
+						else if (curMode == 2) a2.ruleToStartState = new RuleStartState[0];
+						else if (curMode == 3) a2.ruleToStopState = new RuleStopState[2];
+					}
+					return n;
+				}
+				@Override
+				@SuppressWarnings("unchecked")
+				public <T> T[] toArray(T[] arr) {
+					if (curMode == 4) {
+						return (T[]) new ATNState[0];
+					}
+					return real2.toArray(arr);
+				}
+			};
+			setField(a2, "states", hookList2);
+			a2.statesSnapshot = null;
+			byte[] dense = new byte[16];
+			StaticLL1Analyzer.seed(a2, dense, 8);
+			assertEquals(0, dense[1]);
+		}
+
+		// 2. StaticLL1Analyzer.seed L138 guards (maxTok >= stride, nDecs == 0, nDecs*stride > dense.length),
+		//    L349 (bad callee in RuleTransition), L373 (prec DFA on non-StarLoop), L425/441 (pre-filled dense & EOF bit),
+		//    L776 (minPrecedence >= 0 with DEPTH_CALLEE), L850 (NotSetTransition null/nil set)
+		ATN aSeed = ATNTestHelpers.buildParserAorB();
+		byte[] small = new byte[1];
+		StaticLL1Analyzer.seed(aSeed, small, 1); // maxTok >= stride
+		assertEquals(0, small[0]);
+		StaticLL1Analyzer.seed(aSeed, small, 8); // nDecs * stride > dense.length
+		assertEquals(0, small[0]);
+		ATN zeroDec = new ATN(ATNType.PARSER, 4);
+		RuleStartState zr = new RuleStartState();
+		zr.ruleIndex = 0;
+		RuleStopState zs = new RuleStopState();
+		zs.ruleIndex = 0;
+		zr.stopState = zs;
+		zeroDec.addState(zr);
+		zeroDec.addState(zs);
+		zeroDec.ruleToStartState = new RuleStartState[] { zr };
+		zeroDec.ruleToStopState = new RuleStopState[] { zs };
+		byte[] zeroDense = new byte[16];
+		StaticLL1Analyzer.seed(zeroDec, zeroDense, 8); // nDecs == 0
+		org.junit.Assert.assertArrayEquals(new byte[16], zeroDense);
+
+		AtnBuilder b = AtnBuilder.parser(4);
+		RuleStartState r0 = b.rule(0);
+		BasicBlockStartState dec = b.block(0);
+		eps(r0, dec);
+		dec.addTransition(new RuleTransition(r0, -1, 0, dec.endState)); // callee < 0 (L349)
+		dec.addTransition(new RuleTransition(r0, 99, 0, dec.endState)); // callee >= nRules (L349)
+		BasicState nsState = b.basic(0);
+		eps(dec, nsState);
+		NotSetTransition nilNs = new NotSetTransition(dec.endState, new IntervalSet());
+		NotSetTransition nullNs = new NotSetTransition(dec.endState, IntervalSet.of(1));
+		setField(nullNs, "set", null);
+		nsState.addTransition(nilNs);
+		nsState.addTransition(nullNs);
+		BasicState ppState = b.basic(0);
+		eps(dec, ppState);
+		precPred(ppState, dec.endState, 2);
+		BasicState aState = b.basic(0);
+		eps(dec, aState);
+		atom(aState, dec.endState, 1);
+		eps(dec.endState, r0.stopState);
+		ATN edgeAtn = b.build();
+		byte[] prefilled = new byte[16];
+		prefilled[1] = 9; // dense[base + tok] != 0 (L425/L441)
+		StaticLL1Analyzer.seed(edgeAtn, prefilled, 8);
+		assertEquals(9, prefilled[1]);
+
+		ATNStaticSummary sum = StaticLL1Analyzer.buildSummary(edgeAtn);
+		assertNotNull(sum);
+		StaticLL1Analyzer an = StaticLL1Analyzer.createForSummary(sum);
+		// L776: minPrecedence >= 0 with depthKind == DEPTH_CALLEE (not DEPTH_ZERO)
+		long[] outBits = new long[sum.wordStride];
+		boolean reachedStop = an.walkFresh(ppState, false, StaticLL1Analyzer.DEPTH_CALLEE,
+			sum.ruleFirstOver, sum.nullableRules, null, outBits, 2);
+		assertFalse(reachedStop);
+		assertEquals(0L, outBits[0]);
 	}
 
 }

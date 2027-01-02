@@ -36,7 +36,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Unit and integration tests for Phase P0 B2 runtime parser optimizations:
@@ -607,5 +609,116 @@ public class TestB2ParserLlFastPaths {
 		tsCold.seek(1);
 		assertEquals(1, sim.adaptivePredict(tsCold, 0, fix.ctxG2M(), true));
 		assertEquals(1, tsCold.index());
+	}
+
+	@Test
+	public void parserSimAdaptivePredictCompleteAcceptExecAtnAndAddDfaStateEdgeBranches() throws Exception {
+		// 1. L723 (adaptivePredict with la < 0 i.e. EOF on warm/ll1 path) and L902/924/983 (outerContext == null)
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		CommonTokenStream eofTs = streamOf(Token.EOF);
+		ParserATNSimulator nullParserSim = new ParserATNSimulator(atn);
+		assertEquals(1, nullParserSim.adaptivePredict(eofTs, 0, null));
+		assertEquals(1, nullParserSim.adaptivePredict(eofTs, 0, null));
+
+		// 2. L1346 & L1351: completeAccept with dfa.s0full != null (L1351) and non-DecisionState atnStartState (L1346)
+		ContextSensitiveFixture fix = new ContextSensitiveFixture();
+		CommonTokenStream ts = streamOf(5, 1, 2);
+		ParserInterpreter parser = parserFor(fix.atn, ts);
+		ParserATNSimulator sim = parser.getInterpreter();
+		DFA dfa0 = fix.atn.decisionToDFA[0];
+		ATNConfigSet confSet = new ATNConfigSet();
+		confSet.add(ATNConfig.create(fix.atn.states.get(0), 1, PredictionContext.EMPTY_LOCAL));
+		confSet.add(ATNConfig.create(fix.atn.states.get(0), 2, PredictionContext.EMPTY_LOCAL));
+		java.util.BitSet cbs = new java.util.BitSet(); cbs.set(1); cbs.set(2);
+		confSet.setConflictInfo(new ConflictInfo(cbs, false));
+		DFAState confAcc = new DFAState(dfa0, confSet.clone(true));
+		confAcc.setAcceptState(new AcceptStateInfo(1));
+		// Populate dfa0.s0full so L1351 sees dfa.s0full.get() != null!
+		DFAState fakeFull = new DFAState(dfa0, new ATNConfigSet().clone(true));
+		dfa0.s0full.set(fakeFull);
+		Class<?>[] caSig = new Class<?>[] {
+			DFA.class, TokenStream.class, ParserRuleContext.class, ParserRuleContext.class,
+			DFAState.class, int.class, int.class, boolean.class, boolean.class, boolean.class
+		};
+		assertEquals(2, ((Integer) ReflectTestSupport.invoke(sim, "completeAccept", caSig,
+			dfa0, ts, fix.ctxG1M(), fix.ctxG1M(), confAcc, 0, 1, false, true, true)).intValue());
+		dfa0.s0full.set(null);
+
+		// L1346: dfa.atnStartState not a DecisionState
+		BasicState nonDecSt = new BasicState();
+		nonDecSt.atn = fix.atn;
+		DFA nonDecDfa = new DFA(nonDecSt, 0);
+		assertEquals(1, ((Integer) ReflectTestSupport.invoke(sim, "completeAccept", caSig,
+			nonDecDfa, ts, fix.ctxG1M(), fix.ctxG1M(), confAcc, 0, 1, false, true, false)).intValue());
+
+		// 3. L1818/1848/1895/1905-1906/1910: execATN with predicated ambiguous accept state under reportAmbiguities=true
+		//    where 0, 1, and 2 predicates evaluate true and conflictIndex != startIndex!
+		ATNTestHelpers.AtnBuilder pb = ATNTestHelpers.AtnBuilder.parser(4);
+		RuleStartState pr0 = pb.rule(0);
+		BasicBlockStartState pdec = pb.block(0);
+		BasicState a1 = pb.basic(0), p1 = pb.basic(0), b1 = pb.basic(0);
+		BasicState a2 = pb.basic(0), p2 = pb.basic(0), b2 = pb.basic(0);
+		ATNTestHelpers.eps(pr0, pdec);
+		ATNTestHelpers.eps(pdec, p1); ATNTestHelpers.eps(pdec, p2);
+		ATNTestHelpers.pred(p1, a1, 0, 0, false); ATNTestHelpers.atom(a1, b1, 1); ATNTestHelpers.atom(b1, pdec.endState, 2);
+		ATNTestHelpers.pred(p2, a2, 0, 1, false); ATNTestHelpers.atom(a2, b2, 1); ATNTestHelpers.atom(b2, pdec.endState, 2);
+		ATNTestHelpers.eps(pdec.endState, pr0.stopState);
+		ATN predAtn = pb.build();
+		final boolean[] pRes = new boolean[] { true, true };
+		CommonTokenStream pts = streamOf(1, 2);
+		StubRecognizers.StubParser predParser = new StubRecognizers.StubParser(
+			predAtn, pts, ATNTestHelpers.vocabOf("A", "B"), new String[] { "r0" }) {
+			@Override public boolean sempred(org.antlr.v4.runtime.RuleContext ctx, int ruleIndex, int predIndex) {
+				return pRes[predIndex];
+			}
+		};
+		ParserATNSimulator predSim = new ParserATNSimulator(predParser, predAtn);
+		predSim.reportAmbiguities = true;
+		predSim.setPredictionMode(PredictionMode.SLL);
+		// 2 preds true -> reports ambiguity at conflictIndex != startIndex (L1895, L1905-1906, L1910)!
+		assertEquals(1, predSim.adaptivePredict(pts, 0, ParserRuleContext.emptyContext()));
+		// 1 pred true -> unique pred accept (L1895)!
+		predAtn.clearDFA();
+		pRes[0] = false; pRes[1] = true;
+		pts.seek(0);
+		assertEquals(2, predSim.adaptivePredict(pts, 0, ParserRuleContext.emptyContext()));
+		// 0 preds true -> NoViableAltException (L1895)!
+		predAtn.clearDFA();
+		pRes[0] = false; pRes[1] = false;
+		pts.seek(0);
+		try {
+			predSim.adaptivePredict(pts, 0, ParserRuleContext.emptyContext());
+			fail("expected NoViableAltException");
+		}
+		catch (org.antlr.v4.runtime.NoViableAltException expected) {
+			assertSame(predParser, expected.getRecognizer());
+			assertEquals(1, expected.getOffendingToken().getType());
+		}
+
+		// 4. L2054 (computeReachSet with useContext && !enable_global_context_dfa && s0.stateNumber >= 0 vs < 0)
+		//    and L3082 (addDFAState with enableDfa == false across base/sub/reportAmbiguities/LL_EXACT)
+		DFA pDfa = predAtn.decisionToDFA[0];
+		ATNConfigSet outerSet = new ATNConfigSet();
+		outerSet.setOutermostConfigSet(true);
+		outerSet.add(ATNConfig.create(predAtn.states.get(0), 1, PredictionContext.EMPTY_FULL));
+		outerSet.add(ATNConfig.create(predAtn.states.get(0), 2, PredictionContext.EMPTY_FULL));
+		ParserATNSimulator baseNoGlobal = new ParserATNSimulator(predAtn);
+		baseNoGlobal.enable_global_context_dfa = false;
+		baseNoGlobal.reportAmbiguities = false;
+		baseNoGlobal.setPredictionMode(PredictionMode.LL);
+		assertNotNull(baseNoGlobal.addDFAState(pDfa, outerSet, new PredictionContextCache()));
+		ATNConfigSet outerSet2 = new ATNConfigSet();
+		outerSet2.setOutermostConfigSet(true);
+		outerSet2.add(ATNConfig.create(predAtn.states.get(0), 1, PredictionContext.EMPTY_FULL));
+		outerSet2.add(ATNConfig.create(predAtn.states.get(0), 2, PredictionContext.EMPTY_FULL));
+		baseNoGlobal.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		assertNotNull(baseNoGlobal.addDFAState(pDfa, outerSet2, new PredictionContextCache()));
+		ATNConfigSet outerSet3 = new ATNConfigSet();
+		outerSet3.setOutermostConfigSet(true);
+		outerSet3.add(ATNConfig.create(predAtn.states.get(0), 1, PredictionContext.EMPTY_FULL));
+		outerSet3.add(ATNConfig.create(predAtn.states.get(0), 2, PredictionContext.EMPTY_FULL));
+		ParserATNSimulator subNoGlobal = new ParserATNSimulator(predAtn) { };
+		subNoGlobal.enable_global_context_dfa = false;
+		assertNotNull(subNoGlobal.addDFAState(pDfa, outerSet3, new PredictionContextCache()));
 	}
 }

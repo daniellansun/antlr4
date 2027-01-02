@@ -43,6 +43,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Iteration 5 final polish suite targeting remaining reachable lines and branches in
@@ -335,5 +336,316 @@ public class TestCovCodegenIter5FinalPolish {
 		Tuple2<FrequencySet<String>, FrequencySet<String>> fallbackFreq = rf.callElementFreqs(badAlt);
 		assertNotNull("LegacyElementFrequenciesFallback must return non-null tuple", fallbackFreq);
 		assertEquals(1, fallbackFreq.getItem2().count("A"));
+	}
+
+	@Test
+	public void testIter4SurgicalSupportEmitterAndModelBranches() throws Exception {
+		// 1) StaticDfaCodeGenSupport L50 (lexer returning null segments) & L60 (parser returning non-null segments)
+		Tool tool = quietTool("-static-lexer-dfa", "-static-parser-dfa");
+		LexerGrammar predLex = (LexerGrammar) loadGrammar(tool, "lexer grammar PredNullLex;\nA : {true}? 'a' ;\n");
+		CodeGenerator plGen = new CodeGenerator(predLex);
+		LexerFactory plf = new LexerFactory(plGen);
+		OutputModelController plCtrl = new OutputModelController(plf);
+		plf.setController(plCtrl);
+		LexerFile plFile = (LexerFile) plCtrl.buildLexerOutputModel(false);
+		StaticDfaCodeGenSupport.populateStaticLexerDfa(predLex, plFile.lexer);
+		assertNull("Predicate-only lexer must leave staticDfaSegments null", plFile.lexer.staticDfaSegments);
+
+		Grammar ambParser = loadGrammar(tool,
+			"grammar AmbStaticParser;\nstart : A B | A C ;\nA:'a'; B:'b'; C:'c';\n");
+		CodeGenerator apGen = new CodeGenerator(ambParser);
+		ParserFactory apf = new ParserFactory(apGen);
+		OutputModelController apCtrl = new OutputModelController(apf);
+		apf.setController(apCtrl);
+		ParserFile apFile = (ParserFile) apCtrl.buildParserOutputModel(false);
+		StaticDfaCodeGenSupport.populateStaticParserDfa(ambParser, apFile.parser);
+		assertNotNull("Non-LL(1) parser must populate staticDfaSegments", apFile.parser.staticDfaSegments);
+
+		// 2) DirectJavaCodeEmitter L141 & L154: wantsBaseListener/wantsBaseVisitor false AND IO error after listener/visitor
+		MemoryToolFileSystem memFs = MemoryToolFileSystem.create();
+		Tool noBaseTool = new Tool(new String[] { "-listener", "-visitor", "-o", "/out" }, memFs);
+		noBaseTool.removeListeners();
+		noBaseTool.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void error(ANTLRMessage msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+		});
+		Grammar nbG = loadGrammar(noBaseTool, "grammar DirectNoBase;\nstart : A ;\nA : 'a' ;\n");
+		nbG.fileName = "/DirectNoBase.g4";
+		CodeGenerator nbGen = new CodeGenerator(nbG) {
+			private JavaTarget noBaseTarget;
+			@Override
+			public Target getTarget() {
+				if (noBaseTarget == null) {
+					noBaseTarget = new JavaTarget(this) {
+						@Override public boolean wantsBaseListener() { return false; }
+						@Override public boolean wantsBaseVisitor() { return false; }
+					};
+				}
+				return noBaseTarget;
+			}
+		};
+		ParserFactory nbPf = new ParserFactory(nbGen);
+		OutputModelController nbCtrl = new OutputModelController(nbPf);
+		nbPf.setController(nbCtrl);
+		assertTrue(DirectJavaCodeEmitter.tryProcess(nbGen, noBaseTool.errMgr.getNumErrors(), nbCtrl));
+		assertTrue(memFs.exists("/out/DirectNoBaseListener.java"));
+		assertFalse(memFs.exists("/out/DirectNoBaseBaseListener.java"));
+		assertTrue(memFs.exists("/out/DirectNoBaseVisitor.java"));
+		assertFalse(memFs.exists("/out/DirectNoBaseBaseVisitor.java"));
+
+		// Fail specifically on Listener.java write -> errorCount changes before L141; fail on Visitor.java -> before L154!
+		for (final String failSuffix : new String[] { "Listener.java", "Visitor.java" }) {
+			final MemoryToolFileSystem delegateFs = MemoryToolFileSystem.create();
+			org.antlr.v4.tool.ToolFileSystem failFs = new org.antlr.v4.tool.ToolFileSystem() {
+				@Override public boolean exists(String p) { return delegateFs.exists(p); }
+				@Override public boolean isDirectory(String p) { return delegateFs.isDirectory(p); }
+				@Override public String toAbsolutePath(String p) { return delegateFs.toAbsolutePath(p); }
+				@Override public String resolve(String b, String c) { return delegateFs.resolve(b, c); }
+				@Override public String parent(String p) { return delegateFs.parent(p); }
+				@Override public String fileName(String p) { return delegateFs.fileName(p); }
+				@Override public void createDirectories(String p) throws IOException { delegateFs.createDirectories(p); }
+				@Override public java.io.InputStream openInputStream(String p) throws IOException { return delegateFs.openInputStream(p); }
+				@Override public java.io.OutputStream openOutputStream(String p) throws IOException { return delegateFs.openOutputStream(p); }
+				@Override public java.io.Writer openWriter(String p, String enc) throws IOException {
+					if (p.endsWith(failSuffix)) {
+						throw new IOException("Simulated write failure for " + failSuffix);
+					}
+					return delegateFs.openWriter(p, enc);
+				}
+			};
+			Tool errTool = new Tool(new String[] { "-listener", "-visitor", "-o", "/out" }, failFs);
+			errTool.removeListeners();
+			errTool.addListener(new ANTLRToolListener() {
+				@Override public void info(String msg) { }
+				@Override public void error(ANTLRMessage msg) { }
+				@Override public void warning(ANTLRMessage msg) { }
+			});
+			Grammar eg = loadGrammar(errTool, "grammar FailEmit;\nstart : A ;\nA : 'a' ;\n");
+			eg.fileName = "/FailEmit.g4";
+			assertTrue(DirectJavaCodeEmitter.tryProcess(new CodeGenerator(eg), errTool.errMgr.getNumErrors()));
+			assertTrue(errTool.errMgr.getNumErrors() > 0);
+		}
+
+		// 3) JavaTargetSupport L108-109 (cmdLineOptions present without accessLevel + optionAST with null token)
+		Tool otherCmdTool = quietTool("-DsuperClass=org.antlr.v4.runtime.Parser");
+		Grammar otherCmdG = loadGrammar(otherCmdTool,
+			"grammar BadAccOtherCmd;\noptions { accessLevel = bogus; }\nstart : A ;\nA : 'a' ;\n");
+		assertNotNull(otherCmdG);
+		GrammarAST accOpt = otherCmdG.ast.getOptionAST("accessLevel");
+		assertNotNull(accOpt);
+		org.antlr.runtime.Token savedTok = accOpt.token;
+		try {
+			accOpt.token = null;
+			JavaTarget jtOther = new JavaTarget(new CodeGenerator(otherCmdG));
+			assertEquals("public ", jtOther.normalizeAccessLevel(otherCmdG, "bogus"));
+		}
+		finally {
+			accOpt.token = savedTok;
+		}
+
+		// 4) JavaTarget L183, L194, L197 (short hex escape u12, valid braced u{0041}, empty u{}, truncated u)
+		JavaTarget jtEsc = new JavaTarget(apGen);
+		assertEquals("\\\\u12", jtEsc.getTargetStringLiteralFromANTLRStringLiteral(apGen, "'\\u12'", false));
+		assertEquals("A", jtEsc.getTargetStringLiteralFromANTLRStringLiteral(apGen, "'\\u{0041}'", false));
+		assertEquals("\\\\u{}", jtEsc.getTargetStringLiteralFromANTLRStringLiteral(apGen, "'\\u{}'", false));
+		assertNotNull(jtEsc.getTargetStringLiteralFromANTLRStringLiteral(apGen, "'\\u", false));
+
+		// 5) SerializedATN L54 (non-exact-UTF8 target with -1 EOF transition in serialized ATN)
+		Grammar eofG = loadGrammar(quietTool(), "grammar EofSer;\nstart : A EOF ;\nA : 'a' ;\n");
+		CodeGenerator legacyGen = new CodeGenerator(eofG) {
+			private Target legacyTarget;
+			@Override
+			public Target getTarget() {
+				if (legacyTarget == null) {
+					legacyTarget = new JavaTarget(this) {
+						@Override public boolean supportsExactUtf8ATNSegments() { return false; }
+					};
+				}
+				return legacyTarget;
+			}
+		};
+		ParserFactory legacyPf = new ParserFactory(legacyGen);
+		org.antlr.v4.codegen.model.SerializedATN legacySatn =
+			new org.antlr.v4.codegen.model.SerializedATN(legacyPf, eofG.atn, java.util.Arrays.asList(eofG.getRuleNames()));
+		assertNull(legacySatn.getCompactSegments());
+		assertFalse(legacySatn.serialized.isEmpty());
+	}
+
+	@Test
+	public void testIter4SurgicalMetadataActionAndModelEdgeBranches() throws Exception {
+		// 1) DirectJavaMetadataEmitter L57 & L231 + DirectJavaActionEmitter L690
+		LexerGrammar multiModeLex = (LexerGrammar) loadGrammar(quietTool(),
+			"lexer grammar MultiModeMeta;\nA : 'a' -> pushMode(M1) ;\nmode M1;\nB : 'b' -> popMode ;\n");
+		CodeGenerator mmGen = new CodeGenerator(multiModeLex);
+		LexerFactory mmLf = new LexerFactory(mmGen);
+		OutputModelController mmCtrl = new OutputModelController(mmLf);
+		mmLf.setController(mmCtrl);
+		LexerFile mmFile = (LexerFile) mmCtrl.buildLexerOutputModel(false);
+		String mmSrc = DirectJavaCodeEmitter.renderToString(mmFile, SourceType.SOURCE, 80);
+		assertTrue("Expected mode constant M1=1 in generated lexer: " + mmSrc, mmSrc.contains("M1=1"));
+
+		java.util.Collection<String> savedModes = mmFile.lexer.modes;
+		StringBuilder tmpSb = new StringBuilder();
+		try {
+			mmFile.lexer.modes = null;
+			DirectJavaMetadataEmitter.emitLexerFile(new DirectJavaWriter(tmpSb, "\n", 80), mmFile);
+			fail("Expected NullPointerException when lexer.modes is null during modeNames emission");
+		}
+		catch (NullPointerException expected) {
+			assertTrue("Expected lexer header prefix emitted before modeNames NPE", tmpSb.length() > 0);
+			assertFalse("Mode constant M1=1 must be skipped when modes is null",
+				tmpSb.toString().contains("M1=1"));
+		}
+		finally {
+			mmFile.lexer.modes = savedModes;
+		}
+
+		// DirectJavaActionEmitter L690: flatSempreds non-empty with sempredFuncs == null
+		Grammar predP = loadGrammar(quietTool(), "grammar FlatPredEmit;\ns : {true}? A ;\nA : 'a' ;\n");
+		CodeGenerator ppGen = new CodeGenerator(predP);
+		ParserFactory ppPf = new ParserFactory(ppGen);
+		OutputModelController ppCtrl = new OutputModelController(ppPf);
+		ppPf.setController(ppCtrl);
+		ParserFile ppFile = (ParserFile) ppCtrl.buildParserOutputModel(false);
+		java.util.LinkedHashMap<Rule, org.antlr.v4.codegen.model.RuleSempredFunction> savedSpFuncs = ppFile.parser.sempredFuncs;
+		try {
+			ppFile.parser.sempredFuncs = null;
+			StringBuilder predSb = new StringBuilder();
+			DirectJavaActionEmitter.emitSempredDispatch(
+				new DirectJavaWriter(predSb, "\n", 80), ppFile.parser, false, "");
+			assertTrue(predSb.toString().contains("sempred("));
+		}
+		finally {
+			ppFile.parser.sempredFuncs = savedSpFuncs;
+		}
+
+		// 7) Model edge branches: MatchToken (L66, L68), MatchSet (L70), LL1AltBlock (L118, L124),
+		//    LL1OptionalBlockSingleAlt (L87, L90), LL1StarBlockSingleAlt (L92, L95, L97), Choice (L185)
+		StringBuilder tok300 = new StringBuilder();
+		for (int i = 1; i <= 270; i++) {
+			tok300.append("T").append(i).append(" : 't").append(i).append("' ;\n");
+		}
+		StringBuilder range70 = new StringBuilder("T1 | T3");
+		for (int i = 100; i <= 200; i++) {
+			range70.append(" | T").append(i);
+		}
+		Grammar modelG = loadGrammar(quietTool(),
+			"grammar ModelBranchG;\n" +
+			"start : softOpt wideAlt sparseAlt rangeSet eofOpt ;\n" +
+			"softOpt : T1<text='kw'>? T3? T4* ;\n" +
+			"wideAlt : (T1 | T66 | T130 | T194 | T258) | T2 ;\n" +
+			"sparseAlt : (T1 | T66 | T130) | (T2 | T67 | T131) | (T3 | T68) ;\n" +
+			"rangeSet : (" + range70 + ") ;\n" +
+			"eofOpt : EOF? ;\n" +
+			tok300);
+		CodeGenerator mGen = new CodeGenerator(modelG);
+		ParserFactory mPf = new ParserFactory(mGen);
+		OutputModelController mCtrl = new OutputModelController(mPf);
+		mPf.setController(mCtrl);
+		ParserFile mFile = (ParserFile) mCtrl.buildParserOutputModel(false);
+		assertNotNull(mFile);
+
+		// MatchToken with supportsSoftKeywords()==false and EOF<text="x">
+		CodeGenerator noSoftGen = new CodeGenerator(modelG) {
+			private Target noSoft;
+			@Override public Target getTarget() {
+				if (noSoft == null) {
+					noSoft = new JavaTarget(this) {
+						@Override public boolean supportsSoftKeywords() { return false; }
+						@Override public boolean supportsFusedStateMatch() { return false; }
+					};
+				}
+				return noSoft;
+			}
+		};
+		ParserFactory nsPf = new ParserFactory(noSoftGen);
+		OutputModelController nsCtrl = new OutputModelController(nsPf);
+		nsPf.setController(nsCtrl);
+		assertNotNull(nsCtrl.buildParserOutputModel(false));
+
+		// MatchToken EOF with text option (L68 !isEOF false!) and empty text option (decodedSoft.isEmpty()!)
+		org.antlr.v4.tool.ast.TerminalAST eofWithText = new org.antlr.v4.tool.ast.TerminalAST(
+			new CommonToken(ANTLRParser.TOKEN_REF, "EOF"));
+		eofWithText.setOption("text", new GrammarAST(new CommonToken(ANTLRParser.STRING_LITERAL, "'eof'")));
+		org.antlr.v4.codegen.model.MatchToken eofSoftMt = new org.antlr.v4.codegen.model.MatchToken(mPf, eofWithText);
+		assertTrue(eofSoftMt.isEOF);
+		assertNull(eofSoftMt.softKeywordText);
+
+		org.antlr.v4.tool.ast.TerminalAST emptySoftAst = new org.antlr.v4.tool.ast.TerminalAST(
+			new CommonToken(ANTLRParser.TOKEN_REF, "T1"));
+		emptySoftAst.setOption("text", new GrammarAST(new CommonToken(ANTLRParser.STRING_LITERAL, "''")));
+		org.antlr.v4.codegen.model.MatchToken emptySoftMt = new org.antlr.v4.codegen.model.MatchToken(mPf, emptySoftAst);
+		assertNull(emptySoftMt.softKeywordText);
+
+		// LL1OptionalBlockSingleAlt L87, L90 & LL1StarBlockSingleAlt L92, L95, L97
+		for (RuleFunction rf : mFile.parser.funcs) {
+			if (!"softOpt".equals(rf.name)) continue;
+			mCtrl.pushCurrentRule(rf);
+			try {
+				List<SrcOp> st = new ArrayList<SrcOp>(rf.code);
+				while (!st.isEmpty()) {
+					SrcOp op = st.remove(st.size() - 1);
+					if (op instanceof org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt) {
+						org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt opt =
+							(org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt) op;
+						if (opt.getSingleTokenMatch() != null) {
+							opt.preamble = null;
+							opt.ensureStandardExprIfNeeded(); // L87: preamble == null
+							opt.preamble = Collections.<SrcOp>emptyList();
+							opt.ensureStandardExprIfNeeded(); // L87: preamble empty
+							opt.expr = new org.antlr.v4.codegen.model.CaptureNextTokenType(mPf, "_la"); // non-null expr -> L90 false
+							opt.preamble = new ArrayList<SrcOp>();
+							opt.addPreambleOp(new org.antlr.v4.codegen.model.CaptureNextTokenType(mPf, "_la"));
+						}
+					}
+					else if (op instanceof org.antlr.v4.codegen.model.LL1StarBlockSingleAlt) {
+						org.antlr.v4.codegen.model.LL1StarBlockSingleAlt star =
+							(org.antlr.v4.codegen.model.LL1StarBlockSingleAlt) op;
+						if (star.getSingleTokenMatch() != null) {
+							star.preamble = null;
+							star.iteration = null;
+							star.ensureStandardLoopExprIfNeeded(); // L92/95: preamble & iteration null
+							star.preamble = Collections.<SrcOp>emptyList();
+							star.iteration = Collections.<SrcOp>emptyList();
+							star.ensureStandardLoopExprIfNeeded(); // L92/95: preamble & iteration empty
+							star.loopExpr = new org.antlr.v4.codegen.model.CaptureNextTokenType(mPf, "_la"); // L97 false
+							star.iteration = new ArrayList<SrcOp>();
+							star.addIterationOp(new org.antlr.v4.codegen.model.CaptureNextTokenType(mPf, "_la"));
+						}
+					}
+					if (op instanceof CodeBlockForAlt && ((CodeBlockForAlt) op).ops != null) {
+						st.addAll(((CodeBlockForAlt) op).ops);
+					}
+				}
+			}
+			finally {
+				mCtrl.popCurrentRule();
+			}
+		}
+
+		// 8) ActionTranslator L171 (unclosed '{' -> lastCurly < 0), StarBlock.DirectPrecSwitch L159 (null ll2Arms),
+		//    DirectLL2Switch.CollisionArm L279 (null innerCases), CodeBlockForOuterMostAlt L169 (null entryKind)
+		CommonToken unclosedTok = new CommonToken(ANTLRParser.ACTION, "{unclosed");
+		List<org.antlr.v4.codegen.model.chunk.ActionChunk> unclosedChunks = ActionTranslator.translateAction(
+			mPf, mFile.parser.funcs.get(0), unclosedTok, new org.antlr.v4.tool.ast.ActionAST(unclosedTok));
+		assertEquals(1, unclosedChunks.size());
+
+		org.antlr.v4.codegen.model.StarBlock.DirectPrecSwitch nullLl2Dps =
+			new org.antlr.v4.codegen.model.StarBlock.DirectPrecSwitch(
+				1, 1, 2, 2, Collections.<org.antlr.v4.codegen.model.StarBlock.PrecCase>emptyList(),
+				new short[] { 0 }, null);
+		assertTrue(nullLl2Dps.ll2Arms.isEmpty());
+
+		org.antlr.v4.codegen.model.DirectLL2Switch.CollisionArm nullInnerArm =
+			new org.antlr.v4.codegen.model.DirectLL2Switch.CollisionArm("T1", null, null);
+		assertTrue(nullInnerArm.innerCases.isEmpty());
+
+		org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt nullKindAlt =
+			new org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt(mPf, modelG.getRule("start").alt[1]);
+		nullKindAlt.entryKind = null;
+		assertEquals("outerAltStandard", nullKindAlt.getEntryTemplate());
+		nullKindAlt.entryKind = org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt.OuterAltEntryKind.STANDARD;
+		assertEquals("outerAltStandard", nullKindAlt.getEntryTemplate());
 	}
 }

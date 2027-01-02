@@ -19,6 +19,7 @@ import org.antlr.v4.runtime.atn.BasicBlockStartState;
 import org.antlr.v4.runtime.atn.BasicState;
 import org.antlr.v4.runtime.atn.BlockEndState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
+import org.antlr.v4.runtime.atn.LoopEndState;
 import org.antlr.v4.runtime.atn.NotSetTransition;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.antlr.v4.runtime.atn.PrecedencePredicateTransition;
@@ -786,5 +787,147 @@ public class TestCovRuntimeCoreRepairIter5 {
 		subStray.addChild(new TerminalNodeImpl(new CommonToken(T_RP, ")"))); // closer with balance==0 -> L809!
 		strayCloser.addChild(subStray);
 		assertFalse(ResilientErrorStrategy.hasUnclosedOpenerOnStack(strayCloser, T_LP, T_RP));
+	}
+
+	@Test
+	public void testBoundedAndResilientRemainingBranchesAndDiagnostics() {
+		// 1. BoundedRepairErrorStrategy: sync() guards (L300: input==null, canAttemptRepairAt==false, remainingBudget<=0),
+		// currentStateAccepts state<0 & state>=size (L422), reportExtraneousRange input==null (L450),
+		// createExactMissingSymbol at EOF with lookback==null & input==null (L517, L525, L531).
+		ATN seqAtn = buildLinearAtn(T_BAD);
+		BoundedRepairErrorStrategy br = new BoundedRepairErrorStrategy();
+		br.setMaxEdits(1);
+		MiniParser pNull = new MiniParser(streamOf(T_BAD, T_A, T_B, T_C, T_D), seqAtn);
+		pNull._ctx = new ParserRuleContext();
+		pNull.setErrorHandler(br);
+		pNull.setState(0);
+		pNull.returnNullInput = true;
+		br.sync(pNull); // curIdx == -1 -> L300 false; RuleStartState sync is a clean no-op
+		assertEquals(0, br.getTotalNodesExpandedThisParse());
+		pNull.returnNullInput = false;
+		// Call sync twice at same curIdx with maxEdits==1 -> second call hits !canAttemptRepairAt(curIdx) (L300)
+		MiniParser pRep = new MiniParser(streamOf(T_BAD, T_BAD, T_BAD, T_BAD), seqAtn);
+		pRep._ctx = new ParserRuleContext();
+		pRep.setErrorHandler(br);
+		pRep.setState(0);
+		br.sync(pRep);
+		br.endErrorCondition(pRep);
+		br.sync(pRep); // repairsAtCurrentIndex == 1 == maxEdits -> !canAttemptRepairAt!
+
+		// sync() when remainingBudget <= 0 (L300)
+		BoundedRepairErrorStrategy brZero = new BoundedRepairErrorStrategy();
+		brZero.setMaxEdits(4);
+		brZero.setMaxTotalRepairNodesPerParse(256);
+		brZero.setMaxExpandedNodes(256);
+		for (int i = 0; i < 120 && brZero.getTotalNodesExpandedThisParse() < 256; i++) {
+			MiniParser pBurn = new MiniParser(streamOf(T_BAD, T_BAD, T_BAD, T_BAD, T_BAD, T_BAD), seqAtn);
+			pBurn._ctx = new ParserRuleContext();
+			pBurn.getInputStream().seek(i % 4);
+			pBurn.setErrorHandler(brZero);
+			pBurn.setState(0);
+			brZero.sync(pBurn);
+			brZero.endErrorCondition(pBurn);
+		}
+		assertTrue(brZero.getTotalNodesExpandedThisParse() >= 256);
+		MiniParser pZero = new MiniParser(streamOf(T_BAD, T_BAD, T_BAD, T_BAD), seqAtn);
+		pZero._ctx = new ParserRuleContext();
+		pZero.setErrorHandler(brZero);
+		pZero.setState(0);
+		brZero.sync(pZero); // remainingBudget <= 0!
+
+		// currentStateAccepts with state < 0 and state >= atn.states.size() (L422) via latched 2-token insert plan
+		BoundedRepairErrorStrategy brPend = new BoundedRepairErrorStrategy();
+		brPend.setMaxEdits(3);
+		MiniParser pPend = new MiniParser(streamOf(T_C, T_D), seqAtn); // missing T_A, T_B
+		pPend._ctx = new ParserRuleContext();
+		pPend.setErrorHandler(brPend);
+		pPend.setState(0);
+		assertEquals(T_A, brPend.recoverInline(pPend).getType()); // latches T_B
+		pPend.setState(-1);
+		try {
+			brPend.recoverInline(pPend);
+			fail("expected exception with state -1");
+		}
+		catch (RuntimeException expected) {
+			assertEquals(-1, pPend.getState());
+		}
+		MiniParser pPend2 = new MiniParser(streamOf(T_C, T_D), seqAtn);
+		pPend2._ctx = new ParserRuleContext();
+		brPend.reset(pPend2);
+		pPend2.setErrorHandler(brPend);
+		pPend2.setState(0);
+		assertEquals(T_A, brPend.recoverInline(pPend2).getType()); // latches T_B
+		pPend2.setState(9999);
+		try {
+			brPend.recoverInline(pPend2);
+			fail("expected exception with OOB state");
+		}
+		catch (RuntimeException expected) {
+			assertEquals(9999, pPend2.getState());
+		}
+
+		// createExactMissingSymbol at EOF with lookback==null (L525)
+		BoundedRepairErrorStrategy brEof = new BoundedRepairErrorStrategy();
+		MiniParser pEmpty = new MiniParser(streamOf(), seqAtn);
+		pEmpty._ctx = new ParserRuleContext();
+		pEmpty.setErrorHandler(brEof);
+		pEmpty.setState(3);
+		assertEquals(T_D, brEof.recoverInline(pEmpty).getType());
+
+		// reportExtraneousRange with deleteCount > 1 && input == null (L450) via toggling getInputStream()
+		final int[] getCalls = { 0 };
+		MiniParser pToggle = new MiniParser(streamOf(T_BAD, T_BAD, T_A, T_B, T_C, T_D), seqAtn) {
+			@Override public TokenStream getInputStream() {
+				getCalls[0]++;
+				// Call 4 is inside reportExtraneousRange (1: recoverInline, 2: findRepair, 3: realizeInlinePlan, 4: reportExtraneousRange)
+				return getCalls[0] == 5 ? null : super.getInputStream();
+			}
+		};
+		pToggle._ctx = new ParserRuleContext();
+		BoundedRepairErrorStrategy brTog = new BoundedRepairErrorStrategy();
+		brTog.setMaxEdits(2);
+		pToggle.setErrorHandler(brTog);
+		pToggle.setState(0);
+		assertEquals(T_A, brTog.recoverInline(pToggle).getType());
+
+		// 2. ResilientErrorStrategy: first resolveDelimiterTable with vocab==null & maxTok==0 (L204 cachedDelimiterTable==null),
+		// tryStarLoopEntryStay when nextTokens contains EPSILON (L436)
+		ResilientErrorStrategy freshRes = new ResilientErrorStrategy();
+		MiniParser pNullVocab = new MiniParser(streamOf(T_A), seqAtn);
+		pNullVocab.atn = null;
+		pNullVocab.vocab = null;
+		assertNotNull(freshRes.resolveDelimiterTable(pNullVocab));
+
+		ATN epsLoopAtn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState eStart = new RuleStartState(); eStart.ruleIndex = 0;
+		StarLoopEntryState eEntry = new StarLoopEntryState(); eEntry.ruleIndex = 0;
+		BasicBlockStartState eBlk = new BasicBlockStartState(); eBlk.ruleIndex = 0;
+		BasicState eBody = new BasicState(); eBody.ruleIndex = 0;
+		BlockEndState eBlkEnd = new BlockEndState(); eBlkEnd.ruleIndex = 0;
+		StarLoopbackState eBack = new StarLoopbackState(); eBack.ruleIndex = 0;
+		LoopEndState eEnd = new LoopEndState(); eEnd.ruleIndex = 0;
+		RuleStopState eStop = new RuleStopState(); eStop.ruleIndex = 0;
+		eStart.stopState = eStop; eEntry.loopBackState = eBack; eBlk.endState = eBlkEnd; eEnd.loopBackState = eBack;
+		for (ATNState st : new ATNState[] { eStart, eEntry, eBlk, eBody, eBlkEnd, eBack, eEnd, eStop }) {
+			st.stateNumber = epsLoopAtn.states.size();
+			epsLoopAtn.addState(st);
+		}
+		eEntry.decision = 0; epsLoopAtn.decisionToState.add(eEntry);
+		eStart.addTransition(new EpsilonTransition(eEntry));
+		eEntry.addTransition(new EpsilonTransition(eBlk));
+		eEntry.addTransition(new EpsilonTransition(eEnd));
+		eBlk.addTransition(new EpsilonTransition(eBody));
+		eBody.addTransition(new AtomTransition(eBlkEnd, T_A));
+		eBlkEnd.addTransition(new EpsilonTransition(eBack));
+		eBack.addTransition(new EpsilonTransition(eEntry));
+		eEnd.addTransition(new EpsilonTransition(eStop));
+		epsLoopAtn.ruleToStartState = new RuleStartState[] { eStart };
+		epsLoopAtn.ruleToStopState = new RuleStopState[] { eStop };
+		MiniParser pEpsLoop = new MiniParser(streamOf(T_BAD), epsLoopAtn);
+		pEpsLoop._ctx = new ParserRuleContext();
+		ResilientErrorStrategy resEps = new ResilientErrorStrategy();
+		pEpsLoop.setErrorHandler(resEps);
+		pEpsLoop.setState(eEntry.stateNumber);
+		resEps.sync(pEpsLoop); // nextTokens(eEntry) contains EPSILON -> L436 true!
 	}
 }
